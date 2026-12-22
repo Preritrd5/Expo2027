@@ -1,0 +1,6 @@
+{
+  "name": "VanguardExpo",
+  "description": "Smart Event & Team Management Platform for college expos, hackathons, QR attendance, room allocation, judging, and verified certificates.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
