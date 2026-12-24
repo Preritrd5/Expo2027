@@ -5,7 +5,17 @@ import type { UserRole } from '../src/shared/types.ts';
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
     ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+    : process.env.VERCEL
+      ? crypto
+          .createHash('sha256')
+          .update(
+            process.env.VERCEL_PROJECT_ID ||
+              process.env.ADMIN_PASSCODE ||
+              process.env.ADMIN_PASSWORD ||
+              'innovnexus-vercel-session-secret',
+          )
+          .digest('hex')
+      : crypto.randomBytes(32).toString('hex');
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12;
 export const SESSION_COOKIE_NAME = 'inx_session';

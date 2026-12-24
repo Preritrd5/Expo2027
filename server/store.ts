@@ -1,8 +1,9 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { ExpoDatabase, PublicUserSession, User, UserRole, Volunteer } from '../src/shared/types.ts';
 import { createSeedDatabase } from './seed.ts';
-import { generateId } from './auth.ts';
+import { generateId, hashPassword } from './auth.ts';
 
 export function getUserRoles(user: User): UserRole[] {
   const disabled = new Set(user.disabledRoles ?? []);
@@ -81,12 +82,40 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
   if (migrated) {
     // Wait until dbState is assigned before saveDb if loading; saveDb guards null
   }
+
+  // Optional environment-configured primary Admin bootstrap (useful on stateless deploys like Vercel)
+  const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  const envAdminPassword = process.env.ADMIN_PASSWORD;
+  if (envAdminEmail && envAdminPassword && envAdminPassword.length >= 8) {
+    const existingAdmin = db.users.find(
+      (u) => !u.isDemo && u.role === 'admin' && u.email.toLowerCase() === envAdminEmail,
+    );
+    if (!existingAdmin) {
+      db.users.push({
+        id: generateId('usr'),
+        email: envAdminEmail,
+        passwordHash: hashPassword(envAdminPassword),
+        role: 'admin',
+        authorizedRoles: ['admin'],
+        fullName: process.env.ADMIN_NAME?.trim() || 'Expo Administrator',
+        isDemo: false,
+        isActive: true,
+        accountStatus: 'activated',
+        createdAt: new Date().toISOString(),
+      });
+      db.meta.adminClaimed = true;
+    }
+  }
+
   return db;
 }
 
 function resolveDataFile(): string {
   const override = process.env.INNOVNEXUS_STORE_PATH?.trim();
   if (override) return path.resolve(override);
+  if (process.env.VERCEL || process.env.VERCEL_ENV) {
+    return path.join(os.tmpdir(), 'innovnexus-store.json');
+  }
   return path.resolve(process.cwd(), 'data', 'innovnexus-store.json');
 }
 
