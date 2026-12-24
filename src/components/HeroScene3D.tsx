@@ -3,17 +3,17 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 interface Props {
-  accentHex: number;
-  secondaryHex: number;
+  onUnsupported?: () => void;
 }
 
-export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const colorsRef = useRef({ accentHex, secondaryHex });
+const GOLD_METALLIC = 0xd4a64e;
+const GOLD_DEEP = 0x85500e;
+const GOLD_HIGHLIGHT = 0xe9c77c;
+const GOLD_DECORATIVE = 0xc79537;
+const CHARCOAL = 0x241f19;
 
-  useEffect(() => {
-    colorsRef.current = { accentHex, secondaryHex };
-  }, [accentHex, secondaryHex]);
+export const HeroScene3D: React.FC<Props> = ({ onUnsupported }) => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -41,76 +41,78 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
         powerPreference: 'high-performance',
       });
     } catch {
+      onUnsupported?.();
       return;
     }
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(container.clientWidth || 500, container.clientHeight || 420);
+    renderer.toneMappingExposure = 1.08;
+    const isMobileViewport = window.innerWidth < 768;
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const maxDpr = isMobileViewport ? 1.5 : 2;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, maxDpr));
+
+    const initW = container.clientWidth || 500;
+    const initH = Math.max(1, container.clientHeight || 440);
+    renderer.setSize(initW, initH);
+    renderer.domElement.style.pointerEvents = 'none';
+    renderer.domElement.setAttribute('aria-hidden', 'true');
+    renderer.domElement.tabIndex = -1;
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      40,
-      (container.clientWidth || 500) / Math.max(1, container.clientHeight || 420),
-      0.1,
-      60,
-    );
-    camera.position.set(0, 0.25, 8.2);
+    const camera = new THREE.PerspectiveCamera(38, initW / initH, 0.1, 60);
+    camera.position.set(0, 0.25, initW < 420 ? 9.2 : 8.2);
 
-    // Studio environment reflections
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
     pmrem.dispose();
 
-    // Warm/cool 3-point lighting rig
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
-    keyLight.position.set(5, 6, 5);
+    const keyLight = new THREE.DirectionalLight(0xfffaf0, 2.3);
+    keyLight.position.set(5, 7, 5);
     scene.add(keyLight);
 
-    const rimLight = new THREE.PointLight(accentHex, 14, 24);
+    const rimLight = new THREE.PointLight(GOLD_HIGHLIGHT, 10, 24);
     rimLight.position.set(-4.5, -2.5, 4);
     scene.add(rimLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x0a1020, 0.9);
+    const hemiLight = new THREE.HemisphereLight(0xfffdf8, GOLD_DECORATIVE, 1.25);
     scene.add(hemiLight);
 
-    // Composite multi-part hero sculpture representing Innovnexus & 4 roles
     const rig = new THREE.Group();
     scene.add(rig);
 
-    // 1. Primary faceted crystal core
-    const coreGeo = new THREE.IcosahedronGeometry(1.18, 0);
+    // 1. Primary brushed metallic gold geometric core
+    const coreGeo = new THREE.IcosahedronGeometry(1.14, 0);
     const coreMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(accentHex),
-      metalness: 0.25,
-      roughness: 0.16,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.1,
-      emissive: new THREE.Color(secondaryHex),
-      emissiveIntensity: 0.25,
+      color: GOLD_METALLIC,
+      metalness: 0.88,
+      roughness: 0.2,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.14,
+      emissive: GOLD_DEEP,
+      emissiveIntensity: 0.08,
     });
     const coreMesh = new THREE.Mesh(coreGeo, coreMat);
     rig.add(coreMesh);
 
-    // 2. Outer wireframe harmonic cage
-    const cageGeo = new THREE.IcosahedronGeometry(1.62, 1);
+    // 2. Architectural bronze wireframe cage
+    const cageGeo = new THREE.IcosahedronGeometry(1.6, 1);
     const cageEdges = new THREE.EdgesGeometry(cageGeo);
     const cageMat = new THREE.LineBasicMaterial({
-      color: accentHex,
+      color: GOLD_DEEP,
       transparent: true,
-      opacity: 0.38,
+      opacity: 0.3,
     });
     const cageMesh = new THREE.LineSegments(cageEdges, cageMat);
     rig.add(cageMesh);
 
-    // 3. Inner metallic ring accent (machined collar)
-    const collarGeo = new THREE.TorusGeometry(1.38, 0.032, 16, 80);
+    // 3. Machined highlight gold inner collar
+    const collarGeo = new THREE.TorusGeometry(1.42, 0.032, 16, 84);
     const collarMat = new THREE.MeshStandardMaterial({
-      color: 0xd8e4f2,
+      color: GOLD_HIGHLIGHT,
       metalness: 0.92,
       roughness: 0.18,
     });
@@ -118,42 +120,51 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
     collarMesh.rotation.x = Math.PI * 0.42;
     rig.add(collarMesh);
 
-    // 4. Outer tilted orbital gimbal ring 1
-    const ring1Geo = new THREE.TorusGeometry(2.28, 0.028, 16, 100);
+    // 4. Precision gyroscope outer ring 1 (Metallic Gold)
+    const ring1Geo = new THREE.TorusGeometry(2.28, 0.034, 16, 96);
     const ring1Mat = new THREE.MeshStandardMaterial({
-      color: accentHex,
-      metalness: 0.78,
-      roughness: 0.22,
-      emissive: accentHex,
-      emissiveIntensity: 0.35,
+      color: GOLD_DECORATIVE,
+      metalness: 0.9,
+      roughness: 0.2,
     });
     const ring1 = new THREE.Mesh(ring1Geo, ring1Mat);
     ring1.rotation.x = Math.PI * 0.36;
     ring1.rotation.y = Math.PI * 0.15;
     rig.add(ring1);
 
-    // 5. Outer tilted orbital gimbal ring 2
-    const ring2Geo = new THREE.TorusGeometry(2.72, 0.02, 16, 100);
+    // 5. Calibrated dark-charcoal secondary gimbal ring
+    const ring2Geo = new THREE.TorusGeometry(2.74, 0.024, 16, 96);
     const ring2Mat = new THREE.MeshStandardMaterial({
-      color: secondaryHex,
-      metalness: 0.7,
+      color: CHARCOAL,
+      metalness: 0.72,
       roughness: 0.28,
-      emissive: secondaryHex,
-      emissiveIntensity: 0.28,
     });
     const ring2 = new THREE.Mesh(ring2Geo, ring2Mat);
     ring2.rotation.x = -Math.PI * 0.31;
     ring2.rotation.y = -Math.PI * 0.22;
     rig.add(ring2);
 
-    // 6. Four orbiting satellite nodes (Student, Volunteer, Judge, Admin)
-    const satGeo = new THREE.OctahedronGeometry(0.18, 0);
+    // 6. Soft recessed base shadow / contact disc
+    const shadowGeo = new THREE.RingGeometry(0.9, 2.3, 64);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0xcdbb9d,
+      transparent: true,
+      opacity: 0.22,
+      side: THREE.DoubleSide,
+    });
+    const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = -2.45;
+    scene.add(contactShadow);
+
+    // 7. Four precision satellite nodes
+    const satGeo = new THREE.OctahedronGeometry(0.16, 0);
     const satMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: CHARCOAL,
       metalness: 0.85,
-      roughness: 0.15,
-      emissive: accentHex,
-      emissiveIntensity: 0.5,
+      roughness: 0.2,
+      emissive: GOLD_DEEP,
+      emissiveIntensity: 0.12,
     });
     const satellites: THREE.Mesh[] = [];
     for (let i = 0; i < 4; i++) {
@@ -162,32 +173,30 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
       satellites.push(m);
     }
 
-    // 7. Instanced constellation particles
-    const starCount = 72;
-    const starGeo = new THREE.SphereGeometry(0.032, 6, 6);
-    const starMat = new THREE.MeshBasicMaterial({
-      color: accentHex,
+    // 8. Fine engraved degree markers (replaces neon particle cloud)
+    const tickCount = isMobileViewport ? 20 : 36;
+    const tickGeo = new THREE.SphereGeometry(0.026, 6, 6);
+    const tickMat = new THREE.MeshBasicMaterial({
+      color: GOLD_DEEP,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.38,
     });
-    const stars = new THREE.InstancedMesh(starGeo, starMat, starCount);
+    const ticks = new THREE.InstancedMesh(tickGeo, tickMat, tickCount);
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < starCount; i++) {
-      const radius = 3.2 + (i % 7) * 0.34;
-      const theta = (i / starCount) * Math.PI * 2 * 3;
-      const phi = Math.acos(1 - 2 * ((i + 0.5) / starCount));
+    for (let i = 0; i < tickCount; i++) {
+      const angle = (i / tickCount) * Math.PI * 2;
+      const radius = 3.12;
       dummy.position.set(
-        radius * Math.sin(phi) * Math.cos(theta),
-        radius * Math.cos(phi) * 0.72,
-        radius * Math.sin(phi) * Math.sin(theta),
+        Math.cos(angle) * radius,
+        Math.sin(angle * 2) * 0.24,
+        Math.sin(angle) * radius,
       );
-      const s = 0.6 + (i % 4) * 0.28;
-      dummy.scale.setScalar(s);
+      dummy.scale.setScalar(i % 3 === 0 ? 1.35 : 0.85);
       dummy.updateMatrix();
-      stars.setMatrixAt(i, dummy.matrix);
+      ticks.setMatrixAt(i, dummy.matrix);
     }
-    stars.computeBoundingSphere();
-    scene.add(stars);
+    ticks.computeBoundingSphere();
+    rig.add(ticks);
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -195,35 +204,54 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
 
     const pointer = { x: 0, y: 0 };
     const onPointerMove = (e: PointerEvent) => {
+      if (isCoarsePointer || e.pointerType === 'touch') return;
       const rect = container.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
-      pointer.x = ((e.clientX - rect.left) / rect.width - 0.5) * 2;
-      pointer.y = ((e.clientY - rect.top) / rect.height - 0.5) * 2;
+      pointer.x = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width - 0.5) * 2));
+      pointer.y = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height - 0.5) * 2));
+    };
+    const resetPointer = () => {
+      pointer.x = 0;
+      pointer.y = 0;
     };
     window.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('mouseleave', resetPointer);
+    window.addEventListener('blur', resetPointer);
 
     const onResize = () => {
       if (!container) return;
-      const w = container.clientWidth || 500;
-      const h = Math.max(1, container.clientHeight || 420);
+      const w = container.clientWidth;
+      const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
       camera.aspect = w / h;
+      camera.position.z = w < 420 ? 9.2 : 8.2;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
     };
     window.addEventListener('resize', onResize);
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => onResize())
+        : null;
+    resizeObserver?.observe(container);
 
     let frameId = 0;
     let disposed = false;
+    let inViewport = true;
+    let tabActive = document.visibilityState !== 'hidden';
     let lastTime = performance.now();
-    const targetColor = new THREE.Color();
-    const targetSec = new THREE.Color();
+    const reducedMq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = reducedMq?.matches ?? false;
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       const poll = () => {
-        if (disposed) {
+        if (disposed || !inViewport || !tabActive) {
           if (sync) gl.deleteSync(sync);
           return;
         }
@@ -238,57 +266,96 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
       frameId = window.setTimeout(poll, 5);
     }
 
-    function tick(now: number) {
-      if (disposed) return;
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
-      lastTime = now;
-      const t = now * 0.001;
-
-      // Smoothly lerp theme colors
-      targetColor.setHex(colorsRef.current.accentHex);
-      targetSec.setHex(colorsRef.current.secondaryHex);
-      coreMat.color.lerp(targetColor, 0.08);
-      coreMat.emissive.lerp(targetSec, 0.08);
-      cageMat.color.lerp(targetColor, 0.08);
-      ring1Mat.color.lerp(targetColor, 0.08);
-      ring1Mat.emissive.lerp(targetColor, 0.08);
-      ring2Mat.color.lerp(targetSec, 0.08);
-      ring2Mat.emissive.lerp(targetSec, 0.08);
-      satMat.emissive.lerp(targetColor, 0.08);
-      starMat.color.lerp(targetColor, 0.08);
-      rimLight.color.lerp(targetColor, 0.08);
-
-      // Gentle alive rotations + damped mouse parallax
-      rig.rotation.y = THREE.MathUtils.damp(rig.rotation.y, t * 0.22 + pointer.x * 0.45, 3.5, dt);
-      rig.rotation.x = THREE.MathUtils.damp(rig.rotation.x, 0.14 + pointer.y * 0.28, 3.5, dt);
-      rig.position.y = Math.sin(t * 1.1) * 0.1;
-
-      coreMesh.rotation.y -= dt * 0.28;
-      coreMesh.rotation.x += dt * 0.16;
-      cageMesh.rotation.y += dt * 0.12;
-      ring1.rotation.z += dt * 0.24;
-      ring2.rotation.z -= dt * 0.18;
-      collarMesh.rotation.z += dt * 0.35;
-      stars.rotation.y += dt * 0.03;
-
-      for (let i = 0; i < satellites.length; i++) {
-        const angle = t * 0.55 + (i * Math.PI) / 2;
-        satellites[i].position.set(
-          Math.cos(angle) * 2.5,
-          Math.sin(angle * 1.5) * 0.55,
-          Math.sin(angle) * 2.5,
-        );
-        satellites[i].rotation.y += dt * 1.2;
-      }
-
-      renderer.render(scene, camera);
-
+    const scheduleNext = () => {
+      if (disposed || reducedMotion || !inViewport || !tabActive) return;
       if (isSoftwareGl) {
         afterDraw(() => tick(performance.now()));
       } else {
         frameId = requestAnimationFrame(tick);
       }
+    };
+
+    function tick(now: number) {
+      if (disposed || (!reducedMotion && (!inViewport || !tabActive))) return;
+      const dt = Math.min(0.12, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+      const t = now * 0.001;
+
+      if (!reducedMotion) {
+        rig.rotation.y = THREE.MathUtils.damp(rig.rotation.y, t * 0.16 + pointer.x * 0.34, 3.2, dt);
+        rig.rotation.x = THREE.MathUtils.damp(rig.rotation.x, 0.14 + pointer.y * 0.22, 3.2, dt);
+        rig.position.y = Math.sin(t * 0.95) * 0.06;
+
+        coreMesh.rotation.y -= dt * 0.22;
+        coreMesh.rotation.x += dt * 0.12;
+        cageMesh.rotation.y += dt * 0.08;
+        ring1.rotation.z += dt * 0.18;
+        ring2.rotation.z -= dt * 0.14;
+        collarMesh.rotation.z += dt * 0.24;
+
+        for (let i = 0; i < satellites.length; i++) {
+          const angle = t * 0.42 + (i * Math.PI) / 2;
+          satellites[i].position.set(
+            Math.cos(angle) * 2.52,
+            Math.sin(angle * 1.5) * 0.44,
+            Math.sin(angle) * 2.52,
+          );
+          satellites[i].rotation.y += dt * 0.9;
+        }
+      } else {
+        for (let i = 0; i < satellites.length; i++) {
+          const angle = (i * Math.PI) / 2;
+          satellites[i].position.set(
+            Math.cos(angle) * 2.52,
+            Math.sin(angle * 1.5) * 0.44,
+            Math.sin(angle) * 2.52,
+          );
+        }
+      }
+
+      renderer.render(scene, camera);
+      scheduleNext();
     }
+
+    const resumeLoop = () => {
+      if (disposed || reducedMotion || !inViewport || !tabActive) return;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      lastTime = performance.now();
+      frameId = requestAnimationFrame(tick);
+    };
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              const visible = entries[0]?.isIntersecting ?? true;
+              inViewport = visible;
+              if (visible) resumeLoop();
+            },
+            { threshold: 0.05 },
+          )
+        : null;
+    observer?.observe(container);
+
+    const onVisibility = () => {
+      tabActive = document.visibilityState !== 'hidden';
+      if (tabActive) resumeLoop();
+    };
+    const onReducedMotionChange = () => {
+      reducedMotion = reducedMq?.matches ?? false;
+      if (reducedMotion) {
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+        rig.rotation.set(0.14, 0, 0);
+        rig.position.y = 0;
+        renderer.render(scene, camera);
+      } else {
+        resumeLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    reducedMq?.addEventListener('change', onReducedMotionChange);
 
     frameId = requestAnimationFrame(tick);
 
@@ -296,7 +363,13 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      observer?.disconnect();
+      resizeObserver?.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+      reducedMq?.removeEventListener('change', onReducedMotionChange);
       window.removeEventListener('pointermove', onPointerMove);
+      document.removeEventListener('mouseleave', resetPointer);
+      window.removeEventListener('blur', resetPointer);
       window.removeEventListener('resize', onResize);
       coreGeo.dispose();
       coreMat.dispose();
@@ -309,17 +382,24 @@ export const HeroScene3D: React.FC<Props> = ({ accentHex, secondaryHex }) => {
       ring1Mat.dispose();
       ring2Geo.dispose();
       ring2Mat.dispose();
+      shadowGeo.dispose();
+      shadowMat.dispose();
       satGeo.dispose();
       satMat.dispose();
-      starGeo.dispose();
-      starMat.dispose();
+      tickGeo.dispose();
+      tickMat.dispose();
       envTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === container) {
         container.removeChild(renderer.domElement);
       }
     };
-  }, []);
+  }, [onUnsupported]);
 
-  return <div ref={mountRef} className="w-full h-full min-h-[340px] lg:min-h-[460px]" />;
+  return (
+    <div
+      ref={mountRef}
+      className="w-full max-w-full h-full min-h-[260px] sm:min-h-[360px] lg:min-h-[460px] overflow-hidden"
+    />
+  );
 };

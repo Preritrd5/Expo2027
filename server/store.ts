@@ -3,43 +3,73 @@ import path from 'path';
 import type { ExpoDatabase, PublicUserSession } from '../src/shared/types.ts';
 import { createSeedDatabase } from './seed.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DATA_FILE = path.join(DATA_DIR, 'innovnexus-store.json');
+function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
+  if (!Array.isArray(db.activationTokens)) {
+    db.activationTokens = [];
+  }
+  return db;
+}
+
+function resolveDataFile(): string {
+  const override = process.env.INNOVNEXUS_STORE_PATH?.trim();
+  if (override) return path.resolve(override);
+  return path.resolve(process.cwd(), 'data', 'innovnexus-store.json');
+}
 
 let dbState: ExpoDatabase | null = null;
+let loadedPath: string | null = null;
 
-function ensureDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function ensureDirFor(filePath: string): void {
+  const dir = path.dirname(filePath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
 }
 
+export function resetDbCacheForTests(): void {
+  dbState = null;
+  loadedPath = null;
+}
+
 export function getDb(): ExpoDatabase {
-  if (dbState) return dbState;
-  ensureDir();
-  if (fs.existsSync(DATA_FILE)) {
-    try {
-      const raw = fs.readFileSync(DATA_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as ExpoDatabase;
-      if (parsed && Array.isArray(parsed.teams) && parsed.meta?.version === 2) {
-        dbState = parsed;
-        return dbState;
-      }
-    } catch (err) {
-      console.error('Failed to read store, reinitializing Innovnexus seed:', err);
+  const dataFile = resolveDataFile();
+  if (dbState && loadedPath === dataFile) return dbState;
+
+  ensureDirFor(dataFile);
+  if (fs.existsSync(dataFile)) {
+    const raw = fs.readFileSync(dataFile, 'utf8');
+    const parsed = JSON.parse(raw) as ExpoDatabase;
+    if (!parsed || !Array.isArray(parsed.teams) || parsed.meta?.version !== 2) {
+      throw new Error(`Unsupported or damaged Innovnexus store format at ${dataFile}`);
     }
+    dbState = ensureDbShape(parsed);
+    loadedPath = dataFile;
+    return dbState;
   }
-  dbState = createSeedDatabase();
+
+  dbState = ensureDbShape(createSeedDatabase());
+  loadedPath = dataFile;
   saveDb();
   return dbState;
 }
 
 export function saveDb(): void {
   if (!dbState) return;
-  ensureDir();
-  const tmpFile = `${DATA_FILE}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(dbState, null, 2), 'utf8');
-  fs.renameSync(tmpFile, DATA_FILE);
+  const dataFile = resolveDataFile();
+  ensureDirFor(dataFile);
+  const tmpFile = `${dataFile}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmpFile, JSON.stringify(dbState, null, 2), 'utf8');
+    fs.renameSync(tmpFile, dataFile);
+    loadedPath = dataFile;
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {
+      // ignore temp cleanup failure
+    }
+    throw err;
+  }
 }
 
 export function buildPublicSession(userId: string): PublicUserSession | null {
@@ -48,7 +78,9 @@ export function buildPublicSession(userId: string): PublicUserSession | null {
   if (!user || !user.isActive) return null;
 
   const member = db.members.find(
-    (m) => m.userId === user.id || m.email.toLowerCase() === user.email.toLowerCase(),
+    (m) =>
+      m.isLeader &&
+      (m.userId === user.id || m.email.toLowerCase() === user.email.toLowerCase()),
   );
   const judge = db.judges.find(
     (j) => j.userId === user.id || j.email.toLowerCase() === user.email.toLowerCase(),

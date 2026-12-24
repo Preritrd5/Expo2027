@@ -1,29 +1,19 @@
 export type UserRole = 'admin' | 'student' | 'volunteer' | 'judge';
 
-export type ThemeId = 'midnight' | 'emerald' | 'aurora' | 'amber';
-
-export interface ThemeOption {
-  id: ThemeId;
-  name: string;
-  swatch: string;
-  canvas: string;
-  accentHex: number;
-  secondaryHex: number;
-}
-
-export const THEME_OPTIONS: ThemeOption[] = [
-  { id: 'midnight', name: 'Midnight Sky', swatch: '#38BDF8', canvas: '#060B16', accentHex: 0x38bdf8, secondaryHex: 0x2563eb },
-  { id: 'emerald', name: 'Obsidian Emerald', swatch: '#34D399', canvas: '#05110F', accentHex: 0x34d399, secondaryHex: 0x0d9488 },
-  { id: 'aurora', name: 'Indigo Aurora', swatch: '#A78BFA', canvas: '#080714', accentHex: 0xa78bfa, secondaryHex: 0x6366f1 },
-  { id: 'amber', name: 'Solar Graphite', swatch: '#FBBF24', canvas: '#0F0B07', accentHex: 0xfbbf24, secondaryHex: 0xea580c },
-];
-
 export const ROLE_LABELS: Record<UserRole, string> = {
   admin: 'Admin',
   student: 'Student',
   volunteer: 'Volunteer',
   judge: 'Judge',
 };
+
+export type UserAccountStatus = 'pending_activation' | 'active' | 'disabled';
+export type InvitationDeliveryStatus =
+  | 'pending'
+  | 'sent'
+  | 'activated'
+  | 'failed'
+  | 'disabled';
 
 export interface User {
   id: string;
@@ -34,6 +24,22 @@ export interface User {
   phone?: string;
   isDemo?: boolean;
   isActive: boolean;
+  accountStatus?: UserAccountStatus;
+  invitationStatus?: InvitationDeliveryStatus;
+  invitedAt?: string;
+  invitationError?: string;
+  createdAt: string;
+}
+
+export interface ActivationToken {
+  id: string;
+  userId: string;
+  email: string;
+  teamId?: string;
+  tokenHash: string;
+  kind: 'activation' | 'password_reset';
+  expiresAt: string;
+  usedAt?: string;
   createdAt: string;
 }
 
@@ -63,7 +69,7 @@ export interface ExpoConfig {
 export interface TeamMember {
   id: string;
   teamId: string;
-  studentCode: string; // USN / Roll No
+  studentCode: string; // SRN / USN / Roll No
   userId?: string;
   fullName: string;
   email: string;
@@ -82,10 +88,12 @@ export interface TeamMember {
 export interface Team {
   id: string;
   teamCode: string;
+  externalTeamId?: string;
   teamName: string;
   projectTitle: string;
   projectDescription: string;
   department: string;
+  semester?: number;
   section: string;
   subject: string;
   className: string; // cls
@@ -160,6 +168,7 @@ export interface CertificateTemplateSettings {
 export interface ExpoDatabase {
   config: ExpoConfig;
   users: User[];
+  activationTokens?: ActivationToken[];
   teams: Team[];
   members: TeamMember[];
   rooms: Room[];

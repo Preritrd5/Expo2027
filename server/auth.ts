@@ -8,6 +8,43 @@ const SESSION_SECRET =
     : crypto.randomBytes(32).toString('hex');
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12;
+export const SESSION_COOKIE_NAME = 'inx_session';
+
+export function parseSessionCookie(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    const name = part.slice(0, eq).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      const val = part.slice(eq + 1).trim();
+      return val ? decodeURIComponent(val) : null;
+    }
+  }
+  return null;
+}
+
+export function setSessionCookie(res: Response, token: string, req: Request): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: Boolean(isSecure),
+    path: '/',
+    maxAge: TOKEN_TTL_MS,
+  });
+}
+
+export function clearSessionCookie(res: Response, req: Request): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: Boolean(isSecure),
+    path: '/',
+  });
+}
 
 export interface TokenPayload {
   sub: string;
@@ -74,11 +111,15 @@ export function verifyToken(token: string): TokenPayload | null {
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith('Bearer ')) {
+  const bearerToken =
+    header && header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null;
+  const cookieToken = parseSessionCookie(req.headers.cookie);
+  const rawToken = bearerToken || cookieToken;
+  if (!rawToken) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const payload = verifyToken(header.slice('Bearer '.length).trim());
+  const payload = verifyToken(rawToken);
   if (!payload) {
     res.status(401).json({ error: 'Session expired or invalid' });
     return;
@@ -91,6 +132,10 @@ export function requireRole(...allowed: UserRole[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction): void => {
     if (!req.auth) {
       res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    if (req.auth.role === 'admin' && req.auth.isDemo) {
+      res.status(403).json({ error: 'Administrator access is disabled for demo sessions' });
       return;
     }
     if (!allowed.includes(req.auth.role)) {

@@ -1,23 +1,14 @@
-import QRCode from 'qrcode';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-import JSZip from 'jszip';
+import type { jsPDF as JsPDFType } from 'jspdf';
 import type { CertificateTemplateSettings, Team, TeamMember } from '../shared/types.ts';
-
-export async function generateQrDataUrl(value: string, width = 360): Promise<string> {
-  return QRCode.toDataURL(value, {
-    width,
-    margin: 1,
-    color: { dark: '#0B1221', light: '#FFFFFF' },
-    errorCorrectionLevel: 'M',
-  });
-}
+import { generateQrDataUrl, triggerBlobDownload } from './qrUtils.ts';
+export { generateQrDataUrl, triggerBlobDownload };
 
 export async function buildStudentCertificatePdf(
   student: TeamMember,
   team: Team,
   settings: CertificateTemplateSettings,
-): Promise<jsPDF> {
+): Promise<JsPDFType> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   const w = 297;
   const h = 210;
@@ -124,16 +115,29 @@ export async function buildStudentCertificatePdf(
   return doc;
 }
 
-function drawFrame(doc: jsPDF, w: number, h: number, settings: CertificateTemplateSettings): void {
+function parseHexRgb(hex: string | undefined, fallback: [number, number, number]): [number, number, number] {
+  if (!hex) return fallback;
+  const clean = hex.trim().replace(/^#/, '');
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return fallback;
+  return [
+    parseInt(clean.slice(0, 2), 16),
+    parseInt(clean.slice(2, 4), 16),
+    parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function drawFrame(doc: JsPDFType, w: number, h: number, settings: CertificateTemplateSettings): void {
+  const [pr, pg, pb] = parseHexRgb(settings.primaryColor, [15, 23, 42]);
+  const [ar, ag, ab] = parseHexRgb(settings.accentColor, [2, 132, 199]);
   doc.setFillColor(250, 251, 252);
   doc.rect(0, 0, w, h, 'F');
-  doc.setDrawColor(15, 23, 42);
+  doc.setDrawColor(pr, pg, pb);
   doc.setLineWidth(1.4);
   doc.rect(10, 10, w - 20, h - 20);
-  doc.setDrawColor(settings.accentColor === '#0284C7' ? 2 : 14, 132, 199);
+  doc.setDrawColor(ar, ag, ab);
   doc.setLineWidth(0.45);
   doc.rect(14, 14, w - 28, h - 28);
-  doc.setDrawColor(15, 23, 42);
+  doc.setDrawColor(pr, pg, pb);
   doc.setLineWidth(0.9);
   const s = 12;
   doc.line(17, 17, 17 + s, 17);
@@ -155,11 +159,33 @@ export async function downloadStudentCertificatePdf(
   doc.save(`Innovnexus_${student.studentCode}_${student.fullName.replace(/\W+/g, '_')}.pdf`);
 }
 
+export interface CertificateZipProgress {
+  stage: 'generating' | 'compressing';
+  completed: number;
+  total: number;
+  percent: number;
+}
+
+function yieldFrame(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  }
+  return Promise.resolve();
+}
+
 export async function downloadTeamCertificatesZip(
   teams: Array<Team & { members: TeamMember[] }>,
   settings: CertificateTemplateSettings,
+  onProgress?: (info: CertificateZipProgress) => void,
 ): Promise<void> {
+  const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
+  const total = teams.reduce((sum, t) => sum + t.members.length, 0);
+  let completed = 0;
+
+  onProgress?.({ stage: 'generating', completed: 0, total, percent: 0 });
+  await yieldFrame();
+
   for (const t of teams) {
     for (const m of t.members) {
       const doc = await buildStudentCertificatePdf(m, t, settings);
@@ -167,13 +193,31 @@ export async function downloadTeamCertificatesZip(
         `${t.teamCode}_${t.teamName.replace(/\W+/g, '_')}/${m.studentCode}_${m.fullName.replace(/\W+/g, '_')}.pdf`,
         doc.output('arraybuffer'),
       );
+      completed += 1;
+      onProgress?.({
+        stage: 'generating',
+        completed,
+        total,
+        percent: total > 0 ? Math.round((completed / total) * 100) : 100,
+      });
+      await yieldFrame();
     }
   }
-  const content = await zip.generateAsync({ type: 'blob' });
+
+  onProgress?.({ stage: 'compressing', completed, total, percent: 0 });
+  const content = await zip.generateAsync({ type: 'blob' }, (metadata) => {
+    onProgress?.({
+      stage: 'compressing',
+      completed,
+      total,
+      percent: Math.round(metadata.percent),
+    });
+  });
   triggerBlobDownload(content, `Innovnexus_Approved_Certificates.zip`);
 }
 
 export interface AttendancePdfRow {
+  studentId?: string;
   teamCode: string;
   teamName: string;
   fullName: string;
@@ -186,7 +230,11 @@ export interface AttendancePdfRow {
   markedAt: string;
 }
 
-export function downloadAttendancePdf(title: string, rows: AttendancePdfRow[]): void {
+export async function downloadAttendancePdf(title: string, rows: AttendancePdfRow[]): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
@@ -229,9 +277,13 @@ export function downloadAttendancePdf(title: string, rows: AttendancePdfRow[]): 
   doc.save(`Innovnexus_Present_Attendance.pdf`);
 }
 
-export function downloadRoomAllocationPdf(
+export async function downloadRoomAllocationPdf(
   rooms: Array<{ roomNo: string; building: string; floor: string; capacity: number; teams: Team[] }>,
-): void {
+): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
@@ -270,15 +322,4 @@ export function downloadRoomAllocationPdf(
   });
 
   doc.save('Innovnexus_Room_Allocation.pdf');
-}
-
-export function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

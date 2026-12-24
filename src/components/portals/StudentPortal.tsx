@@ -1,15 +1,61 @@
-import React, { useEffect, useState } from 'react';
-import { Download, Edit2, MapPin, QrCode, Users, Award } from 'lucide-react';
-import { apiFetch } from '../../lib/api.ts';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  downloadStudentCertificatePdf,
-  generateQrDataUrl,
-  triggerBlobDownload,
-} from '../../lib/pdfUtils.ts';
+  AlertCircle,
+  Archive,
+  Award,
+  BookOpen,
+  Building2,
+  Check,
+  CheckCircle2,
+  Clock,
+  Copy,
+  Download,
+  Edit2,
+  GraduationCap,
+  KeyRound,
+  Layers,
+  MapPin,
+  Maximize2,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  UserCheck,
+  Users,
+} from 'lucide-react';
+import { apiFetch } from '../../lib/api.ts';
+import { generateQrDataUrl, triggerBlobDownload } from '../../lib/qrUtils.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import type { CertificateTemplateSettings, Room, Team, TeamMember } from '../../shared/types.ts';
-import { Modal, QRImage, Field, inputClass, buttonPrimary, buttonSecondary, SkeletonRows } from '../ui/Primitives.tsx';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  Modal,
+  ProgressBar,
+  QRImage,
+  inputClass,
+} from '../ui/Primitives.tsx';
+import {
+  BatchProgressPanel,
+  CertificateLoader,
+  Skeleton,
+  SkeletonCardGrid,
+  SkeletonStatGrid,
+} from '../ui/loaders/index.ts';
+import {
+  calcAttendancePercentage,
+  getFirstName,
+  getInitials,
+  usePortalFocusSync,
+  validateStudentProjectEdit,
+} from './portalUtils.ts';
+import { DigitalPassModal, type ExpandedQrTarget } from './student/DigitalPassModal.tsx';
+import type { CertificateZipProgress } from '../../lib/pdfUtils.ts';
 
 interface StudentMeResponse {
+  status?: 'linked' | 'missing_team' | 'revoked' | 'not_leader';
   student: TeamMember | null;
   team: (Team & { leaderName: string; room: Room | null }) | null;
   members: TeamMember[];
@@ -19,287 +65,1093 @@ interface StudentMeResponse {
 export const StudentPortal: React.FC<{
   onToast: (type: 'success' | 'error', message: string) => void;
 }> = ({ onToast }) => {
+  const { user } = useAuth();
   const [data, setData] = useState<StudentMeResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const [editOpen, setEditOpen] = useState(false);
-  const [qrView, setQrView] = useState<{ title: string; sub: string; token: string } | null>(null);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const [qrView, setQrView] = useState<ExpandedQrTarget | null>(null);
+  const [downloadingQrKey, setDownloadingQrKey] = useState<string | null>(null);
+  const [qrPackBusy, setQrPackBusy] = useState(false);
+  const [certBusyId, setCertBusyId] = useState<string | null>(null);
+  const [certZipBusy, setCertZipBusy] = useState(false);
+  const [certZipProgress, setCertZipProgress] = useState<CertificateZipProgress | null>(null);
+  const [certError, setCertError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState(false);
+
+  // Leader password update form
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [pwBusy, setPwBusy] = useState(false);
+  const [pwMessage, setPwMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null,
+  );
 
   const [teamName, setTeamName] = useState('');
   const [projectTitle, setProjectTitle] = useState('');
   const [projectDescription, setProjectDescription] = useState('');
+  const [editTouched, setEditTouched] = useState<{
+    teamName?: boolean;
+    projectTitle?: boolean;
+    projectDescription?: boolean;
+  }>({});
 
-  const load = async () => {
-    setLoading(true);
-    try {
-      const res = await apiFetch<StudentMeResponse>('/api/student/me');
-      setData(res);
-      if (res.team) {
-        setTeamName(res.team.teamName);
-        setProjectTitle(res.team.projectTitle);
-        setProjectDescription(res.team.projectDescription);
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      loadControllerRef.current?.abort();
+      const controller = new AbortController();
+      loadControllerRef.current = controller;
+
+      if (!opts?.silent) {
+        setLoading(true);
+        setLoadError(null);
       }
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Unable to load your details');
-    } finally {
-      setLoading(false);
-    }
-  };
+      try {
+        const res = await apiFetch<StudentMeResponse>('/api/student/me', {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setData(res);
+        if (res.team && !editOpen) {
+          setTeamName(res.team.teamName);
+          setProjectTitle(res.team.projectTitle);
+          setProjectDescription(res.team.projectDescription);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        const msg = err instanceof Error ? err.message : 'Unable to load your team details.';
+        if (!opts?.silent) {
+          setLoadError(msg);
+          onToast('error', msg);
+        }
+      } finally {
+        if (!controller.signal.aborted && !opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [onToast, editOpen],
+  );
 
   useEffect(() => {
     void load();
-  }, []);
+    return () => {
+      loadControllerRef.current?.abort();
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, [load]);
 
-  const handleSaveEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await apiFetch('/api/student/team', {
-        method: 'PATCH',
-        body: JSON.stringify({ teamName, projectTitle, projectDescription }),
-      });
-      onToast('success', 'Team name and project title updated.');
+  usePortalFocusSync(() => void load({ silent: true }), !editOpen && !saving);
+
+  const openEditModal = () => {
+    if (!data?.team) return;
+    setTeamName(data.team.teamName);
+    setProjectTitle(data.team.projectTitle);
+    setProjectDescription(data.team.projectDescription);
+    setEditTouched({});
+    setEditError(null);
+    setDiscardConfirmOpen(false);
+    setEditOpen(true);
+  };
+
+  const isEditDirty = Boolean(
+    data?.team &&
+      (teamName.trim() !== data.team.teamName.trim() ||
+        projectTitle.trim() !== data.team.projectTitle.trim() ||
+        projectDescription.trim() !== data.team.projectDescription.trim()),
+  );
+
+  const editValidation = useMemo(
+    () => validateStudentProjectEdit({ teamName, projectTitle, projectDescription }),
+    [teamName, projectTitle, projectDescription],
+  );
+  const hasEditErrors = Object.keys(editValidation).length > 0;
+
+  const requestCloseEdit = () => {
+    if (saving) return;
+    if (isEditDirty) {
+      setDiscardConfirmOpen(true);
+    } else {
       setEditOpen(false);
-      await load();
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to save changes');
     }
   };
 
-  const downloadQr = async (token: string, filename: string) => {
-    const url = await generateQrDataUrl(token, 512);
-    const res = await fetch(url);
-    triggerBlobDownload(await res.blob(), `${filename}.png`);
+  const confirmDiscardEdit = () => {
+    setDiscardConfirmOpen(false);
+    setEditOpen(false);
+    if (data?.team) {
+      setTeamName(data.team.teamName);
+      setProjectTitle(data.team.projectTitle);
+      setProjectDescription(data.team.projectDescription);
+    }
   };
 
-  if (loading) return <SkeletonRows count={5} />;
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving) return;
+    setEditTouched({ teamName: true, projectTitle: true, projectDescription: true });
+    setEditError(null);
+
+    if (hasEditErrors || !isEditDirty) return;
+
+    setSaving(true);
+    try {
+      await apiFetch('/api/student/team', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          teamName: teamName.trim(),
+          projectTitle: projectTitle.trim(),
+          projectDescription: projectDescription.trim(),
+        }),
+      });
+      onToast('success', 'Team name and project details updated.');
+      setEditOpen(false);
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save changes.';
+      setEditError(msg);
+      onToast('error', msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const downloadQr = async (token: string, filename: string, key = token) => {
+    if (downloadingQrKey || qrPackBusy) return;
+    setDownloadingQrKey(key);
+    try {
+      const url = await generateQrDataUrl(token, 560);
+      const res = await fetch(url);
+      triggerBlobDownload(await res.blob(), `${filename}.png`);
+      onToast('success', 'QR pass image download started.');
+    } catch {
+      onToast('error', 'Could not generate QR pass image.');
+    } finally {
+      setDownloadingQrKey(null);
+    }
+  };
+
+  const downloadAllQrPasses = async () => {
+    if (!data?.team || qrPackBusy) return;
+    setQrPackBusy(true);
+    try {
+      const { default: JSZip } = await import('jszip');
+      const zip = new JSZip();
+      const dataUrlToBytes = (dataUrl: string) => {
+        const base64 = dataUrl.split(',')[1] ?? '';
+        const bin = atob(base64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        return bytes;
+      };
+      for (const m of data.members) {
+        const url = await generateQrDataUrl(m.qrToken, 560);
+        zip.file(
+          `${data.team.teamCode}_${m.studentCode}_${m.fullName.replace(/\W+/g, '_')}_QR.png`,
+          dataUrlToBytes(url),
+        );
+      }
+      const blob = await zip.generateAsync({ type: 'blob' });
+      triggerBlobDownload(blob, `${data.team.teamCode}_Participant_QR_Passes.zip`);
+      onToast('success', `Downloaded ${data.members.length} individual QR pass(es).`);
+    } catch {
+      onToast('error', 'Could not prepare QR passes archive.');
+    } finally {
+      setQrPackBusy(false);
+    }
+  };
+
+  const handleDownloadMemberCertificate = async (member: TeamMember) => {
+    if (!data?.team || !data.certificateSettings || certBusyId || certZipBusy) return;
+    setCertBusyId(member.id);
+    setCertError(null);
+    try {
+      const { downloadStudentCertificatePdf } = await import('../../lib/pdfUtils.ts');
+      await downloadStudentCertificatePdf(member, data.team, data.certificateSettings);
+      onToast('success', `Certificate PDF generated for ${member.fullName}.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate certificate PDF.';
+      setCertError(msg);
+      onToast('error', msg);
+    } finally {
+      setCertBusyId(null);
+    }
+  };
+
+  const handleDownloadAllCertificates = async () => {
+    if (!data?.team || !data.certificateSettings || certZipBusy || certBusyId) return;
+    setCertZipBusy(true);
+    setCertError(null);
+    try {
+      const { downloadTeamCertificatesZip } = await import('../../lib/pdfUtils.ts');
+      await downloadTeamCertificatesZip(
+        [{ ...data.team, members: data.members }],
+        data.certificateSettings,
+        setCertZipProgress,
+      );
+      onToast('success', `Downloaded certificates ZIP for ${data.members.length} participant(s).`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not build certificate archive.';
+      setCertError(msg);
+      onToast('error', msg);
+    } finally {
+      setCertZipBusy(false);
+      setCertZipProgress(null);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwBusy) return;
+    setPwMessage(null);
+    if (!currentPassword) {
+      setPwMessage({ type: 'error', text: 'Enter your current password.' });
+      return;
+    }
+    if (newPassword.length < 6) {
+      setPwMessage({ type: 'error', text: 'New password must be at least 6 characters.' });
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPwMessage({ type: 'error', text: 'New passwords do not match.' });
+      return;
+    }
+    setPwBusy(true);
+    try {
+      await apiFetch('/api/auth/change-password', {
+        method: 'POST',
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      setPwMessage({ type: 'success', text: 'Password updated successfully.' });
+      onToast('success', 'Account password updated.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update password.';
+      setPwMessage({ type: 'error', text: msg });
+      onToast('error', msg);
+    } finally {
+      setPwBusy(false);
+    }
+  };
+
+  const copyTeamCode = async (code: string) => {
+    try {
+      await navigator.clipboard?.writeText(code);
+      setCopiedId(true);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedId(false), 1800);
+    } catch {
+      onToast('error', 'Clipboard access unavailable.');
+    }
+  };
+
+  const firstName = getFirstName(user?.fullName);
+
+  if (loading) {
+    return (
+      <div className="space-y-6" aria-busy="true" aria-label="Loading student workspace">
+        <div className="space-y-2" aria-hidden="true">
+          <Skeleton className="h-7 w-56" rounded="sm" />
+          <Skeleton className="h-4 w-72 max-w-full" rounded="xs" />
+        </div>
+        <SkeletonStatGrid count={4} />
+        <SkeletonCardGrid count={2} withAvatar />
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <Card padding="lg" className="py-12 text-center space-y-4">
+        <AlertCircle className="w-9 h-9 text-[var(--status-danger-text)] mx-auto" aria-hidden="true" />
+        <div className="space-y-1">
+          <h2 className="type-section-title">Unable to load your workspace</h2>
+          <p className="type-body-sm max-w-md mx-auto">{loadError}</p>
+        </div>
+        <div>
+          <Button variant="primary" size="md" onClick={() => void load()}>
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            Retry
+          </Button>
+        </div>
+      </Card>
+    );
+  }
+
+  if (data?.status === 'revoked') {
+    return (
+      <div className="space-y-6">
+        <h1 className="type-page-title">Welcome back, {firstName}</h1>
+        <EmptyState
+          icon={<ShieldAlert className="w-8 h-8" />}
+          title="Student Portal Access Disabled"
+          description="Portal access for this account has been disabled by an administrator. Contact your faculty coordinator or administrator if you believe this is an error."
+        />
+      </div>
+    );
+  }
+
+  if (data?.status === 'not_leader') {
+    return (
+      <div className="space-y-6">
+        <h1 className="type-page-title">Welcome back, {firstName}</h1>
+        <EmptyState
+          icon={<ShieldAlert className="w-8 h-8" />}
+          title="Team-Leader-Only Portal Access"
+          description="Only the designated team leader holds Student Portal login access. Individual participant QR passes and certificates can be accessed through your team leader."
+        />
+      </div>
+    );
+  }
 
   if (!data?.team || !data.student) {
     return (
-      <div className="rounded-xl theme-surface p-12 text-center">
-        <Users className="w-9 h-9 text-slate-500 mx-auto mb-3" />
-        <h3 className="text-lg font-semibold text-white">No team linked to your account yet</h3>
-        <p className="text-sm text-slate-400 mt-1 max-w-md mx-auto">
-          Once the Admin registers your team with your email address, your QR codes, teammates,
-          room number, and certificate will appear here.
-        </p>
+      <div className="space-y-6">
+        <div>
+          <h1 className="type-page-title">Welcome back, {firstName}</h1>
+          <p className="type-body-sm mt-1">Manage your project, team and expo participation.</p>
+        </div>
+        <EmptyState
+          icon={<Users className="w-8 h-8" />}
+          title="No team assignment found"
+          description={`Your authenticated account (${user?.email ?? ''}) is not currently assigned as a team leader. Contact the Admin to verify your team leader registration.`}
+          actionLabel="Refresh Workspace"
+          onAction={() => void load()}
+        />
       </div>
     );
   }
 
   const { team, student, members, certificateSettings } = data;
+  const presentCount = members.filter((m) => m.present).length;
+  const pendingCount = Math.max(0, members.length - presentCount);
+  const attendancePct = calcAttendancePercentage(presentCount, members.length);
+  const certificateAvailable = Boolean(team.certificateApproved && certificateSettings);
 
   return (
-    <div className="space-y-6">
-      {/* Top Team Info Card */}
-      <div className="rounded-xl theme-surface p-6">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6">
-          <div className="space-y-2 flex-1">
-            <p className="text-xs font-mono theme-accent-text">{team.teamCode}</p>
-            <h2 className="text-2xl sm:text-3xl font-bold text-white">{team.teamName}</h2>
-            <p className="text-base text-slate-200 font-medium">{team.projectTitle}</p>
-            {team.projectDescription && (
-              <p className="text-sm text-slate-400 max-w-2xl leading-relaxed">{team.projectDescription}</p>
-            )}
-
-            <div className="pt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-xs border-t border-white/[0.08] mt-4">
-              <div>
-                <p className="text-slate-500">Leader</p>
-                <p className="text-white font-medium mt-0.5">{team.leaderName}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Department</p>
-                <p className="text-white font-medium mt-0.5">{team.department}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Section</p>
-                <p className="text-white font-medium mt-0.5">{team.section}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Subject</p>
-                <p className="text-white font-medium mt-0.5">{team.subject}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Class</p>
-                <p className="text-white font-medium mt-0.5">{team.className}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Room No</p>
-                <p className="theme-accent-text font-mono font-semibold mt-0.5 inline-flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  {team.roomNo || 'Pending'}
-                </p>
-              </div>
-            </div>
-
-            {team.room && (
-              <p className="text-xs text-slate-500 pt-1">
-                Location: {team.room.building}, {team.room.floor}
-              </p>
-            )}
-          </div>
-
-          <div className="flex flex-col sm:flex-row lg:flex-col items-center gap-3 shrink-0">
-            <div className="rounded-xl bg-black/25 border border-white/[0.08] p-3 text-center">
-              <QRImage value={team.qrToken} size={136} alt={`Team QR for ${team.teamName}`} />
-              <p className="text-[11px] font-mono text-slate-300 mt-2">Team QR</p>
-            </div>
-            <div className="flex flex-col gap-2 w-full">
-              <button type="button" onClick={() => setEditOpen(true)} className={`${buttonPrimary} text-xs py-2`}>
-                <Edit2 className="w-3.5 h-3.5" />
-                Edit Team &amp; Title
-              </button>
-              <button
-                type="button"
-                onClick={() => void downloadQr(team.qrToken, `${team.teamCode}_Team_QR`)}
-                className={`${buttonSecondary} text-xs py-2`}
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download Team QR
-              </button>
-            </div>
-          </div>
+    <div className="space-y-7">
+      {/* 01. Workspace Introduction */}
+      <div
+        id="stu-overview"
+        className="scroll-mt-24 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="min-w-0">
+          <h1 className="type-page-title">Welcome back, {firstName}</h1>
+          <p className="type-body-sm mt-1">
+            Designated Team Leader · Manage your project, team roster, QR passes, attendance, and certificates.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Button variant="secondary" size="sm" onClick={() => void load()}>
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            Refresh
+          </Button>
+          <Button variant="primary" size="sm" onClick={openEditModal}>
+            <Edit2 className="w-4 h-4" aria-hidden="true" />
+            Edit Project
+          </Button>
         </div>
       </div>
 
-      {/* Team Members & Individual QRs */}
-      <div className="rounded-xl theme-surface p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div>
-            <h3 className="text-lg font-semibold text-white">Team Members &amp; Individual QRs</h3>
-            <p className="text-xs text-slate-400 mt-0.5">Show the team QR or any individual QR badge to the Volunteer at check-in.</p>
-          </div>
-          <span className="text-xs font-mono text-slate-400 tabular-nums">
-            {members.filter((m) => m.present).length}/{members.length} present
-          </span>
-        </div>
+      {/* 02. Overview Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <Card padding="sm" className="space-y-1.5">
+          <p className="type-caption">Team</p>
+          <p className="text-base font-bold text-[var(--text-heading)] truncate">{team.teamName}</p>
+          <p className="type-mono-id theme-accent-text font-semibold">{team.teamCode}</p>
+        </Card>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {members.map((m) => (
-            <div key={m.id} className="rounded-xl bg-black/25 border border-white/[0.08] p-4 flex items-center gap-4">
+        <Card padding="sm" className="space-y-1.5">
+          <p className="type-caption">Total Participants</p>
+          <p className="type-stat text-2xl sm:text-3xl">{members.length}</p>
+          <p className="text-sm text-[var(--text-muted)] tabular-nums">
+            1 Leader · {Math.max(0, members.length - 1)} Member(s)
+          </p>
+        </Card>
+
+        <Card padding="sm" className="space-y-2">
+          <p className="type-caption">Assigned Room</p>
+          {team.roomNo ? (
+            <>
+              <Badge variant="accent" className="font-mono">
+                <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                Room {team.roomNo}
+              </Badge>
+              <p className="text-sm text-[var(--text-muted)] truncate">
+                {team.room ? `${team.room.building}` : 'Room Assigned'}
+              </p>
+            </>
+          ) : (
+            <>
+              <Badge variant="warning">
+                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                Room Pending
+              </Badge>
+              <p className="text-sm text-[var(--text-muted)]">Awaiting allocation</p>
+            </>
+          )}
+        </Card>
+
+        <Card padding="sm" className="space-y-2">
+          <p className="type-caption">Attendance Progress</p>
+          <p className="type-stat text-2xl">{attendancePct}%</p>
+          <p className="text-sm text-[var(--text-muted)] tabular-nums">
+            {presentCount} present · {pendingCount} pending
+          </p>
+        </Card>
+
+        <Card padding="sm" className="col-span-2 lg:col-span-1 space-y-2">
+          <p className="type-caption">Certificates</p>
+          <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+            <Award className="w-3.5 h-3.5" aria-hidden="true" />
+            {certificateAvailable ? 'Released' : 'Awaiting Release'}
+          </Badge>
+          <p className="text-sm text-[var(--text-muted)]">
+            {certificateAvailable ? 'Ready to download' : 'Pending admin approval'}
+          </p>
+        </Card>
+      </div>
+
+      {/* 03. Project Details */}
+      <Card padding="md" className="space-y-5">
+        <div
+          id="stu-project"
+          className="scroll-mt-24 flex flex-wrap items-start justify-between gap-3"
+        >
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="type-mono-id px-2.5 py-0.5 rounded-[var(--radius-xs)] theme-accent-soft border font-semibold">
+                {team.teamCode}
+              </span>
               <button
                 type="button"
-                onClick={() => setQrView({ title: m.fullName, sub: `${m.studentCode} · ${team.teamName}`, token: m.qrToken })}
-                className="shrink-0 cursor-pointer"
-                title="Enlarge QR"
+                onClick={() => void copyTeamCode(team.teamCode)}
+                aria-label="Copy Team ID"
+                className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] px-2 py-0.5 rounded-[var(--radius-xs)] hover:bg-[var(--bg-interactive)] transition-colors cursor-pointer"
               >
-                <QRImage value={m.qrToken} size={76} alt={`QR for ${m.fullName}`} />
+                {copiedId ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-[var(--status-success-text)]" aria-hidden="true" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                    Copy ID
+                  </>
+                )}
               </button>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <p className="text-sm font-semibold text-white truncate">{m.fullName}</p>
-                  {m.isLeader && <span className="text-[11px] theme-accent-text font-medium">Leader</span>}
-                </div>
-                <p className="text-xs font-mono text-slate-400">{m.studentCode}</p>
-                <p className="text-[11px] text-slate-500 truncate mt-0.5">
-                  {m.email} · {m.present ? 'Present' : 'Not marked yet'}
-                </p>
-                <div className="flex items-center gap-3 mt-2">
-                  <button
-                    type="button"
-                    onClick={() => setQrView({ title: m.fullName, sub: `${m.studentCode} · ${team.teamName}`, token: m.qrToken })}
-                    className="text-xs theme-accent-text hover:underline inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <QrCode className="w-3 h-3" />
-                    View QR
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void downloadQr(m.qrToken, `${m.studentCode}_QR`)}
-                    className="text-xs text-slate-300 hover:text-white inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Download className="w-3 h-3" />
-                    Download
-                  </button>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold text-[var(--text-heading)] leading-snug break-words">
+              {team.projectTitle}
+            </h2>
+            <p className="text-sm font-medium text-[var(--text-secondary)]">
+              Team: <span className="text-[var(--text-heading)]">{team.teamName}</span>
+            </p>
+          </div>
+        </div>
+
+        <p className="type-body-sm leading-relaxed">
+          {team.projectDescription ||
+            'No project summary provided yet. Use Edit Project above to add a concise overview.'}
+        </p>
+
+        <dl className="pt-4 border-t border-[var(--border-subtle)] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-[15px]">
+          <div className="space-y-0.5">
+            <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">
+              <UserCheck className="w-4 h-4" aria-hidden="true" />
+              Team Leader
+            </dt>
+            <dd className="text-[var(--text-heading)] font-semibold break-words">
+              {team.leaderName || student.fullName}
+            </dd>
+          </div>
+          <div className="space-y-0.5">
+            <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">
+              <Building2 className="w-4 h-4" aria-hidden="true" />
+              Department
+            </dt>
+            <dd className="text-[var(--text-heading)] font-semibold">{team.department}</dd>
+          </div>
+          {typeof team.semester === 'number' && (
+            <div className="space-y-0.5">
+              <dt className="text-sm text-[var(--text-muted)]">Semester</dt>
+              <dd className="text-[var(--text-heading)] font-semibold">{team.semester}</dd>
+            </div>
+          )}
+          <div className="space-y-0.5">
+            <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">
+              <Layers className="w-4 h-4" aria-hidden="true" />
+              Section
+            </dt>
+            <dd className="text-[var(--text-heading)] font-semibold">{team.section}</dd>
+          </div>
+          <div className="space-y-0.5">
+            <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">
+              <BookOpen className="w-4 h-4" aria-hidden="true" />
+              Subject
+            </dt>
+            <dd className="text-[var(--text-heading)] font-semibold break-words">{team.subject}</dd>
+          </div>
+          <div className="space-y-0.5">
+            <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">
+              <GraduationCap className="w-4 h-4" aria-hidden="true" />
+              Class
+            </dt>
+            <dd className="text-[var(--text-heading)] font-semibold break-words">{team.className}</dd>
+          </div>
+        </dl>
+      </Card>
+
+      {/* 04. Team Members */}
+      <Card padding="md" className="space-y-4">
+        <div
+          id="stu-members"
+          className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div>
+            <h2 className="type-section-title">Team Members</h2>
+            <p className="type-caption mt-0.5">
+              Complete registered roster. Each participant receives an individual QR pass and certificate eligibility.
+            </p>
+          </div>
+          <Badge variant="neutral" className="font-mono tabular-nums">
+            {members.length} Registered
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {members.map((m) => (
+            <div
+              key={m.id}
+              className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <span
+                  aria-hidden="true"
+                  className="w-10 h-10 rounded-[var(--radius-sm)] theme-accent-soft border flex items-center justify-center font-mono text-xs font-semibold shrink-0"
+                >
+                  {getInitials(m.fullName)}
+                </span>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-sm font-semibold text-[var(--text-heading)] break-words">
+                      {m.fullName}
+                    </p>
+                    <Badge variant={m.isLeader ? 'accent' : 'neutral'}>
+                      {m.isLeader ? 'Leader' : 'Member'}
+                    </Badge>
+                  </div>
+                  <p className="type-mono-id text-[var(--text-muted)]">
+                    SRN: {m.studentCode}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <Badge variant={m.present ? 'success' : 'neutral'}>
+                      {m.present ? 'Present' : 'Pending Check-In'}
+                    </Badge>
+                    <Badge variant="neutral">QR Ready</Badge>
+                    <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+                      {certificateAvailable ? 'Cert Ready' : 'Cert Pending'}
+                    </Badge>
+                  </div>
                 </div>
               </div>
             </div>
           ))}
         </div>
-      </div>
+      </Card>
 
-      {/* Certificate Section — strictly EMPTY until Admin ticks this team */}
-      <div className="rounded-xl theme-surface p-6">
-        <div className="flex items-center gap-2 mb-4">
-          <Award className="w-5 h-5 theme-accent-text" />
-          <h3 className="text-lg font-semibold text-white">Certificate</h3>
+      {/* 05. Digital QR Passes (Every participant has an individual QR pass) */}
+      <Card padding="md" className="space-y-5">
+        <div
+          id="stu-qr"
+          className="scroll-mt-24 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div>
+            <h2 className="type-section-title">Digital QR Passes</h2>
+            <p className="type-caption mt-0.5">
+              Every participant has an individual QR pass for check-in verification at the Volunteer desk.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={qrPackBusy}
+            disabled={qrPackBusy || members.length === 0}
+            onClick={() => void downloadAllQrPasses()}
+          >
+            <Archive className="w-4 h-4" aria-hidden="true" />
+            {qrPackBusy ? 'Preparing ZIP...' : `Download All QR Passes (${members.length})`}
+          </Button>
         </div>
 
-        {team.certificateApproved && certificateSettings ? (
-          <div className="rounded-xl bg-black/25 border border-white/[0.1] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <p className="text-sm font-semibold text-white">
-                Innovnexus Participation Certificate Ready
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                Approved for team {team.teamName}. Download your personal PDF certificate below.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void downloadStudentCertificatePdf(student, team, certificateSettings)}
-              className={buttonPrimary}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {members.map((m) => {
+            const memberSlug = m.fullName.replace(/\W+/g, '_');
+            const dlKey = `stu_${m.id}`;
+            return (
+              <div
+                key={m.id}
+                className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] p-4 flex flex-col justify-between gap-4"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-base font-bold text-[var(--text-heading)] truncate">
+                      {m.fullName}
+                    </p>
+                    <p className="type-mono-id text-[var(--accent)] font-semibold">
+                      {m.studentCode}
+                    </p>
+                  </div>
+                  <Badge variant={m.isLeader ? 'accent' : 'neutral'}>
+                    {m.isLeader ? 'Leader' : 'Member'}
+                  </Badge>
+                </div>
+
+                {/* High-contrast white QR canvas even inside dark card */}
+                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[#191816]/60 border border-[var(--border-subtle)] p-4 gap-2">
+                  <div className="p-2 rounded-[var(--radius-xs)] bg-white">
+                    <QRImage
+                      value={m.qrToken}
+                      size={136}
+                      alt={`QR pass for ${m.fullName} (${m.studentCode})`}
+                      className="border-0 p-0"
+                    />
+                  </div>
+                  <p className="text-xs font-mono text-[var(--text-secondary)] text-center truncate max-w-full">
+                    {team.teamCode} · {team.roomNo ? `Room ${team.roomNo}` : 'Room Pending'}
+                  </p>
+                  <p className="text-xs text-[var(--text-muted)] text-center truncate max-w-full">
+                    {team.teamName} — {team.projectTitle}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      setQrView({
+                        title: m.fullName,
+                        subtitle: `${m.studentCode} · ${team.teamName}`,
+                        badgeLabel: m.isLeader ? 'Leader' : m.studentCode,
+                        roomLabel: team.roomNo ? `Room ${team.roomNo}` : 'Room Pending',
+                        token: m.qrToken,
+                        filename: `${team.teamCode}_${m.studentCode}_${memberSlug}_QR`,
+                      })
+                    }
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    View QR
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    loading={downloadingQrKey === dlKey}
+                    disabled={Boolean(downloadingQrKey) || qrPackBusy}
+                    onClick={() =>
+                      void downloadQr(
+                        m.qrToken,
+                        `${team.teamCode}_${m.studentCode}_${memberSlug}_QR`,
+                        dlKey,
+                      )
+                    }
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    Download
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Card>
+
+      {/* 06. Attendance */}
+      <Card padding="md" className="space-y-4">
+        <div
+          id="stu-attendance"
+          className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div>
+            <h2 className="type-section-title">Attendance</h2>
+            <p className="type-caption mt-0.5">
+              Individual participant check-in status synchronized with Volunteer check-in desks.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+            <Badge variant="neutral">Team Members: {members.length}</Badge>
+            <Badge variant="success">Present: {presentCount}</Badge>
+            <Badge variant="warning">Pending: {pendingCount}</Badge>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[var(--text-secondary)]">Overall Team Attendance</span>
+            <span className="font-mono font-semibold text-[var(--text-heading)] tabular-nums">
+              {attendancePct}%
+            </span>
+          </div>
+          <ProgressBar value={presentCount} max={members.length} label="Team attendance rate" />
+        </div>
+
+        <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[#242321]">
+          {members.map((m) => (
+            <div
+              key={m.id}
+              className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
             >
-              <Download className="w-4 h-4" />
-              Download Certificate PDF
-            </button>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                  {m.fullName}
+                  <span className="ml-2 font-mono text-xs text-[var(--text-muted)]">
+                    ({m.studentCode})
+                  </span>
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {m.present && m.markedAt
+                    ? `Checked in at ${new Date(m.markedAt).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`
+                    : 'Waiting for QR scan at volunteer check-in desk'}
+                </p>
+              </div>
+              <Badge variant={m.present ? 'success' : 'neutral'} className="self-start sm:self-center">
+                {m.present ? (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Present
+                  </>
+                ) : (
+                  <>
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                    Pending
+                  </>
+                )}
+              </Badge>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* 07. Certificate Center */}
+      <Card padding="md" className="space-y-4">
+        <div
+          id="stu-certificate"
+          className="scroll-mt-24 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <Award className="w-5 h-5 theme-accent-text" aria-hidden="true" />
+            <h2 className="type-section-title">Certificates</h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+              {certificateAvailable ? 'Released' : 'Awaiting Release'}
+            </Badge>
+            {certificateAvailable && certificateSettings && (
+              <Button
+                size="sm"
+                variant="primary"
+                loading={certZipBusy}
+                disabled={certZipBusy || Boolean(certBusyId)}
+                onClick={() => void handleDownloadAllCertificates()}
+              >
+                <Archive className="w-4 h-4" aria-hidden="true" />
+                {certZipBusy
+                  ? 'Packing ZIP...'
+                  : `Download All (${members.length})`}
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {certZipProgress && (
+          <BatchProgressPanel
+            stage={certZipProgress.stage}
+            completed={certZipProgress.completed}
+            total={certZipProgress.total}
+            percent={certZipProgress.percent}
+          />
+        )}
+
+        {certError && <Alert variant="error">{certError}</Alert>}
+
+        {certificateAvailable && certificateSettings ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {members.map((m) => {
+              const busyThis = certBusyId === m.id;
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                      {m.fullName}
+                    </p>
+                    <p className="type-mono-id text-[var(--text-muted)]">
+                      {m.studentCode} · {m.isLeader ? 'Leader' : 'Member'}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={busyThis}
+                    loadingIcon={<CertificateLoader variant="inline" label="" />}
+                    disabled={Boolean(certBusyId) || certZipBusy}
+                    onClick={() => void handleDownloadMemberCertificate(m)}
+                  >
+                    {!busyThis && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                    {busyThis ? 'Generating...' : 'PDF'}
+                  </Button>
+                </div>
+              );
+            })}
           </div>
         ) : (
-          <div className="rounded-xl border border-dashed border-white/[0.12] py-10 px-6 text-center">
-            <p className="text-sm text-slate-400">
-              Your certificate is empty right now. Once the Admin approves your team, your
-              Innovnexus certificate will appear here automatically.
+          <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] py-8 px-6 text-center space-y-1.5">
+            <p className="text-sm font-medium text-[var(--text-heading)]">
+              Certificates awaiting administrative release
+            </p>
+            <p className="type-caption max-w-md mx-auto">
+              Once an Administrator approves <span className="font-medium">{team.teamName}</span>,
+              individual participation certificates for every registered team member will unlock here.
             </p>
           </div>
         )}
-      </div>
+      </Card>
 
-      {/* Edit Team Name & Project Title Modal */}
+      {/* 08. Leader Profile & Password Management */}
+      <Card padding="md" className="space-y-5">
+        <div id="stu-profile" className="scroll-mt-24 flex items-center gap-2">
+          <KeyRound className="w-5 h-5 theme-accent-text" aria-hidden="true" />
+          <div>
+            <h2 className="type-section-title">Leader Profile &amp; Security</h2>
+            <p className="type-caption">
+              Your authenticated team leader credentials and password management.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-5 rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] p-4 space-y-2.5 text-sm">
+            <div>
+              <span className="text-xs text-[var(--text-muted)] block">Full Name</span>
+              <span className="font-semibold text-[var(--text-heading)]">{user?.fullName || student.fullName}</span>
+            </div>
+            <div>
+              <span className="text-xs text-[var(--text-muted)] block">Email</span>
+              <span className="font-mono text-[var(--text-heading)]">{user?.email || student.email}</span>
+            </div>
+            <div>
+              <span className="text-xs text-[var(--text-muted)] block">SRN &amp; Role</span>
+              <span className="font-mono text-[var(--text-secondary)]">
+                {student.studentCode} · Designated Team Leader
+              </span>
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleChangePassword}
+            className="lg:col-span-7 rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] p-4 space-y-3"
+          >
+            <p className="text-sm font-semibold text-[var(--text-heading)]">Update Password</p>
+            {pwMessage && (
+              <Alert variant={pwMessage.type}>{pwMessage.text}</Alert>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                type="password"
+                value={currentPassword}
+                disabled={pwBusy}
+                autoComplete="current-password"
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="Current password"
+                aria-label="Current password"
+                className={inputClass}
+              />
+              <input
+                type="password"
+                value={newPassword}
+                disabled={pwBusy}
+                autoComplete="new-password"
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="New password (min 6)"
+                aria-label="New password"
+                className={inputClass}
+              />
+              <input
+                type="password"
+                value={confirmNewPassword}
+                disabled={pwBusy}
+                autoComplete="new-password"
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                placeholder="Confirm new password"
+                aria-label="Confirm new password"
+                className={inputClass}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" size="sm" variant="primary" loading={pwBusy} disabled={pwBusy}>
+                {pwBusy ? 'Updating...' : 'Update Password'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Card>
+
+      {/* Edit Team & Project Modal */}
       <Modal
         open={editOpen}
-        onClose={() => setEditOpen(false)}
-        title="Edit Team & Project Title"
-        subtitle="Changes reflect immediately for Volunteers, Judges, and Admin."
-        maxWidth="max-w-md"
+        onClose={requestCloseEdit}
+        title="Edit Team & Project"
+        subtitle="Changes reflect immediately across Volunteer, Judge, and Admin portals."
+        maxWidth="max-w-lg"
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4">
-          <Field label="Team Name">
-            <input type="text" required value={teamName} onChange={(e) => setTeamName(e.target.value)} className={inputClass} />
-          </Field>
-          <Field label="Project Title">
-            <input type="text" required value={projectTitle} onChange={(e) => setProjectTitle(e.target.value)} className={inputClass} />
-          </Field>
-          <Field label="Project Description" hint="Optional">
-            <textarea rows={3} value={projectDescription} onChange={(e) => setProjectDescription(e.target.value)} className={inputClass} />
-          </Field>
+        <form onSubmit={handleSaveEdit} noValidate className="space-y-4">
+          {editError && <Alert variant="error">{editError}</Alert>}
+
+          {discardConfirmOpen && (
+            <Alert variant="warning">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>You have unsaved changes. Discard them?</span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setDiscardConfirmOpen(false)}
+                  >
+                    Keep Editing
+                  </Button>
+                  <Button size="sm" variant="danger" onClick={confirmDiscardEdit}>
+                    Discard
+                  </Button>
+                </div>
+              </div>
+            </Alert>
+          )}
+
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <label htmlFor="stu-edit-team" className="type-label">
+                Team Name <span className="theme-accent-text">*</span>
+              </label>
+              <span className="text-[11px] font-mono text-[var(--text-subtle)] tabular-nums">
+                {teamName.trim().length}/100
+              </span>
+            </div>
+            <input
+              id="stu-edit-team"
+              type="text"
+              required
+              maxLength={100}
+              disabled={saving}
+              value={teamName}
+              onChange={(e) => setTeamName(e.target.value)}
+              onBlur={() => setEditTouched((p) => ({ ...p, teamName: true }))}
+              aria-invalid={Boolean(editTouched.teamName && editValidation.teamName)}
+              className={inputClass}
+            />
+            {editTouched.teamName && editValidation.teamName && (
+              <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+                {editValidation.teamName}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <label htmlFor="stu-edit-title" className="type-label">
+                Project Title <span className="theme-accent-text">*</span>
+              </label>
+              <span className="text-[11px] font-mono text-[var(--text-subtle)] tabular-nums">
+                {projectTitle.trim().length}/200
+              </span>
+            </div>
+            <input
+              id="stu-edit-title"
+              type="text"
+              required
+              maxLength={200}
+              disabled={saving}
+              value={projectTitle}
+              onChange={(e) => setProjectTitle(e.target.value)}
+              onBlur={() => setEditTouched((p) => ({ ...p, projectTitle: true }))}
+              aria-invalid={Boolean(editTouched.projectTitle && editValidation.projectTitle)}
+              className={inputClass}
+            />
+            {editTouched.projectTitle && editValidation.projectTitle && (
+              <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+                {editValidation.projectTitle}
+              </p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <label htmlFor="stu-edit-desc" className="type-label">
+                Project Summary <span className="text-[var(--text-subtle)]">(Optional)</span>
+              </label>
+              <span className="text-[11px] font-mono text-[var(--text-subtle)] tabular-nums">
+                {projectDescription.trim().length}/1200
+              </span>
+            </div>
+            <textarea
+              id="stu-edit-desc"
+              rows={3}
+              maxLength={1200}
+              disabled={saving}
+              value={projectDescription}
+              onChange={(e) => setProjectDescription(e.target.value)}
+              onBlur={() => setEditTouched((p) => ({ ...p, projectDescription: true }))}
+              placeholder="Summarize what your prototype does and its real-world application."
+              className={inputClass}
+            />
+            {editTouched.projectDescription && editValidation.projectDescription && (
+              <p className="text-xs text-[var(--status-danger-text)]" role="alert">
+                {editValidation.projectDescription}
+              </p>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setEditOpen(false)} className={buttonSecondary}>Cancel</button>
-            <button type="submit" className={buttonPrimary}>Save Changes</button>
+            <Button variant="secondary" onClick={requestCloseEdit} disabled={saving}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={saving}
+              disabled={saving || !isEditDirty || hasEditErrors}
+            >
+              {saving ? 'Saving…' : 'Save Changes'}
+            </Button>
           </div>
         </form>
       </Modal>
 
-      {/* Enlarged QR Modal */}
-      <Modal
-        open={Boolean(qrView)}
+      {/* Enlarged Digital Pass QR Modal */}
+      <DigitalPassModal
+        target={qrView}
+        downloading={Boolean(downloadingQrKey)}
         onClose={() => setQrView(null)}
-        title={qrView?.title ?? 'QR Code'}
-        subtitle={qrView?.sub}
-        maxWidth="max-w-sm"
-      >
-        {qrView && (
-          <div className="flex flex-col items-center gap-4 py-2">
-            <QRImage value={qrView.token} size={220} alt={qrView.title} />
-            <p className="text-xs font-mono text-slate-400">{qrView.token}</p>
-            <button
-              type="button"
-              onClick={() => void downloadQr(qrView.token, qrView.title.replace(/\W+/g, '_'))}
-              className={buttonPrimary}
-            >
-              <Download className="w-4 h-4" />
-              Download PNG
-            </button>
-          </div>
-        )}
-      </Modal>
+        onDownload={(token, filename) => void downloadQr(token, filename, 'modal')}
+      />
     </div>
   );
 };

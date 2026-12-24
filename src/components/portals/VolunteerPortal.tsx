@@ -1,182 +1,456 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Html5Qrcode } from 'html5-qrcode';
-import { Camera, CameraOff, Upload, Download, CheckCircle2, Search, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { Html5Qrcode } from 'html5-qrcode';
+import {
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Clock,
+  Search,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '../../lib/api.ts';
-import { downloadAttendancePdf, type AttendancePdfRow } from '../../lib/pdfUtils.ts';
+import type { AttendancePdfRow } from '../../lib/pdfUtils.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import type { Team, TeamMember } from '../../shared/types.ts';
-import { buttonPrimary, buttonSecondary, inputClass, SkeletonRows } from '../ui/Primitives.tsx';
+import {
+  Alert,
+  AnimatedNumber,
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  ProgressBar,
+  inputClass,
+} from '../ui/Primitives.tsx';
+import {
+  BouncingDots,
+  DottedLoader,
+  RefreshIndicator,
+  RippleLoader,
+  SkeletonCardGrid,
+} from '../ui/loaders/index.ts';
+import { calcAttendancePercentage, getInitials, usePortalFocusSync } from './portalUtils.ts';
+import { AttendanceRecordsSection } from './volunteer/AttendanceRecordsSection.tsx';
 
 interface LoadedTeam {
   team: Team & { leaderName: string };
   members: TeamMember[];
 }
 
+type ScannerState =
+  | 'idle'
+  | 'requesting'
+  | 'initializing'
+  | 'active'
+  | 'detected'
+  | 'unrecognized'
+  | 'denied'
+  | 'unavailable'
+  | 'error';
+
+const SCANNER_STATUS_COPY: Record<
+  ScannerState,
+  { label: string; variant: 'neutral' | 'info' | 'accent' | 'success' | 'warning' | 'danger' }
+> = {
+  idle: { label: 'Camera inactive', variant: 'neutral' },
+  requesting: { label: 'Requesting camera permission…', variant: 'info' },
+  initializing: { label: 'Initializing camera…', variant: 'info' },
+  active: { label: 'Scanning active', variant: 'accent' },
+  detected: { label: 'QR detected — looking up team…', variant: 'success' },
+  unrecognized: { label: 'QR code unrecognized', variant: 'warning' },
+  denied: { label: 'Camera permission denied', variant: 'danger' },
+  unavailable: { label: 'Camera unavailable', variant: 'warning' },
+  error: { label: 'Camera initialization failed', variant: 'danger' },
+};
+
 export const VolunteerPortal: React.FC<{
   onToast: (type: 'success' | 'error', message: string) => void;
 }> = ({ onToast }) => {
+  const { user } = useAuth();
+
   const [manualCode, setManualCode] = useState('');
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupError, setLookupError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<LoadedTeam | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+
   const [presentList, setPresentList] = useState<AttendancePdfRow[]>([]);
   const [totalEnrolled, setTotalEnrolled] = useState(0);
   const [eventTitle, setEventTitle] = useState('Innovnexus');
   const [loadingList, setLoadingList] = useState(true);
-  const [searchFilter, setSearchFilter] = useState('');
+  const [listError, setListError] = useState<string | null>(null);
 
-  const [cameraOn, setCameraOn] = useState(false);
+  const [scannerState, setScannerState] = useState<ScannerState>('idle');
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [marking, setMarking] = useState(false);
+  const [markingTargetId, setMarkingTargetId] = useState<string | null>(null);
+  const [revertTarget, setRevertTarget] = useState<TeamMember | null>(null);
+
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const cameraSessionRef = useRef(0);
+  const lookupEpochRef = useRef(0);
+  const listControllerRef = useRef<AbortController | null>(null);
   const fileScannerId = 'inx-photo-scanner-tmp';
 
-  const loadList = async () => {
-    setLoadingList(true);
+  const cameraOpen =
+    scannerState === 'requesting' ||
+    scannerState === 'initializing' ||
+    scannerState === 'active' ||
+    scannerState === 'detected';
+
+  const loadList = useCallback(async (opts?: { silent?: boolean }) => {
+    listControllerRef.current?.abort();
+    const controller = new AbortController();
+    listControllerRef.current = controller;
+
+    if (!opts?.silent) {
+      setLoadingList(true);
+      setListError(null);
+    }
     try {
       const res = await apiFetch<{
         eventTitle: string;
         totalEnrolled: number;
         rows: AttendancePdfRow[];
-      }>('/api/volunteer/attendance-list');
+      }>('/api/volunteer/attendance-list', { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setEventTitle(res.eventTitle);
       setTotalEnrolled(res.totalEnrolled);
       setPresentList(res.rows);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to load attendance list');
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg = err instanceof Error ? err.message : 'Failed to load attendance list.';
+      if (!opts?.silent) {
+        setListError(msg);
+        onToast('error', msg);
+      }
     } finally {
-      setLoadingList(false);
+      if (!controller.signal.aborted && !opts?.silent) {
+        setLoadingList(false);
+      }
     }
-  };
+  }, [onToast]);
+
+  const stopCamera = useCallback(async (nextState: ScannerState = 'idle') => {
+    cameraSessionRef.current += 1;
+    const instance = scannerRef.current;
+    scannerRef.current = null;
+    if (instance) {
+      try {
+        await instance.stop();
+      } catch {
+        // ignore stop errors when not running
+      }
+      try {
+        instance.clear();
+      } catch {
+        // ignore clear errors
+      }
+    }
+    setScannerState(nextState);
+  }, []);
 
   useEffect(() => {
     void loadList();
     return () => {
-      void stopCamera();
+      listControllerRef.current?.abort();
+      void stopCamera('idle');
     };
-  }, []);
+  }, [loadList, stopCamera]);
 
-  const lookupTeam = async (code: string) => {
-    const clean = code.trim();
-    if (!clean) return;
+  usePortalFocusSync(() => void loadList({ silent: true }), !cameraOpen && !marking && !photoBusy);
+
+  const lookupTeam = async (rawCode: string, fromCamera = false) => {
+    const clean = rawCode.trim();
+    if (!clean) {
+      setLookupError('Enter a Team ID or scan a QR code.');
+      return;
+    }
+    if (lookupBusy) return;
+
+    const epoch = ++lookupEpochRef.current;
+    setLookupBusy(true);
+    setLookupError(null);
     try {
       const res = await apiFetch<LoadedTeam>('/api/volunteer/lookup-team', {
         method: 'POST',
         body: JSON.stringify({ code: clean }),
       });
+      if (epoch !== lookupEpochRef.current) return;
       setLoaded(res);
-      setSelectedIds(new Set(res.members.map((m) => m.id)));
+      setSelectedIds(new Set(res.members.filter((m) => !m.present).map((m) => m.id)));
+      if (fromCamera) {
+        setScannerState('idle');
+      }
       onToast('success', `Loaded team ${res.team.teamName} (${res.members.length} members).`);
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Team QR not found');
+      if (epoch !== lookupEpochRef.current) return;
+      const msg = err instanceof Error ? err.message : 'No team matched this QR code or ID.';
+      setLookupError(msg);
+      if (fromCamera) {
+        setScannerState('unrecognized');
+      }
+      onToast('error', msg);
+    } finally {
+      if (epoch === lookupEpochRef.current) {
+        setLookupBusy(false);
+      }
     }
   };
 
-  const stopCamera = async () => {
-    if (scannerRef.current) {
-      try {
-        await scannerRef.current.stop();
-        scannerRef.current.clear();
-      } catch {
-        // ignore stop errors
+  const startCamera = async () => {
+    if (cameraOpen) return;
+    const session = ++cameraSessionRef.current;
+    setLookupError(null);
+    setScannerState('requesting');
+
+    // Wait a tick for #inx-vol-camera mount
+    await new Promise((resolve) => window.setTimeout(resolve, 60));
+    if (session !== cameraSessionRef.current) return;
+
+    setScannerState('initializing');
+    try {
+      const { Html5Qrcode: Html5QrcodeCtor } = await import('html5-qrcode');
+      if (session !== cameraSessionRef.current) return;
+      const instance = new Html5QrcodeCtor('inx-vol-camera');
+      if (session !== cameraSessionRef.current) {
+        instance.clear();
+        return;
       }
+      scannerRef.current = instance;
+
+      await instance.start(
+        { facingMode: 'environment' },
+        { fps: 10, qrbox: { width: 220, height: 220 } },
+        async (decoded) => {
+          if (session !== cameraSessionRef.current) return;
+          setScannerState('detected');
+          await stopCamera('detected');
+          await lookupTeam(decoded, true);
+        },
+        () => undefined,
+      );
+
+      if (session !== cameraSessionRef.current) {
+        await stopCamera('idle');
+        return;
+      }
+      setScannerState('active');
+    } catch (err) {
+      if (session !== cameraSessionRef.current) return;
       scannerRef.current = null;
-    }
-    setCameraOn(false);
-  };
-
-  const startCamera = () => {
-    setCameraOn(true);
-    setTimeout(async () => {
-      try {
-        const instance = new Html5Qrcode('inx-vol-camera');
-        scannerRef.current = instance;
-        await instance.start(
-          { facingMode: 'environment' },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          async (decoded) => {
-            await stopCamera();
-            await lookupTeam(decoded);
-          },
-          () => undefined,
-        );
-      } catch {
-        setCameraOn(false);
-        onToast('error', 'Camera blocked or unavailable. Use Photo Capture or enter Team ID.');
+      const errStr = err instanceof Error ? err.message : String(err);
+      if (/NotAllowedError|Permission/i.test(errStr)) {
+        setScannerState('denied');
+        onToast('error', 'Camera permission denied. Use Upload QR Image or enter Team ID.');
+      } else if (/NotFoundError|DevicesNotFound/i.test(errStr)) {
+        setScannerState('unavailable');
+        onToast('error', 'No camera detected. Use Upload QR Image or enter Team ID.');
+      } else {
+        setScannerState('error');
+        onToast('error', 'Camera unavailable. Use Upload QR Image or enter Team ID.');
       }
-    }, 80);
+    }
   };
 
   const handlePhotoScan = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setLookupError('Select a valid image file (PNG, JPG, or WebP).');
+      onToast('error', 'Unsupported file format. Please select an image file.');
+      return;
+    }
+    if (file.size === 0) {
+      setLookupError('Selected image file is empty.');
+      onToast('error', 'Selected image file is empty.');
+      return;
+    }
+    if (photoBusy || lookupBusy) return;
+    setPhotoBusy(true);
+    setLookupError(null);
+
+    let html5Qr: Html5Qrcode | null = null;
     try {
-      const html5Qr = new Html5Qrcode(fileScannerId);
-      const decoded = await html5Qr.scanFile(file, true);
+      const { Html5Qrcode: Html5QrcodeCtor } = await import('html5-qrcode');
+      html5Qr = new Html5QrcodeCtor(fileScannerId);
+      const decoded = await html5Qr.scanFile(file, false);
       html5Qr.clear();
+      html5Qr = null;
       await lookupTeam(decoded);
     } catch {
-      onToast('error', 'Could not detect a clear QR code in that photo. Try again closer.');
+      if (html5Qr) {
+        try {
+          html5Qr.clear();
+        } catch {
+          // ignore
+        }
+      }
+      setLookupError('Could not detect a readable QR code in that image. Try a clearer photo or enter the Team ID.');
+      onToast('error', 'Could not detect a QR code in that image.');
+    } finally {
+      setPhotoBusy(false);
     }
   };
 
-  const markPresent = async (studentIds: string[], present = true) => {
-    if (studentIds.length === 0) return;
+  const markAttendance = async (studentIds: string[], present: boolean, singleId?: string) => {
+    if (studentIds.length === 0 || marking) return;
+    setMarking(true);
+    setMarkingTargetId(singleId ?? null);
     try {
       await apiFetch('/api/volunteer/mark-attendance', {
         method: 'POST',
         body: JSON.stringify({ studentIds, present }),
       });
-      onToast('success', present ? `Marked ${studentIds.length} member(s) present.` : 'Updated status.');
+      onToast(
+        'success',
+        present
+          ? `Marked ${studentIds.length} member(s) present.`
+          : 'Reverted attendance to absent.',
+      );
       if (loaded) {
         const refreshed = await apiFetch<LoadedTeam>('/api/volunteer/lookup-team', {
           method: 'POST',
           body: JSON.stringify({ code: loaded.team.teamCode }),
         });
         setLoaded(refreshed);
+        setSelectedIds(new Set(refreshed.members.filter((m) => !m.present).map((m) => m.id)));
       }
       await loadList();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not update attendance');
+      onToast('error', err instanceof Error ? err.message : 'Could not update attendance.');
+    } finally {
+      setMarking(false);
+      setMarkingTargetId(null);
+      setRevertTarget(null);
     }
   };
 
-  const q = searchFilter.trim().toLowerCase();
-  const filteredRows = presentList.filter(
-    (r) =>
-      !q ||
-      r.teamName.toLowerCase().includes(q) ||
-      r.fullName.toLowerCase().includes(q) ||
-      r.department.toLowerCase().includes(q) ||
-      r.section.toLowerCase().includes(q) ||
-      r.roomNo.toLowerCase().includes(q),
-  );
+  const pendingCount = Math.max(0, totalEnrolled - presentList.length);
+  const attendancePct = calcAttendancePercentage(presentList.length, totalEnrolled);
+  const scannerBadge = SCANNER_STATUS_COPY[scannerState];
+
+  const loadedPresentCount = loaded ? loaded.members.filter((m) => m.present).length : 0;
+  const loadedPendingCount = loaded ? loaded.members.length - loadedPresentCount : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-7">
       <div id={fileScannerId} className="hidden" />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Scanner + Photo Capture */}
-        <div className="lg:col-span-5 rounded-xl theme-surface p-6 space-y-4">
-          <div>
-            <h2 className="text-lg font-semibold text-white">Scan Team QR</h2>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Use live camera, capture a photo of the QR code, or type the Team ID.
+      {/* 01. Workspace Intro */}
+      <div id="vol-overview" className="scroll-mt-24 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="type-page-title">Attendance Workspace</h1>
+          <p className="type-body-sm mt-1">Verify participants and manage expo attendance.</p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={() => void loadList()} disabled={loadingList}>
+          <RefreshIndicator active={loadingList} />
+          {loadingList && presentList.length > 0 ? 'Updating...' : 'Refresh List'}
+        </Button>
+      </div>
+
+      {/* 02. Attendance Overview Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card padding="sm" className="space-y-1.5">
+          <p className="type-caption">Total Enrolled</p>
+          <p className="type-stat text-3xl">
+            <AnimatedNumber value={totalEnrolled} durationMs={320} />
+          </p>
+          <p className="text-sm text-[var(--text-muted)]">Registered students</p>
+        </Card>
+
+        <Card padding="sm" className="space-y-1.5">
+          <p className="type-caption">Checked In</p>
+          <p className="type-stat text-3xl theme-accent-text">
+            <AnimatedNumber value={presentList.length} durationMs={320} />
+          </p>
+          <p className="text-sm text-[var(--text-muted)]">Marked present</p>
+        </Card>
+
+        <Card padding="sm" className="space-y-1.5">
+          <p className="type-caption">Pending Check-In</p>
+          <p className="type-stat text-3xl">
+            <AnimatedNumber value={pendingCount} durationMs={320} />
+          </p>
+          <p className="text-sm text-[var(--text-muted)]">Awaiting arrival</p>
+        </Card>
+
+        <Card padding="sm" className="space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <p className="type-caption">Attendance Rate</p>
+            <p className="type-stat text-2xl">
+              <AnimatedNumber value={attendancePct} suffix="%" durationMs={320} />
             </p>
           </div>
+          <ProgressBar value={presentList.length} max={totalEnrolled} label="Attendance progress" />
+        </Card>
+      </div>
 
+      {listError && (
+        <Alert variant="error">
+          <div className="flex items-center justify-between gap-3">
+            <span>{listError}</span>
+            <Button size="sm" variant="secondary" onClick={() => void loadList()}>
+              Retry
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {/* 03. QR Scanner + Manual Lookup  &  04. Identified Team Checklist */}
+      <div id="vol-scanner" className="scroll-mt-24 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Scanner & Lookup Card */}
+        <Card padding="md" className="lg:col-span-5 space-y-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="type-section-title">Check-In Scanner</h2>
+              <p className="type-caption mt-0.5">
+                Scan via camera, upload a QR photo, or enter a Team / Student ID.
+              </p>
+            </div>
+            <Badge variant={scannerBadge.variant}>{scannerBadge.label}</Badge>
+          </div>
+
+          {/* Primary Camera + Image Scan Actions */}
           <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() => (cameraOn ? void stopCamera() : startCamera())}
-              className={`${cameraOn ? buttonSecondary : buttonPrimary} text-xs py-2 px-3`}
+            <Button
+              size="sm"
+              variant={cameraOpen ? 'danger' : 'primary'}
+              onClick={() => (cameraOpen ? void stopCamera('idle') : void startCamera())}
+              className="min-h-[40px]"
             >
-              {cameraOn ? <CameraOff className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-              {cameraOn ? 'Stop Camera' : 'Open Camera'}
-            </button>
+              {cameraOpen ? (
+                <CameraOff className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Camera className="w-4 h-4" aria-hidden="true" />
+              )}
+              {cameraOpen ? 'Stop Camera' : 'Open Camera'}
+            </Button>
 
-            <label className={`${buttonSecondary} text-xs py-2 px-3 cursor-pointer`}>
-              <Upload className="w-4 h-4" />
-              Take / Upload QR Photo
+            <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
+              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+              Take Photo
               <input
                 type="file"
                 accept="image/*"
                 capture="environment"
+                disabled={photoBusy || lookupBusy}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handlePhotoScan(f);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+
+            <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              {photoBusy ? 'Scanning…' : 'Upload QR Image'}
+              <input
+                type="file"
+                accept="image/*"
+                disabled={photoBusy || lookupBusy}
                 className="hidden"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
@@ -187,93 +461,251 @@ export const VolunteerPortal: React.FC<{
             </label>
           </div>
 
-          {cameraOn && (
-            <div className="rounded-lg overflow-hidden bg-black/50 border border-white/[0.1]">
-              <div id="inx-vol-camera" className="w-full" />
+          {/* Camera Viewfinder */}
+          {cameraOpen && (
+            <div className="space-y-2">
+              <div className="relative rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-input)] border border-[var(--border-default)] min-h-[220px]">
+                <div id="inx-vol-camera" className="w-full" />
+                {(scannerState === 'requesting' || scannerState === 'initializing') && (
+                  <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--bg-input)]/95">
+                    <RippleLoader
+                      label={
+                        scannerState === 'requesting'
+                          ? 'Requesting camera permission...'
+                          : 'Initializing camera...'
+                      }
+                      onCancel={() => void stopCamera('idle')}
+                    />
+                  </div>
+                )}
+                {/* Subtle corner framing indicators outside QR box */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-2 flex flex-col justify-between"
+                >
+                  <div className="flex justify-between">
+                    <span className="w-4 h-4 border-t-2 border-l-2 border-[var(--accent)] rounded-tl-xs" />
+                    <span className="w-4 h-4 border-t-2 border-r-2 border-[var(--accent)] rounded-tr-xs" />
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="w-4 h-4 border-b-2 border-l-2 border-[var(--accent)] rounded-bl-xs" />
+                    <span className="w-4 h-4 border-b-2 border-r-2 border-[var(--accent)] rounded-br-xs" />
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-[var(--text-subtle)]">
+                Point your rear camera at a Team or Student QR pass. Camera stops automatically after
+                detection.
+              </p>
             </div>
           )}
 
+          {photoBusy && (
+            <div className="py-1">
+              <BouncingDots label="Reading QR code..." className="theme-accent-text font-medium" />
+            </div>
+          )}
+
+          {/* Manual Team / Student Lookup */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void lookupTeam(manualCode);
             }}
-            className="flex gap-2"
+            className="space-y-2 pt-2 border-t border-[var(--border-subtle)]"
           >
-            <input
-              type="text"
-              value={manualCode}
-              onChange={(e) => setManualCode(e.target.value)}
-              placeholder="Enter Team ID (e.g. INX-101)"
-              className={`${inputClass} text-xs font-mono uppercase`}
-            />
-            <button type="submit" className={`${buttonPrimary} text-xs py-2 px-3`}>
-              Find
-            </button>
+            <label htmlFor="vol-manual-lookup" className="type-label block">
+              Manual Team / Student Lookup
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-[var(--text-subtle)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  id="vol-manual-lookup"
+                  type="text"
+                  value={manualCode}
+                  onChange={(e) => {
+                    setManualCode(e.target.value);
+                    if (lookupError) setLookupError(null);
+                  }}
+                  placeholder="Team ID (e.g. INX-101) or USN"
+                  className={`${inputClass} pl-9 ${manualCode ? 'pr-8' : ''} text-base sm:text-xs font-mono`}
+                />
+                {manualCode && (
+                  <button
+                    type="button"
+                    aria-label="Clear lookup input"
+                    onClick={() => {
+                      setManualCode('');
+                      setLookupError(null);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-[var(--radius-xs)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+              <Button
+                type="submit"
+                size="md"
+                variant="primary"
+                loading={lookupBusy}
+                loadingIcon={<BouncingDots />}
+                disabled={lookupBusy}
+                className="w-full sm:w-auto"
+              >
+                {lookupBusy ? 'Finding' : 'Find'}
+              </Button>
+            </div>
           </form>
 
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-            <span>Quick demo codes:</span>
-            {['INX-101', 'INX-102', 'INX-104'].map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => {
-                  setManualCode(c);
-                  void lookupTeam(c);
-                }}
-                className="font-mono theme-accent-text hover:underline cursor-pointer"
-              >
-                {c}
-              </button>
-            ))}
-          </div>
-        </div>
+          {lookupError && <Alert variant="error">{lookupError}</Alert>}
+        </Card>
 
-        {/* Loaded Team Teammates Checklist */}
-        <div className="lg:col-span-7 rounded-xl theme-surface p-6">
-          {!loaded ? (
-            <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center">
-              <Users className="w-8 h-8 text-slate-500 mb-2" />
-              <p className="text-sm font-medium text-white">Scan a team QR to view all teammates</p>
-              <p className="text-xs text-slate-400 mt-1">
-                All members will appear here so you can mark attendance individually or all at once.
+        {/* Identified Team & Attendance Controls */}
+        <Card padding="md" className="lg:col-span-7">
+          {lookupBusy ? (
+            <div className="space-y-3">
+              <BouncingDots label="Identifying team and retrieving participants..." className="theme-accent-text font-medium" />
+              <SkeletonCardGrid count={1} columnsClass="grid-cols-1" withAvatar />
+            </div>
+          ) : !loaded ? (
+            <div className="min-h-[240px] flex flex-col items-center justify-center text-center py-8 px-4 space-y-2">
+              <Users className="w-8 h-8 text-[var(--text-subtle)]" aria-hidden="true" />
+              <p className="text-sm font-medium text-[var(--text-primary)]">
+                No team loaded yet
+              </p>
+              <p className="type-caption max-w-sm">
+                Scan a team or student QR pass, upload a QR photo, or enter a Team ID to review
+                members and record attendance.
               </p>
             </div>
           ) : (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-white/[0.08]">
-                <div>
-                  <p className="text-xs font-mono theme-accent-text">
-                    {loaded.team.teamCode} · Room {loaded.team.roomNo || 'Pending'}
+              {/* Team Header */}
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3.5 border-b border-[var(--border-subtle)]">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="accent" className="font-mono">
+                      {loaded.team.teamCode}
+                    </Badge>
+                    <Badge variant="neutral" className="font-mono">
+                      Room {loaded.team.roomNo || 'Pending'}
+                    </Badge>
+                    <Badge variant="success" className="font-mono tabular-nums">
+                      {loadedPresentCount}/{loaded.members.length} Present
+                    </Badge>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-bold text-[var(--text-primary)] break-words">
+                    {loaded.team.teamName}
+                  </h3>
+                  <p className="text-xs font-medium text-[var(--text-secondary)]">
+                    {loaded.team.projectTitle}
                   </p>
-                  <h3 className="text-xl font-semibold text-white">{loaded.team.teamName}</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {loaded.team.department} · Sec {loaded.team.section} · {loaded.team.subject} · {loaded.team.className}
+                  <p className="type-caption">
+                    Leader: {loaded.team.leaderName || '—'} · {loaded.team.department} · Sec{' '}
+                    {loaded.team.section} · {loaded.team.subject} · {loaded.team.className}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void markPresent(loaded.members.map((m) => m.id), true)}
-                  className={`${buttonPrimary} text-xs py-2 px-3`}
+
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setLoaded(null);
+                    setSelectedIds(new Set());
+                    setLookupError(null);
+                  }}
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  Mark All Present
-                </button>
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  Clear Team
+                </Button>
               </div>
 
+              {/* Bulk Selection Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    disabled={marking}
+                    onClick={() => setSelectedIds(new Set(loaded.members.map((m) => m.id)))}
+                    className="theme-accent-text hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Select All ({loaded.members.length})
+                  </button>
+                  <span className="text-[var(--text-subtle)]" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    disabled={marking || selectedIds.size === 0}
+                    onClick={() => setSelectedIds(new Set())}
+                    className="text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  >
+                    Clear Selection
+                  </button>
+                  <span className="text-[var(--text-subtle)] tabular-nums">
+                    ({selectedIds.size} selected · {loadedPendingCount} pending)
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    loading={marking && !markingTargetId}
+                    loadingIcon={<DottedLoader size={14} />}
+                    disabled={selectedIds.size === 0 || marking}
+                    onClick={() => void markAttendance(Array.from(selectedIds), true)}
+                  >
+                    {marking && !markingTargetId
+                      ? `Marking ${selectedIds.size}...`
+                      : `Mark Selected Present (${selectedIds.size})`}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={marking && !markingTargetId}
+                    loadingIcon={<DottedLoader size={14} />}
+                    disabled={marking || loadedPendingCount === 0}
+                    onClick={() =>
+                      void markAttendance(
+                        loaded.members.filter((m) => !m.present).map((m) => m.id),
+                        true,
+                      )
+                    }
+                  >
+                    {!(marking && !markingTargetId) && (
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    )}
+                    {marking && !markingTargetId
+                      ? 'Updating attendance...'
+                      : loadedPendingCount === 0
+                        ? 'All Present'
+                        : `Mark All Pending (${loadedPendingCount})`}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Member Checklist */}
               <div className="space-y-2">
                 {loaded.members.map((m) => {
                   const checked = selectedIds.has(m.id);
+                  const isUpdatingThis = markingTargetId === m.id;
                   return (
                     <div
                       key={m.id}
-                      className="rounded-lg bg-black/25 border border-white/[0.08] px-4 py-3 flex items-center justify-between gap-3"
+                      className="rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <label className="flex items-center gap-3 cursor-pointer min-w-0">
+                      <label className="flex items-center gap-3 cursor-pointer min-w-0 flex-1">
                         <input
                           type="checkbox"
                           checked={checked}
+                          disabled={marking}
+                          aria-label={`Select ${m.fullName}`}
                           onChange={() =>
                             setSelectedIds((prev) => {
                               const next = new Set(prev);
@@ -282,124 +714,96 @@ export const VolunteerPortal: React.FC<{
                               return next;
                             })
                           }
-                          className="accent-sky-400 w-4 h-4"
+                          className="w-4 h-4 rounded accent-[var(--accent)] cursor-pointer shrink-0"
                         />
-                        <div className="min-w-0">
-                          <p className="text-sm font-medium text-white truncate">
-                            {m.fullName} {m.isLeader ? <span className="text-xs theme-accent-text ml-1">Leader</span> : null}
-                          </p>
-                          <p className="text-xs font-mono text-slate-400">{m.studentCode}</p>
+                        <span
+                          aria-hidden="true"
+                          className="w-8 h-8 rounded-[var(--radius-xs)] theme-accent-soft border flex items-center justify-center font-mono text-[11px] font-semibold shrink-0"
+                        >
+                          {getInitials(m.fullName)}
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-medium text-[var(--text-primary)] truncate">
+                              {m.fullName}
+                            </p>
+                            {m.isLeader && <Badge variant="accent">Leader</Badge>}
+                          </div>
+                          <p className="type-mono-id text-[var(--text-muted)]">{m.studentCode}</p>
                         </div>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => void markPresent([m.id], !m.present)}
-                        className={`px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                          m.present
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                            : 'bg-white/[0.06] text-slate-300 hover:bg-white/[0.12]'
-                        }`}
-                      >
-                        {m.present ? 'Present' : 'Mark Present'}
-                      </button>
+
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                        <Badge variant={m.present ? 'success' : 'neutral'}>
+                          {isUpdatingThis ? (
+                            <DottedLoader size={12} label="Updating..." />
+                          ) : m.present ? (
+                            <>
+                              <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                              Present
+                            </>
+                          ) : (
+                            <>
+                              <Clock className="w-3 h-3" aria-hidden="true" />
+                              Pending
+                            </>
+                          )}
+                        </Badge>
+
+                        {m.present ? (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={marking}
+                            onClick={() => setRevertTarget(m)}
+                          >
+                            Revert
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            loading={isUpdatingThis}
+                            loadingIcon={<DottedLoader size={14} />}
+                            disabled={marking}
+                            onClick={() => void markAttendance([m.id], true, m.id)}
+                          >
+                            {isUpdatingThis ? 'Marking...' : 'Mark Present'}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
-
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  disabled={selectedIds.size === 0}
-                  onClick={() => void markPresent(Array.from(selectedIds), true)}
-                  className={`${buttonSecondary} text-xs py-1.5 px-3`}
-                >
-                  Mark Selected Present ({selectedIds.size})
-                </button>
-              </div>
             </div>
           )}
-        </div>
+        </Card>
       </div>
 
-      {/* Marked Present Table + Clean PDF Export */}
-      <div className="rounded-xl theme-surface overflow-hidden">
-        <div className="p-5 border-b border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h3 className="text-base font-semibold text-white">
-              Marked Present List ({presentList.length} / {totalEnrolled})
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Includes team name, section, department, subject, class, and room number.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchFilter}
-                onChange={(e) => setSearchFilter(e.target.value)}
-                placeholder="Filter list..."
-                className={`${inputClass} pl-8 py-1.5 text-xs w-44`}
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => downloadAttendancePdf(eventTitle, filteredRows)}
-              disabled={filteredRows.length === 0}
-              className={`${buttonPrimary} text-xs py-1.5 px-3`}
-            >
-              <Download className="w-3.5 h-3.5" />
-              Download PDF
-            </button>
-          </div>
-        </div>
-
-        {loadingList ? (
-          <div className="p-4"><SkeletonRows count={5} /></div>
-        ) : filteredRows.length === 0 ? (
-          <p className="p-8 text-center text-sm text-slate-400">No students marked present yet.</p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="bg-black/25 border-b border-white/[0.08] text-slate-400">
-                <tr>
-                  <th className="py-2.5 px-4 font-medium">Team Name</th>
-                  <th className="py-2.5 px-4 font-medium">Student</th>
-                  <th className="py-2.5 px-4 font-medium">Dept</th>
-                  <th className="py-2.5 px-4 font-medium">Sec</th>
-                  <th className="py-2.5 px-4 font-medium">Subject</th>
-                  <th className="py-2.5 px-4 font-medium">Class</th>
-                  <th className="py-2.5 px-4 font-medium">Room No</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Time</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/[0.06]">
-                {filteredRows.map((r) => (
-                  <tr key={`${r.teamCode}-${r.studentCode}`} className="hover:bg-white/[0.02]">
-                    <td className="py-2.5 px-4 font-medium text-white whitespace-nowrap">
-                      {r.teamName} <span className="font-mono text-slate-500 text-[11px]">{r.teamCode}</span>
-                    </td>
-                    <td className="py-2.5 px-4 whitespace-nowrap">
-                      <span className="text-slate-100">{r.fullName}</span>
-                      <span className="block font-mono text-[11px] text-slate-500">{r.studentCode}</span>
-                    </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-300">{r.department}</td>
-                    <td className="py-2.5 px-4 font-mono text-slate-300">{r.section}</td>
-                    <td className="py-2.5 px-4 text-slate-300">{r.subject}</td>
-                    <td className="py-2.5 px-4 text-slate-300 whitespace-nowrap">{r.className}</td>
-                    <td className="py-2.5 px-4 font-mono theme-accent-text whitespace-nowrap">{r.roomNo}</td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                      {r.markedAt ? new Date(r.markedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+      {/* 05. Attendance Records & Export */}
+      <div id="vol-records" className="scroll-mt-24">
+        <AttendanceRecordsSection
+          eventTitle={eventTitle}
+          rows={presentList}
+          totalEnrolled={totalEnrolled}
+          loading={loadingList}
+          onToast={onToast}
+        />
       </div>
+
+      {/* Attendance Reversal Confirmation */}
+      <ConfirmDialog
+        open={Boolean(revertTarget)}
+        onClose={() => setRevertTarget(null)}
+        onConfirm={() => {
+          if (revertTarget) void markAttendance([revertTarget.id], false, revertTarget.id);
+        }}
+        title={`Revert Attendance for ${revertTarget?.fullName ?? ''}?`}
+        description="This will remove their check-in status and mark them absent."
+        confirmLabel="Revert to Absent"
+        busy={marking}
+      />
     </div>
   );
 };

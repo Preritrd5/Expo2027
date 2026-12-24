@@ -1,11 +1,45 @@
-import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
-import { ArrowRight, GraduationCap, ScanLine, ClipboardCheck, Shield } from 'lucide-react';
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  ArrowRight,
+  ArrowUp,
+  Award,
+  Calendar,
+  Check,
+  Compass,
+  Layers,
+  MapPin,
+  Menu,
+  Presentation,
+  RefreshCw,
+  ScanLine,
+  X,
+} from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
-import { useTheme, ThemeSwitcher } from '../context/ThemeContext.tsx';
-import { useAuth } from '../context/AuthContext.tsx';
-import { HeroScene3D } from './HeroScene3D.tsx';
-import type { UserRole } from '../shared/types.ts';
+import { RouterLink, navigate } from '../lib/router.tsx';
+import { AnimatedNumber, BrandLogo, Button } from './ui/Primitives.tsx';
+import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
+import { HeroFallbackVisual } from './landing/HeroFallbackVisual.tsx';
+import { ImagePlaceholder, Skeleton } from './ui/loaders/index.ts';
+import {
+  EASE_REFINED,
+  EASE_STANDARD,
+  VIEWPORT_ONCE,
+  drawerPanelRight,
+  imageReveal,
+  modalBackdrop,
+  scaleIn,
+  sectionReveal,
+  staggerContainer,
+  staggerItem,
+  usePrefersReducedMotion,
+} from '../lib/motion.ts';
+import expoHallImg from '../assets/images/hero_tech_expo_1797915112185.jpg';
+import expoLabImg from '../assets/images/venue_auditorium_1797915111151.jpg';
+
+const HeroScene3D = lazy(() =>
+  import('./HeroScene3D.tsx').then((m) => ({ default: m.HeroScene3D })),
+);
 
 interface OverviewData {
   config: {
@@ -26,266 +60,944 @@ interface OverviewData {
   };
 }
 
-const ROLE_CARDS: Array<{
-  role: UserRole;
-  title: string;
-  desc: string;
-  icon: React.FC<{ className?: string }>;
-}> = [
+const NAV_LINKS = [
+  { id: 'top', label: 'Home' },
+  { id: 'about', label: 'About' },
+  { id: 'how-it-works', label: 'How It Works' },
+] as const;
+
+const WORKFLOW_STEPS = [
   {
-    role: 'student',
-    title: 'Student',
-    desc: 'View your team QR, teammates with individual QRs, room number, edit project title or team name, and download your certificate once released.',
-    icon: GraduationCap,
+    step: '01',
+    title: 'Join the Expo',
+    desc: 'Access the platform using your assigned role or registered account.',
+    icon: Compass,
   },
   {
-    role: 'volunteer',
-    title: 'Volunteer',
-    desc: 'Scan or capture a photo of a team QR code, mark teammates present with full section and room details, and export the attendance list as PDF.',
+    step: '02',
+    title: 'Prepare Your Project',
+    desc: 'Review team information, project details, QR codes, and assigned rooms.',
+    icon: Layers,
+  },
+  {
+    step: '03',
+    title: 'Check In',
+    desc: 'Volunteers verify participation through QR codes and attendance management.',
     icon: ScanLine,
   },
   {
-    role: 'judge',
-    title: 'Judge',
-    desc: 'Access only the teams and rooms allocated to you and submit manual project marks with feedback.',
-    icon: ClipboardCheck,
+    step: '04',
+    title: 'Present and Evaluate',
+    desc: 'Teams demonstrate their projects while judges evaluate and submit feedback.',
+    icon: Presentation,
   },
   {
-    role: 'admin',
-    title: 'Admin',
-    desc: 'Manage teams, rooms, volunteers, judges, attendance, marks, and tick teams to release certificates.',
-    icon: Shield,
+    step: '05',
+    title: 'Receive Certificates',
+    desc: 'Eligible participants access certificates after administrative release.',
+    icon: Award,
   },
 ];
 
-export const LandingPage: React.FC<{
-  onOpenAuth: (defaultRole?: UserRole) => void;
-  onQuickRole: (role: UserRole) => void;
-}> = ({ onOpenAuth, onQuickRole }) => {
-  const { option } = useTheme();
-  const { status } = useAuth();
-  const [overview, setOverview] = useState<OverviewData | null>(null);
+function formatEventDate(raw?: string): string {
+  if (!raw) return 'Date to be announced';
+  const parsed = new Date(`${raw}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsed);
+}
 
-  useEffect(() => {
-    void apiFetch<OverviewData>('/api/public/overview')
-      .then(setOverview)
-      .catch(() => setOverview(null));
+const StatCell: React.FC<{
+  label: string;
+  target: number | null;
+  loading: boolean;
+  active: boolean;
+  accent?: boolean;
+}> = ({ label, target, loading, active, accent = false }) => (
+  <div className="py-1 sm:py-0">
+    {loading ? (
+      <Skeleton className="h-10 w-20" rounded="xs" />
+    ) : (
+      <p
+        className={`type-stat text-[34px] sm:text-[42px] leading-none ${
+          accent ? 'text-[#E9C77C]' : 'text-[#FFF8ED]'
+        }`}
+        aria-label={`${target ?? 0} ${label}`}
+      >
+        <AnimatedNumber value={target ?? 0} active={active} durationMs={650} />
+      </p>
+    )}
+    <p className="text-[15px] font-medium text-[#D6D0C5] mt-2.5">{label}</p>
+  </div>
+);
+
+export const LandingPage: React.FC = () => {
+  const reducedMotion = usePrefersReducedMotion();
+
+  const [overview, setOverview] = useState<OverviewData | null>(null);
+  const [overviewLoading, setOverviewLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState(false);
+
+  const [scrolled, setScrolled] = useState(false);
+  const [activeSection, setActiveSection] = useState<string>('top');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [webglUnsupported, setWebglUnsupported] = useState(false);
+
+  const statsRef = useRef<HTMLDivElement | null>(null);
+  const [statsInView, setStatsInView] = useState(false);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    setOverviewLoading(true);
+    setOverviewError(false);
+    try {
+      const data = await apiFetch<OverviewData>('/api/public/overview');
+      setOverview(data);
+    } catch {
+      setOverview(null);
+      setOverviewError(true);
+    } finally {
+      setOverviewLoading(false);
+    }
   }, []);
 
+  useEffect(() => {
+    void loadOverview();
+  }, [loadOverview]);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setScrolled(window.scrollY > 14);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return;
+    const sectionIds = NAV_LINKS.map((l) => l.id);
+    const elements = sectionIds
+      .map((id) => document.getElementById(id))
+      .filter((el): el is HTMLElement => Boolean(el));
+    if (elements.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+        if (visible[0]?.target.id) {
+          setActiveSection(visible[0].target.id);
+        }
+      },
+      { rootMargin: '-25% 0px -55% 0px', threshold: [0.1, 0.35, 0.6] },
+    );
+
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const el = statsRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setStatsInView(true);
+      return;
+    }
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          setStatsInView(true);
+          obs.disconnect();
+        }
+      },
+      { threshold: 0.2 },
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    const focusTimer = window.setTimeout(() => {
+      mobileMenuRef.current?.querySelector<HTMLElement>('a, button')?.focus();
+    }, 20);
+
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileMenuOpen]);
+
+  const handleWebglUnsupported = useCallback(() => {
+    setWebglUnsupported(true);
+  }, []);
+
+  const scrollToSection = (id: string) => {
+    setMobileMenuOpen(false);
+    const target = document.getElementById(id);
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const scrollToTop = () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const clubName = overview?.config.clubName || 'Innovedge Club';
+  const coordinators =
+    overview?.config.coordinators && overview.config.coordinators.length > 0
+      ? overview.config.coordinators
+      : ['Dr Denny Andrews', 'Dr Bhavya'];
+
   return (
-    <div className="min-h-screen theme-canvas text-slate-100">
-      {/* Clean 3-zone Top Bar */}
-      <header className="sticky top-0 z-40 border-b border-white/[0.08]" style={{ backgroundColor: 'rgba(6, 11, 22, 0.88)' }}>
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+    <div className="min-h-screen theme-canvas flex flex-col">
+      {/* =====================================================================
+          01. FLOATING CAPSULE NAVIGATION BAR (DARK CHARCOAL × GOLD)
+         ===================================================================== */}
+      <header
+        className="sticky top-0 pt-2.5 sm:pt-5 lg:pt-6 px-2.5 sm:px-6 lg:px-8 pointer-events-none"
+        style={{ zIndex: 'var(--z-header)' }}
+      >
+        <div
+          className={`app-navbar dark-surface max-w-[1480px] mx-auto pointer-events-auto transition-shadow duration-200 ${
+            scrolled ? 'shadow-[0_16px_40px_rgba(24,20,14,0.22)]' : ''
+          }`}
+        >
           <a
             href="#top"
-            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
-            style={{ fontFamily: 'var(--font-display)' }}
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToTop();
+            }}
+            aria-label="Innovnexus — Organized by INNOVEDGE Club, scroll to top"
+            className="min-w-0 shrink rounded-[var(--radius-sm)]"
           >
-            Innovnexus
+            <BrandLogo size="nav" priority alt="INNOVEDGE Club Logo" />
           </a>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-300">
-            <a href="#roles" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Roles
-            </a>
-            <a href="#about" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              About
-            </a>
-            <ThemeSwitcher compact />
+          {/* Center Capsule Navigation Links */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-5 lg:gap-9"
+          >
+            {NAV_LINKS.map((link) => {
+              const active = activeSection === link.id;
+              return (
+                <a
+                  key={link.id}
+                  href={`#${link.id}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    scrollToSection(link.id);
+                  }}
+                  aria-current={active ? 'location' : undefined}
+                  className="app-navbar-link"
+                >
+                  <span>{link.label}</span>
+                </a>
+              );
+            })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => onOpenAuth()}
-            className="px-4 py-2 text-xs font-semibold rounded-lg theme-accent-btn transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Sign In
-          </button>
+          {/* Right Single Primary Gold Sign In + Mobile Hamburger */}
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <Button
+              size="md"
+              variant="primary"
+              onClick={() => navigate('/auth')}
+              className="min-h-[40px] sm:min-h-[46px] lg:min-h-[48px] px-3 sm:px-5 lg:px-6 text-[13.5px] sm:text-[15.5px] lg:text-[16px] rounded-[12px] sm:rounded-[14px]"
+            >
+              <span>Sign In</span>
+              <ArrowRight className="hidden sm:inline-block w-4 h-4" aria-hidden="true" />
+            </Button>
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-drawer"
+              className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full border border-[#48443E] bg-[#353330] text-[#FFF8ED] hover:bg-[#403D38] transition-colors cursor-pointer"
+            >
+              {mobileMenuOpen ? (
+                <X className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Menu className="w-5 h-5" aria-hidden="true" />
+              )}
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Hero with interactive 3D sculpture */}
-      <section id="top" className="relative overflow-hidden border-b border-white/[0.08]">
-        <div className="absolute inset-0 bg-expo-grid opacity-50 pointer-events-none" />
-        <div className="max-w-7xl mx-auto px-6 py-14 lg:py-20 relative">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+      {/* Mobile Navigation Drawer */}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div
+            id="mobile-nav-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mobile navigation"
+            className="fixed inset-0 md:hidden flex justify-end"
+            style={{ zIndex: 'var(--z-modal)' }}
+          >
             <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-              className="lg:col-span-6 space-y-5"
-            >
-              <p className="text-xs font-semibold tracking-wider uppercase theme-accent-text">
-                {overview?.config.clubName || 'Innovedge Club'} · Project Expo
-              </p>
-
-              <h1 className="text-4xl sm:text-5xl lg:text-[3.75rem] font-bold tracking-tight text-white leading-[1.06]">
-                Innovnexus Project Expo
-              </h1>
-
-              <p className="text-base text-slate-300 leading-relaxed max-w-xl">
-                Simple, real-time expo workspace for students, volunteers, judges, and administrators.
-                Manage teams, QR check-in, room allocations, marks, and certificates in one place.
-              </p>
-
-              <div className="pt-1 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onOpenAuth('student')}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold rounded-lg theme-accent-btn transition-colors cursor-pointer"
-                >
-                  Open Portal
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-                <a
-                  href="#roles"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium rounded-lg border border-white/[0.15] text-slate-100 hover:bg-white/[0.06] transition-colors"
-                >
-                  Choose Your Role
-                </a>
-              </div>
-
-              <div className="pt-4 md:hidden flex items-center gap-3">
-                <span className="text-xs text-slate-400">Theme:</span>
-                <ThemeSwitcher />
-              </div>
-            </motion.div>
-
-            {/* 3D Animated Viewport */}
+              variants={modalBackdrop}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              onClick={() => setMobileMenuOpen(false)}
+              className="fixed inset-0 backdrop-blur-xs"
+              style={{ backgroundColor: 'var(--bg-backdrop)' }}
+            />
             <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
-              transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-              className="lg:col-span-6 relative rounded-2xl overflow-hidden theme-surface"
+              ref={mobileMenuRef}
+              variants={drawerPanelRight}
+              initial="hidden"
+              animate="visible"
+              exit="exit"
+              className="relative z-10 w-80 max-w-[86vw] h-[100dvh] dark-surface bg-[#201F1D] rounded-l-[28px] border-l border-[#48443E] flex flex-col justify-between p-6 overflow-y-auto"
               style={{
-                background: 'radial-gradient(circle at 50% 48%, var(--accent-soft), rgba(6,11,22,0.92) 72%)',
+                boxShadow: 'var(--shadow-lg)',
+                paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
               }}
             >
-              <HeroScene3D accentHex={option.accentHex} secondaryHex={option.secondaryHex} />
-            </motion.div>
-          </div>
-
-          {/* Real-time snapshot stats */}
-          <div className="mt-12 pt-8 border-t border-white/[0.08] grid grid-cols-2 md:grid-cols-4 gap-6">
-            <div>
-              <p className="text-3xl font-mono font-semibold text-white tabular-nums">
-                {overview?.totals.teams ?? 6}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">Registered teams</p>
-            </div>
-            <div>
-              <p className="text-3xl font-mono font-semibold text-white tabular-nums">
-                {overview?.totals.students ?? 19}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">Students enrolled</p>
-            </div>
-            <div>
-              <p className="text-3xl font-mono font-semibold theme-accent-text tabular-nums">
-                {overview?.totals.present ?? 11}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">Marked present</p>
-            </div>
-            <div>
-              <p className="text-3xl font-mono font-semibold text-white tabular-nums">
-                {overview?.totals.rooms ?? 4}
-              </p>
-              <p className="text-xs text-slate-400 mt-1">Expo rooms ready</p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4 Independent Role Cards */}
-      <section id="roles" className="max-w-7xl mx-auto px-6 py-20">
-        <div className="max-w-2xl mb-12">
-          <p className="text-xs font-medium theme-accent-text mb-2">Independent Role Portals</p>
-          <h2 className="text-3xl font-bold tracking-tight text-white">
-            Select your role to enter
-          </h2>
-          <p className="text-sm text-slate-400 mt-2">
-            Each role operates independently. Only the Admin has full access to manage and view every team, room, judge, and certificate.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-          {ROLE_CARDS.map((card, idx) => {
-            const Icon = card.icon;
-            return (
-              <motion.div
-                key={card.role}
-                initial={{ opacity: 0, y: 14 }}
-                whileInView={{ opacity: 1, y: 0 }}
-                viewport={{ once: true, amount: 0.2 }}
-                transition={{ delay: idx * 0.06, duration: 0.35 }}
-                whileHover={{ y: -4 }}
-                className="rounded-xl theme-surface p-6 flex flex-col justify-between gap-6 transition-colors hover:border-white/[0.22]"
-              >
-                <div>
-                  <div className="w-10 h-10 rounded-lg theme-accent-soft border flex items-center justify-center mb-4">
-                    <Icon className="w-5 h-5" />
-                  </div>
-                  <h3 className="text-lg font-semibold text-white">{card.title}</h3>
-                  <p className="text-sm text-slate-400 mt-2 leading-relaxed">{card.desc}</p>
-                </div>
-
-                <div className="flex flex-col gap-2">
+              <div className="space-y-6">
+                <div className="flex items-center justify-between pb-4 border-b border-[#48443E]">
+                  <BrandLogo size="portal" priority alt="INNOVEDGE Club Logo" />
                   <button
                     type="button"
-                    onClick={() => onOpenAuth(card.role)}
-                    className="w-full py-2 px-3 rounded-lg text-xs font-semibold theme-accent-btn transition-colors cursor-pointer"
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-label="Close navigation menu"
+                    className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#D6D0C5] hover:text-[#FFF8ED] hover:bg-[#353330] cursor-pointer"
                   >
-                    Sign In as {card.title}
+                    <X className="w-5 h-5" aria-hidden="true" />
                   </button>
-                  {status.demoEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => onQuickRole(card.role)}
-                      className="w-full py-1.5 px-3 rounded-lg text-xs font-medium text-slate-300 border border-white/[0.1] hover:bg-white/[0.06] transition-colors cursor-pointer"
-                    >
-                      Try {card.title} Preview
-                    </button>
-                  )}
                 </div>
-              </motion.div>
-            );
-          })}
-        </div>
-      </section>
 
-      {/* About & Coordinators */}
-      <section id="about" className="border-t border-white/[0.08]">
-        <div className="max-w-7xl mx-auto px-6 py-16 flex flex-col md:flex-row md:items-center justify-between gap-8">
-          <div className="max-w-xl">
-            <p className="text-xs font-medium theme-accent-text mb-1.5">Organized By</p>
-            <h2 className="text-2xl font-bold text-white">Innovedge Club</h2>
-            <p className="text-sm text-slate-400 mt-2 leading-relaxed">
-              {overview?.config.description ||
-                'Official project exhibition where student teams showcase live engineering prototypes before industry judges.'}
-            </p>
-            <p className="text-xs text-slate-500 mt-3">
-              {overview?.config.eventDate || '2026-12-28'} · {overview?.config.venue || 'Innovation Atrium & Block C Labs'}
-            </p>
+                <nav aria-label="Mobile sections" className="space-y-2">
+                  {NAV_LINKS.map((link) => {
+                    const active = activeSection === link.id;
+                    return (
+                      <a
+                        key={link.id}
+                        href={`#${link.id}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          scrollToSection(link.id);
+                        }}
+                        className={`flex items-center justify-between min-h-[50px] px-4 rounded-[14px] text-base transition-colors ${
+                          active
+                            ? 'bg-[#E9C77C] text-[#191816] font-bold'
+                            : 'text-[#FFF8ED] font-medium hover:bg-[#353330] hover:text-[#E9C77C]'
+                        }`}
+                      >
+                        <span>{link.label}</span>
+                        <ArrowRight className="w-4 h-4 opacity-80" aria-hidden="true" />
+                      </a>
+                    );
+                  })}
+                </nav>
+              </div>
+
+              <div className="pt-5 border-t border-[#48443E] text-xs text-[#BDB6AA]">
+                {clubName} · Project Expo
+              </div>
+            </motion.div>
           </div>
+        )}
+      </AnimatePresence>
 
-          <div className="rounded-xl theme-surface px-7 py-6 shrink-0 min-w-[260px]">
-            <p className="text-[11px] uppercase tracking-[0.18em] text-slate-500 mb-3">
-              Faculty Coordinators
-            </p>
-            <div className="space-y-2">
-              <p className="text-base font-semibold text-white">Dr Denny Andrews</p>
-              <p className="text-base font-semibold text-white">Dr Bhavya</p>
+      <main className="flex-1">
+        {/* ===================================================================
+            02. TWO-COLUMN CHAMPAGNE HERO + METALLIC GOLD 3D GYROSCOPE
+           =================================================================== */}
+        <section
+          id="top"
+          className="relative overflow-hidden border-b border-[var(--border-subtle)] scroll-mt-24"
+        >
+          <div aria-hidden="true" className="absolute inset-0 bg-expo-grid opacity-55 pointer-events-none" />
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(ellipse 62% 58% at 74% 46%, rgba(233, 199, 124, 0.22), transparent 72%)',
+            }}
+          />
+
+          <div className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-10 sm:py-14 lg:py-20 min-h-[calc(100svh-5.5rem)] flex items-center relative">
+            <div className="w-full grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
+              {/* Left Content */}
+              <motion.div
+                variants={staggerContainer}
+                initial={reducedMotion ? false : 'hidden'}
+                animate="visible"
+                className="lg:col-span-6 space-y-6"
+              >
+                <motion.div variants={staggerItem} className="inline-flex items-center gap-3">
+                  <BrandLogo size="heroBadge" variant="mark" priority alt="" />
+                  <span className="w-7 h-[2px] rounded-full bg-[var(--accent-metallic)]" aria-hidden="true" />
+                  <span className="text-sm font-bold tracking-[0.12em] uppercase text-[var(--accent-deep)]">
+                    {clubName} Presents
+                  </span>
+                </motion.div>
+
+                <motion.div variants={staggerItem} className="space-y-1">
+                  <h1 className="type-hero">
+                    Innovnexus
+                    <span className="block type-hero-secondary mt-1">
+                      Project Expo
+                    </span>
+                  </h1>
+                </motion.div>
+
+                <motion.p
+                  variants={staggerItem}
+                  className="text-lg sm:text-xl font-semibold text-[var(--text-heading)] leading-snug max-w-xl"
+                >
+                  Where engineering ideas become working prototypes.
+                </motion.p>
+
+                <motion.p variants={staggerItem} className="type-body max-w-xl">
+                  Discover student innovations, explore emerging technologies, and experience
+                  engineering projects brought to life—from QR check-in to live evaluation and
+                  verified certification.
+                </motion.p>
+
+                {/* Primary Gold & Secondary Charcoal CTAs */}
+                <motion.div variants={staggerItem} className="pt-2 flex flex-wrap items-center gap-3.5">
+                  <RouterLink
+                    to="/auth"
+                    className="inline-flex items-center justify-center gap-2.5 min-h-[54px] px-7 py-3 text-base sm:text-[17px] font-bold rounded-[var(--radius-button)] theme-accent-btn"
+                  >
+                    <span>Get Started</span>
+                    <ArrowRight className="w-5 h-5" aria-hidden="true" />
+                  </RouterLink>
+                  <a
+                    href="#about"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      scrollToSection('about');
+                    }}
+                    className="inline-flex items-center justify-center gap-2 min-h-[54px] px-7 py-3 text-base sm:text-[17px] font-semibold rounded-[var(--radius-button)] bg-[var(--btn-secondary-bg)] border border-[var(--border-dark)] text-[var(--btn-secondary-text)] hover:bg-[var(--btn-secondary-hover)] active:scale-[0.985] transition-[background-color,transform] duration-150"
+                  >
+                    About the Expo
+                  </a>
+                </motion.div>
+              </motion.div>
+
+              {/* Right 3D Metallic Gold Engineering Gyroscope */}
+              <motion.div
+                variants={scaleIn}
+                initial={reducedMotion ? false : 'hidden'}
+                animate="visible"
+                className="lg:col-span-6 relative flex items-center justify-center min-h-[260px] sm:min-h-[360px] lg:min-h-[460px]"
+              >
+                {webglUnsupported ? (
+                  <HeroFallbackVisual />
+                ) : (
+                  <ErrorBoundary fallback={<HeroFallbackVisual />}>
+                    <Suspense fallback={<HeroFallbackVisual />}>
+                      <HeroScene3D onUnsupported={handleWebglUnsupported} />
+                    </Suspense>
+                  </ErrorBoundary>
+                )}
+              </motion.div>
             </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <footer className="border-t border-white/[0.08] py-7">
-        <div className="max-w-7xl mx-auto px-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-          <span>Innovnexus · Innovedge Club Project Expo</span>
-          <div className="flex items-center gap-3">
-            <span>Theme</span>
-            <ThemeSwitcher compact />
+        {/* ===================================================================
+            03. HORIZONTAL EVENT INFORMATION BAR & 04. DYNAMIC STATS (DARK CARDS)
+           =================================================================== */}
+        <section
+          aria-label="Event details and live expo statistics"
+          className="border-b border-[var(--border-default)] theme-canvas-secondary"
+        >
+          <div className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-8 sm:py-12 space-y-6">
+            {/* Dark Charcoal Event Info Bar */}
+            <dl className="dark-surface dark-card px-6 py-6 sm:px-8 sm:py-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-0 lg:divide-x lg:divide-[#45413B]">
+              <div className="flex items-start gap-4 lg:pr-6">
+                <span
+                  aria-hidden="true"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                >
+                  <Calendar className="w-5 h-5" />
+                </span>
+                <div>
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                    Event Date
+                  </dt>
+                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                    {overviewLoading
+                      ? 'Loading schedule…'
+                      : overview?.config.eventDate
+                        ? formatEventDate(overview.config.eventDate)
+                        : 'Schedule unavailable'}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-4 lg:px-6">
+                <span
+                  aria-hidden="true"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                >
+                  <MapPin className="w-5 h-5" />
+                </span>
+                <div>
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                    Venue
+                  </dt>
+                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                    {overview?.config.venue || (overviewLoading ? 'Loading venue…' : 'Campus Expo Venue')}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-4 lg:px-6">
+                <span
+                  aria-hidden="true"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                >
+                  <Compass className="w-5 h-5" />
+                </span>
+                <div>
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                    Organizer
+                  </dt>
+                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                    {clubName}
+                  </dd>
+                </div>
+              </div>
+
+              <div className="flex items-start gap-4 lg:pl-6">
+                <span
+                  aria-hidden="true"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                >
+                  <Award className="w-5 h-5" />
+                </span>
+                <div>
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                    Faculty Coordinators
+                  </dt>
+                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                    {coordinators.join(' & ')}
+                  </dd>
+                </div>
+              </div>
+            </dl>
+
+            {/* Dark Charcoal Live Metrics Container */}
+            <div ref={statsRef} className="dark-surface dark-card bg-[#201F1D] px-6 py-6 sm:px-8 sm:py-7">
+              {overviewError ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-1">
+                  <div>
+                    <p className="text-base font-semibold text-[#FFF8ED]">
+                      Expo metrics are temporarily unavailable.
+                    </p>
+                    <p className="text-sm text-[#BDB6AA] mt-0.5">
+                      Could not retrieve current registration and room totals from the server.
+                    </p>
+                  </div>
+                  <Button size="sm" variant="primary" onClick={() => void loadOverview()}>
+                    <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 sm:gap-8 lg:divide-x lg:divide-[#45413B]">
+                  <div className="lg:pr-6">
+                    <StatCell
+                      label="Registered Teams"
+                      target={overview?.totals.teams ?? null}
+                      loading={overviewLoading}
+                      active={statsInView}
+                    />
+                  </div>
+                  <div className="lg:px-6">
+                    <StatCell
+                      label="Participating Students"
+                      target={overview?.totals.students ?? null}
+                      loading={overviewLoading}
+                      active={statsInView}
+                    />
+                  </div>
+                  <div className="lg:px-6">
+                    <StatCell
+                      label="Students Checked In"
+                      target={overview?.totals.present ?? null}
+                      loading={overviewLoading}
+                      active={statsInView}
+                      accent
+                    />
+                  </div>
+                  <div className="lg:px-6">
+                    <StatCell
+                      label="Expo Rooms"
+                      target={overview?.totals.rooms ?? null}
+                      loading={overviewLoading}
+                      active={statsInView}
+                    />
+                  </div>
+                  <div className="col-span-2 sm:col-span-1 lg:pl-6">
+                    <StatCell
+                      label="Panel Judges"
+                      target={overview?.totals.judges ?? null}
+                      loading={overviewLoading}
+                      active={statsInView}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {/* ===================================================================
+            05. ABOUT INNOVNEXUS (EDITORIAL SHOWCASE)
+           =================================================================== */}
+        <section
+          id="about"
+          className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-16 sm:py-24 lg:py-28 scroll-mt-24"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
+            <motion.div
+              variants={sectionReveal}
+              initial={reducedMotion ? false : 'hidden'}
+              whileInView="visible"
+              viewport={VIEWPORT_ONCE}
+              className="lg:col-span-5 space-y-6"
+            >
+              <p className="text-sm font-bold tracking-[0.1em] uppercase theme-accent-text">
+                About Innovnexus
+              </p>
+              <h2 className="type-section-display">
+                Engineering Ideas.
+                <span className="block font-editorial italic font-semibold text-[var(--accent)] mt-1">
+                  Real-World Impact.
+                </span>
+              </h2>
+              <p className="type-body">
+                {overview?.config.description ||
+                  'Official project exhibition hosted by Innovedge Club where student teams present live engineering prototypes to industry judges.'}
+              </p>
+
+              <div className="pt-4 space-y-4 border-t border-[var(--border-divider)]">
+                {[
+                  {
+                    title: 'Working Prototypes',
+                    detail: 'Teams present practical software, embedded, and hardware solutions in live lab rooms.',
+                  },
+                  {
+                    title: 'Structured Technical Evaluation',
+                    detail: 'Judges review each allocated project across clear scoring criteria and written feedback.',
+                  },
+                  {
+                    title: 'Verified Participation',
+                    detail: 'QR-backed attendance and admin-approved certificates keep records accurate end to end.',
+                  },
+                ].map((item) => (
+                  <div key={item.title} className="flex items-start gap-3.5 pt-1">
+                    <span
+                      className="w-6 h-6 rounded-[var(--radius-xs)] theme-accent-soft border flex items-center justify-center shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </span>
+                    <div>
+                      <p className="text-base font-semibold text-[var(--text-heading)]">{item.title}</p>
+                      <p className="type-caption mt-0.5">{item.detail}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+
+            {/* Editorial Photography Showcase + Dark Charcoal Venue Card */}
+            <motion.div
+              variants={imageReveal}
+              initial={reducedMotion ? false : 'hidden'}
+              whileInView="visible"
+              viewport={VIEWPORT_ONCE}
+              className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-5 items-stretch"
+            >
+              <div className="sm:col-span-7 rounded-[var(--radius-card)] overflow-hidden border border-[#48443E] bg-[#292826] shadow-[var(--shadow-card)]">
+                <div className="aspect-[16/11] sm:h-full w-full overflow-hidden">
+                  <ImagePlaceholder
+                    src={expoHallImg}
+                    alt="Student engineering teams presenting prototypes at exhibition booths inside the main atrium"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-5 flex flex-col gap-5">
+                <div className="rounded-[var(--radius-card)] overflow-hidden border border-[#48443E] bg-[#292826] shadow-[var(--shadow-card)] flex-1">
+                  <div className="aspect-[16/10] sm:h-full w-full overflow-hidden">
+                    <ImagePlaceholder
+                      src={expoLabImg}
+                      alt="Engineering project workstations and collaborative lab space prepared for demonstrations"
+                    />
+                  </div>
+                </div>
+                <div className="dark-surface dark-card p-5 sm:p-6 space-y-1.5">
+                  <p className="text-[13px] uppercase tracking-[0.08em] text-[#E9C77C] font-bold">
+                    Exhibition Venue
+                  </p>
+                  <p className="text-lg font-bold text-[#FFF8ED]">
+                    {overview?.config.venue || 'Innovation Atrium & Block C Labs'}
+                  </p>
+                  <p className="text-sm text-[#D6D0C5]">Hosted by {clubName}</p>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        </section>
+
+        {/* ===================================================================
+            06. HOW IT WORKS
+           =================================================================== */}
+        <section
+          id="how-it-works"
+          className="border-t border-[var(--border-default)] theme-canvas-secondary scroll-mt-24"
+        >
+          <div className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-16 sm:py-24 lg:py-28">
+            <div className="max-w-2xl mb-14 space-y-2">
+              <p className="text-sm font-bold tracking-[0.1em] uppercase theme-accent-text">
+                Expo Workflow
+              </p>
+              <h2 className="type-section-display">How It Works</h2>
+              <p className="type-body mt-2">
+                One connected process from registration and QR check-in to evaluation and verified
+                certificates.
+              </p>
+            </div>
+
+            <div className="relative">
+              <motion.div
+                aria-hidden="true"
+                initial={reducedMotion ? false : { scaleX: 0 }}
+                whileInView={{ scaleX: 1 }}
+                viewport={VIEWPORT_ONCE}
+                transition={{ duration: 0.6, ease: EASE_REFINED }}
+                className="hidden lg:block absolute top-6 left-6 right-6 h-px bg-[var(--border-strong)] origin-left"
+              />
+              <motion.div
+                aria-hidden="true"
+                initial={reducedMotion ? false : { scaleY: 0 }}
+                whileInView={{ scaleY: 1 }}
+                viewport={VIEWPORT_ONCE}
+                transition={{ duration: 0.6, ease: EASE_REFINED }}
+                className="lg:hidden absolute top-5 bottom-5 left-6 w-px bg-[var(--border-strong)] origin-top"
+              />
+
+              <ol className="grid grid-cols-1 lg:grid-cols-5 gap-8 lg:gap-7 relative">
+                {WORKFLOW_STEPS.map((item, idx) => {
+                  const Icon = item.icon;
+                  return (
+                    <motion.li
+                      key={item.step}
+                      initial={reducedMotion ? false : { opacity: 0, y: 10 }}
+                      whileInView={{ opacity: 1, y: 0 }}
+                      viewport={{ once: true, amount: 0.1 }}
+                      transition={{ delay: idx * 0.06, duration: 0.32, ease: EASE_STANDARD }}
+                      className="relative pl-16 lg:pl-0 lg:pt-16"
+                    >
+                      <div
+                        className="absolute left-0 top-0 w-12 h-12 rounded-[var(--radius-md)] bg-[#292826] border border-[rgba(233,199,124,0.34)] text-[#E9C77C] flex items-center justify-center z-10 shadow-[var(--shadow-sm)]"
+                        aria-hidden="true"
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <p className="type-mono-id theme-accent-text font-bold mb-1.5">{item.step}</p>
+                      <h3 className="type-card-title">{item.title}</h3>
+                      <p className="type-body-sm mt-2 leading-relaxed">{item.desc}</p>
+                    </motion.li>
+                  );
+                })}
+              </ol>
+            </div>
+          </div>
+        </section>
+
+        {/* ===================================================================
+            07. ORGANIZERS AND FACULTY COORDINATORS
+           =================================================================== */}
+        <section className="border-t border-[var(--border-default)]">
+          <div className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-16 sm:py-20">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+              <div className="lg:col-span-5 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+                <BrandLogo
+                  size="emblem"
+                  variant="mark"
+                  alt="INNOVEDGE — Innovation and Entrepreneurship Development Club Logo"
+                />
+                <div className="space-y-2 min-w-0">
+                  <p className="text-sm font-bold tracking-[0.1em] uppercase theme-accent-text">
+                    Organized By
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-heading)]">
+                    INNOVEDGE
+                  </h2>
+                  <p className="text-base font-semibold text-[var(--text-primary)]">
+                    Innovation and Entrepreneurship Development Club
+                  </p>
+                  <p className="type-body-sm max-w-sm">
+                    Academic and technical coordination for the {overview?.config.title || 'Innovnexus'}{' '}
+                    Project Expo.
+                  </p>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-5">
+                {coordinators.map((name) => {
+                  const initials = name
+                    .replace(/^Dr\.?\s+/i, '')
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((part) => part[0]?.toUpperCase() ?? '')
+                    .join('');
+                  return (
+                    <div
+                      key={name}
+                      className="dark-surface dark-card p-6 flex items-center gap-4"
+                    >
+                      <div
+                        aria-hidden="true"
+                        className="w-12 h-12 rounded-[var(--radius-md)] bg-[rgba(233,199,124,0.14)] border border-[rgba(233,199,124,0.32)] text-[#E9C77C] flex items-center justify-center font-mono text-base font-bold shrink-0"
+                      >
+                        {initials}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-lg font-bold text-[#FFF8ED] truncate">
+                          {name}
+                        </p>
+                        <p className="text-sm text-[#D6D0C5] mt-0.5">Faculty Coordinator · {clubName}</p>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ===================================================================
+            08. FINAL CALL TO ACTION
+           =================================================================== */}
+        <section className="border-t border-[var(--border-default)] theme-canvas-secondary relative overflow-hidden">
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(ellipse 65% 80% at 50% 100%, rgba(233, 199, 124, 0.24), transparent 72%)',
+            }}
+          />
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-22 text-center relative space-y-5">
+            <h2 className="type-section-display">
+              Ready for <span className="font-editorial italic text-[var(--accent)]">Innovnexus</span>?
+            </h2>
+            <p className="type-body max-w-lg mx-auto">
+              Sign in with your participant, volunteer, or judge role to begin.
+            </p>
+            <div className="pt-3 flex flex-wrap items-center justify-center gap-3.5">
+              <RouterLink
+                to="/auth"
+                className="inline-flex items-center justify-center gap-2.5 min-h-[54px] px-8 py-3 text-base sm:text-[17px] font-bold rounded-[var(--radius-button)] theme-accent-btn"
+              >
+                <span>Get Started</span>
+                <ArrowRight className="w-5 h-5" aria-hidden="true" />
+              </RouterLink>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      {/* =====================================================================
+          09. DARK CHARCOAL CURVED FOOTER
+         ===================================================================== */}
+      <footer className="app-footer dark-surface mt-0">
+        <div className="footer-container">
+          <div className="footer-grid">
+            <div className="footer-brand-column">
+              <div className="footer-brand">
+                <BrandLogo size="footer" variant="mark" alt="INNOVEDGE Club Logo" />
+                <div className="min-w-0">
+                  <p className="footer-brand-title">Innovnexus</p>
+                  <p className="footer-organizer">Organized by INNOVEDGE Club</p>
+                  <p className="text-sm text-[#BDB6AA] mt-0.5">
+                    Innovation and Entrepreneurship Development Club
+                  </p>
+                </div>
+              </div>
+              <p className="footer-description">
+                {overview?.config.description ||
+                  'Official engineering project exhibition where student teams demonstrate working prototypes and compete for recognition.'}
+              </p>
+            </div>
+
+            <div>
+              <p className="footer-heading">Quick Links</p>
+              <ul className="footer-links">
+                {NAV_LINKS.map((l) => (
+                  <li key={l.id}>
+                    <a
+                      href={`#${l.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        scrollToSection(l.id);
+                      }}
+                      className="footer-link"
+                    >
+                      {l.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <p className="footer-heading">Event Information</p>
+              <div className="space-y-3.5 text-[15.5px] text-[#D6D0C5]">
+                <p className="flex items-start gap-2.5 m-0">
+                  <Calendar className="w-4 h-4 text-[#E9C77C] shrink-0 mt-1" aria-hidden="true" />
+                  <span>{formatEventDate(overview?.config.eventDate)}</span>
+                </p>
+                {overview?.config.venue && (
+                  <p className="flex items-start gap-2.5 m-0">
+                    <MapPin className="w-4 h-4 text-[#E9C77C] shrink-0 mt-1" aria-hidden="true" />
+                    <span>{overview.config.venue}</span>
+                  </p>
+                )}
+              </div>
+              <button type="button" onClick={scrollToTop} className="footer-back-to-top">
+                <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                <span>Back to top</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="footer-bottom">
+            <p className="m-0">
+              © {new Date().getFullYear()} Innovnexus · Organized by {clubName}
+            </p>
+            <p className="m-0">Faculty Coordinators: {coordinators.join(' & ')}</p>
           </div>
         </div>
       </footer>
