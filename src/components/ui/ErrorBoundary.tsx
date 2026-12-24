@@ -44,7 +44,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
       }
       return (
         <Card padding="lg" className="my-4 py-10 text-center space-y-3">
-          <AlertCircle className="w-8 h-8 text-[var(--status-danger-text)] mx-auto" aria-hidden="true" />
+          <AlertCircle className="w-8 h-8 text-(--status-danger-text) mx-auto" aria-hidden="true" />
           <div className="space-y-1">
             <h3 className="type-section-title">
               {this.props.title ?? 'Unable to load this view'}
