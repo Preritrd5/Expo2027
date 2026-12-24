@@ -369,7 +369,7 @@ export async function createTeamsWithParticipants(
       });
     }
 
-    saveDb();
+    await saveDb();
   } catch (err) {
     db.teams = snapshotTeams;
     db.members = snapshotMembers;
@@ -463,7 +463,7 @@ export async function replaceTeamLeader(
     newLeader.userId = existingStudentUser.id;
   }
 
-  saveDb();
+  await saveDb();
 
   return {
     team,
@@ -477,11 +477,11 @@ export async function replaceTeamLeader(
   };
 }
 
-export function setTeamLeaderPortalAccess(
+export async function setTeamLeaderPortalAccess(
   db: ExpoDatabase,
   teamId: string,
   enabled: boolean,
-): { accountStatus: UserAccountStatus; invitationStatus: InvitationDeliveryStatus } {
+): Promise<{ accountStatus: UserAccountStatus; invitationStatus: InvitationDeliveryStatus }> {
   ensureDatabaseShape(db);
   const team = db.teams.find((t) => t.id === teamId);
   if (!team) throw new TeamCreationError('Team not found.', 404);
@@ -509,7 +509,7 @@ export function setTeamLeaderPortalAccess(
     invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
   }
 
-  saveDb();
+  await saveDb();
   const status = computeRoleAccountStatus(db, 'student', leader.email, Boolean(team.studentAccessDisabled));
   return {
     accountStatus: status,

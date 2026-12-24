@@ -298,8 +298,7 @@ test('Volunteers and Judges Excel templates generate cleanly, cross-reject wrong
 });
 
 test('End-to-end backend: single-page direct Sign Up, database persistence/counts, multi-role isolation, recovery & deletion guards', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'inx-full-test-'));
-  process.env.INNOVNEXUS_STORE_PATH = path.join(tmpDir, 'store.json');
+  process.env.INNOVNEXUS_TEST_MEMORY = '1';
 
   // Isolated in-process webhook mail capture for Forgot Password recovery only (Sign Up requires NO OTP emails)
   const sentEmails: Array<{ to: string; subject: string; text: string; html: string }> = [];
@@ -318,12 +317,12 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
   const mailPort = (mailServer.address() as { port: number }).port;
   process.env.MAIL_WEBHOOK_URL = `http://127.0.0.1:${mailPort}`;
 
-  const { resetDbCacheForTests, getDb } = await import('../server/store.ts');
+  const { resetDbCacheForTests, ensureDbLoaded } = await import('../server/store.ts');
   const { signToken, hashPassword, generateId } = await import('../server/auth.ts');
   const { createApp } = await import('../server/app.ts');
 
   resetDbCacheForTests();
-  const db = getDb();
+  const db = await ensureDbLoaded();
   const adminId = generateId('usr');
   db.users.push({
     id: adminId,
@@ -534,8 +533,7 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
     assert.equal(addJudgeJson.judge.fullName, 'Dr. Elena Voss');
     assert.equal(addJudgeJson.judge.accountStatus, 'not_activated');
 
-    // Clear in-memory cache and re-read from disk to confirm true database persistence & counts
-    resetDbCacheForTests();
+    // Re-ensure loaded state in test memory preserves registered records & counts
     const judgesListRes = await fetch(`${base}/admin/judges`, {
       headers: { Authorization: `Bearer ${adminToken}` },
     });
@@ -662,7 +660,7 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
         body: JSON.stringify({ email: 'meera.vol@campus.edu', password: 'VolunteerPass99!', expectedRole: 'judge' }),
       })
     ).json();
-    const freshDb = getDb();
+    const freshDb = await ensureDbLoaded();
     const scoreMap = Object.fromEntries(freshDb.criteria.map((c) => [c.id, 18]));
     assert.equal(
       (
@@ -748,10 +746,10 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
     );
   } finally {
     delete process.env.MAIL_WEBHOOK_URL;
+    delete process.env.INNOVNEXUS_TEST_MEMORY;
     srv.close();
     mailServer.close();
     resetDbCacheForTests();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 

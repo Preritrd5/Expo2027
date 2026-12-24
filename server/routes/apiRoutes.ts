@@ -129,7 +129,7 @@ router.get('/auth/me', requireAuth, (req: AuthedRequest, res) => {
   res.json({ user: session });
 });
 
-router.post('/auth/login', (req, res) => {
+router.post('/auth/login', async (req, res) => {
   const parsed = z
     .object({
       email: z.string().trim().email().max(160),
@@ -183,7 +183,7 @@ router.post('/auth/login', (req, res) => {
     }
     if (!leaderMember.userId) {
       leaderMember.userId = user.id;
-      saveDb();
+      await saveDb();
     }
   } else if (targetRole === 'volunteer') {
     const vol = (db.volunteers ?? []).find(
@@ -195,7 +195,7 @@ router.post('/auth/login', (req, res) => {
     }
     if (!vol.userId) {
       vol.userId = user.id;
-      saveDb();
+      await saveDb();
     }
   } else if (targetRole === 'judge') {
     const judge = db.judges.find(
@@ -207,7 +207,7 @@ router.post('/auth/login', (req, res) => {
     }
     if (!judge.userId) {
       judge.userId = user.id;
-      saveDb();
+      await saveDb();
     }
   }
 
@@ -229,7 +229,7 @@ router.post('/auth/register', (_req, res) => {
 });
 
 // Single-page administrator-preapproved Sign Up (direct account creation)
-router.post('/auth/signup', (req, res) => {
+router.post('/auth/signup', async (req, res) => {
   const parsed = z
     .object({
       fullName: z.string().trim().min(2).max(120),
@@ -244,7 +244,7 @@ router.post('/auth/signup', (req, res) => {
   }
   const db = getDb();
   try {
-    const out = createDirectAccount(db, parsed.data);
+    const out = await createDirectAccount(db, parsed.data);
     res.status(201).json(out);
   } catch (err) {
     if (err instanceof AuthWorkflowError) {
@@ -312,7 +312,7 @@ router.post('/auth/forgot-password', async (req, res) => {
   }
 });
 
-router.post('/auth/verify-reset-otp', (req, res) => {
+router.post('/auth/verify-reset-otp', async (req, res) => {
   const parsed = z
     .object({
       email: z.string().trim().email().max(160),
@@ -325,7 +325,7 @@ router.post('/auth/verify-reset-otp', (req, res) => {
   }
   const db = ensureDatabaseShape(getDb());
   try {
-    const result = verifyPasswordRecoveryOtp(db, parsed.data);
+    const result = await verifyPasswordRecoveryOtp(db, parsed.data);
     res.json(result);
   } catch (err) {
     if (err instanceof AuthWorkflowError) {
@@ -336,7 +336,7 @@ router.post('/auth/verify-reset-otp', (req, res) => {
   }
 });
 
-router.post('/auth/reset-password', (req, res) => {
+router.post('/auth/reset-password', async (req, res) => {
   const parsed = z
     .object({
       token: z.string().trim().min(10).max(256),
@@ -375,12 +375,12 @@ router.post('/auth/reset-password', (req, res) => {
 
   user.passwordHash = hashPassword(parsed.data.password);
   record.usedAt = new Date().toISOString();
-  saveDb();
+  await saveDb();
   clearSessionCookie(res, req);
   res.json({ ok: true });
 });
 
-router.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
+router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
   const parsed = z
     .object({
       currentPassword: z.string().min(1).max(128),
@@ -405,11 +405,11 @@ router.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   user.passwordHash = hashPassword(parsed.data.newPassword);
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
-router.post('/auth/claim-admin', (req, res) => {
+router.post('/auth/claim-admin', async (req, res) => {
   const schema = z.object({
     fullName: z.string().trim().min(2).max(120),
     email: z.string().trim().email().max(160),
@@ -450,7 +450,7 @@ router.post('/auth/claim-admin', (req, res) => {
     createdAt: new Date().toISOString(),
   });
   db.meta.adminClaimed = true;
-  saveDb();
+  await saveDb();
 
   const session = buildPublicSession(userId)!;
   const token = signToken({ sub: userId, email, role: 'admin', isDemo: false });
@@ -465,7 +465,7 @@ router.post('/auth/demo-session', (_req, res) => {
 // ---------------------------------------------------------------------------
 // STUDENT PORTAL (Team-leader-only — sees ONLY own team)
 // ---------------------------------------------------------------------------
-router.get('/student/me', requireAuth, requireRole('student', 'admin'), (req: AuthedRequest, res) => {
+router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (req: AuthedRequest, res) => {
   const db = getDb();
   const user = db.users.find((u) => u.id === req.auth!.sub);
   if (user?.accountStatus === 'disabled') {
@@ -509,7 +509,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), (req: Au
   }
   if (!member.userId && user?.role === 'student') {
     member.userId = user.id;
-    saveDb();
+    await saveDb();
   }
   const team = db.teams.find((t) => t.id === member.teamId);
   if (!team || team.isActive === false) {
@@ -550,7 +550,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), (req: Au
   });
 });
 
-router.patch('/student/team', requireAuth, requireRole('student'), (req: AuthedRequest, res) => {
+router.patch('/student/team', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
   const schema = z.object({
     teamName: z.string().trim().min(2).max(100),
     projectTitle: z.string().trim().min(3).max(200),
@@ -581,7 +581,7 @@ router.patch('/student/team', requireAuth, requireRole('student'), (req: AuthedR
   if (typeof parsed.data.projectDescription === 'string') {
     team.projectDescription = parsed.data.projectDescription.trim();
   }
-  saveDb();
+  await saveDb();
   res.json({ team });
 });
 
@@ -637,7 +637,7 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
   });
 });
 
-router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
+router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 'admin'), async (req: AuthedRequest, res) => {
   if (!ensureVolunteerOperationalAccess(req, res)) return;
   const schema = z.object({
     studentIds: z.array(z.string()).min(1).max(20),
@@ -665,7 +665,7 @@ router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 
     }
   }
   if (updated > 0) {
-    saveDb();
+    await saveDb();
   }
   res.json({ updated, members: db.members.filter((m) => ids.has(m.id)) });
 });
@@ -744,7 +744,7 @@ router.get('/judge/teams', requireAuth, requireRole('judge'), (req: AuthedReques
   });
 });
 
-router.post('/judge/evaluations', requireAuth, requireRole('judge'), (req: AuthedRequest, res) => {
+router.post('/judge/evaluations', requireAuth, requireRole('judge'), async (req: AuthedRequest, res) => {
   const schema = z.object({
     teamId: z.string().trim().min(1),
     scores: z.record(z.string(), z.number().finite().min(0).max(100)),
@@ -823,7 +823,7 @@ router.post('/judge/evaluations', requireAuth, requireRole('judge'), (req: Authe
     };
     db.evaluations.push(ev);
   }
-  saveDb();
+  await saveDb();
   res.json({ evaluation: ev });
 });
 
@@ -1011,7 +1011,7 @@ router.post('/admin/teams', requireAuth, requireRole('admin'), async (req, res) 
   }
 });
 
-router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const schema = z.object({
     teamName: z.string().trim().min(2).max(120).optional(),
     projectTitle: z.string().trim().min(2).max(200).optional(),
@@ -1054,11 +1054,11 @@ router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), (req, res) =
     m.subject = team.subject;
     m.className = team.className;
   }
-  saveDb();
+  await saveDb();
   res.json({ team });
 });
 
-router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ approved: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid toggle payload.' });
@@ -1072,11 +1072,11 @@ router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('adm
   }
   team.certificateApproved = parsed.data.approved;
   team.certificateApprovedAt = parsed.data.approved ? new Date().toISOString() : undefined;
-  saveDb();
+  await saveDb();
   res.json({ team });
 });
 
-router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const db = getDb();
   const idx = db.teams.findIndex((t) => t.id === req.params.id);
   if (idx === -1) {
@@ -1096,7 +1096,7 @@ router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), (req, res) 
   }
   db.teams.splice(idx, 1);
   db.members = db.members.filter((m) => m.teamId !== team.id);
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
@@ -1199,7 +1199,7 @@ router.post('/admin/teams/:id/change-leader', requireAuth, requireRole('admin'),
   }
 });
 
-router.post('/admin/teams/:id/leader-access', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/teams/:id/leader-access', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Specify enabled boolean.' });
@@ -1207,7 +1207,7 @@ router.post('/admin/teams/:id/leader-access', requireAuth, requireRole('admin'),
   }
   const db = getDb();
   try {
-    const status = setTeamLeaderPortalAccess(db, req.params.id, parsed.data.enabled);
+    const status = await setTeamLeaderPortalAccess(db, req.params.id, parsed.data.enabled);
     res.json(status);
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -1229,7 +1229,7 @@ router.get('/admin/rooms', requireAuth, requireRole('admin'), (_req, res) => {
   res.json({ rooms, unassigned });
 });
 
-router.post('/admin/rooms', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/rooms', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z
     .object({
       roomNo: z.string().trim().min(1).max(24),
@@ -1250,11 +1250,11 @@ router.post('/admin/rooms', requireAuth, requireRole('admin'), (req, res) => {
   }
   const room = { id: generateId('rm'), ...parsed.data, roomNo };
   db.rooms.push(room);
-  saveDb();
+  await saveDb();
   res.status(201).json({ room });
 });
 
-router.delete('/admin/rooms/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/admin/rooms/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const db = getDb();
   const idx = db.rooms.findIndex((r) => r.id === req.params.id);
   if (idx === -1) {
@@ -1265,11 +1265,11 @@ router.delete('/admin/rooms/:id', requireAuth, requireRole('admin'), (req, res) 
   db.teams.forEach((t) => {
     if (t.roomNo === removed.roomNo) t.roomNo = '';
   });
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
-router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ teamId: z.string().min(1), roomNo: z.string().max(30) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid room assignment.' });
@@ -1295,11 +1295,11 @@ router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), (req, res)
     }
   }
   team.roomNo = targetNo;
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
-router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ mode: z.enum(['department_wise', 'mixed']) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Choose department-wise or mixed mode.' });
@@ -1333,7 +1333,7 @@ router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), (re
       }
     }
   }
-  saveDb();
+  await saveDb();
   res.json({ assigned, remaining: queue.length - assigned });
 });
 
@@ -1362,7 +1362,7 @@ router.get('/admin/judges', requireAuth, requireRole('admin'), (_req, res) => {
   res.json({ judges, criteria: [...db.criteria].sort((a, b) => a.sortOrder - b.sortOrder) });
 });
 
-router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/judges', requireAuth, requireRole('admin'), async (req, res) => {
   const schema = z.object({
     fullName: z.string().trim().min(2).max(120),
     email: z.string().trim().email().max(160),
@@ -1382,7 +1382,7 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
   }
   const db = getDb();
   try {
-    const [judge] = createJudgesAtomic(db, [
+    const [judge] = await createJudgesAtomic(db, [
       {
         fullName: parsed.data.fullName,
         email: parsed.data.email,
@@ -1405,7 +1405,7 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
   }
 });
 
-router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z
     .object({
       fullName: z.string().trim().min(2).max(120).optional(),
@@ -1455,11 +1455,11 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) 
     judge.assignedTeamIds = parsed.data.assignedTeamIds;
   }
   judge.updatedAt = new Date().toISOString();
-  saveDb();
+  await saveDb();
   res.json({ judge });
 });
 
-router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Specify enabled boolean.' });
@@ -1467,7 +1467,7 @@ router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), (req,
   }
   const db = getDb();
   try {
-    const judge = setJudgeAccess(db, req.params.id, parsed.data.enabled);
+    const judge = await setJudgeAccess(db, req.params.id, parsed.data.enabled);
     res.json({
       judge,
       accountStatus: computeRoleAccountStatus(db, 'judge', judge.email, judge.isActive === false),
@@ -1481,7 +1481,7 @@ router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), (req,
   }
 });
 
-router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), async (req, res) => {
   const rowSchema = z.object({
     rowNumber: z.number().int().min(2).max(MAX_IMPORT_ROWS + 5),
     values: z.object({
@@ -1521,7 +1521,7 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), (req
     return;
   }
   try {
-    const judges = createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
+    const judges = await createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
     res.status(201).json({
       importedJudges: judges.length,
       judges: judges.map((j) => enrichAdminJudge(db, j)),
@@ -1535,7 +1535,7 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), (req
   }
 });
 
-router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const db = getDb();
   const idx = db.judges.findIndex((j) => j.id === req.params.id);
   if (idx === -1) {
@@ -1550,7 +1550,7 @@ router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res)
     return;
   }
   db.judges.splice(idx, 1);
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
@@ -1604,7 +1604,7 @@ router.get('/admin/volunteers', requireAuth, requireRole('admin'), (_req, res) =
   res.json({ volunteers });
 });
 
-router.post('/admin/volunteers', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/volunteers', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z
     .object({
       fullName: z.string().trim().min(2).max(120),
@@ -1624,7 +1624,7 @@ router.post('/admin/volunteers', requireAuth, requireRole('admin'), (req, res) =
   }
   const db = getDb();
   try {
-    const [volunteer] = createVolunteersAtomic(db, [parsed.data]);
+    const [volunteer] = await createVolunteersAtomic(db, [parsed.data]);
     res.status(201).json({
       volunteer: {
         ...volunteer,
@@ -1640,7 +1640,7 @@ router.post('/admin/volunteers', requireAuth, requireRole('admin'), (req, res) =
   }
 });
 
-router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z
     .object({
       fullName: z.string().trim().min(2).max(120).optional(),
@@ -1687,11 +1687,11 @@ router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, r
     ? generateClassName(vol.semester, vol.department, vol.section)
     : `${vol.department}-${vol.section}`;
   vol.updatedAt = new Date().toISOString();
-  saveDb();
+  await saveDb();
   res.json({ volunteer: vol });
 });
 
-router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Specify enabled boolean.' });
@@ -1699,7 +1699,7 @@ router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), (
   }
   const db = getDb();
   try {
-    const volunteer = setVolunteerAccess(db, req.params.id, parsed.data.enabled);
+    const volunteer = await setVolunteerAccess(db, req.params.id, parsed.data.enabled);
     res.json({
       volunteer,
       accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
@@ -1713,7 +1713,7 @@ router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), (
   }
 });
 
-router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), async (req, res) => {
   const rowSchema = z.object({
     rowNumber: z.number().int().min(2).max(MAX_IMPORT_ROWS + 5),
     values: z.object({
@@ -1754,7 +1754,7 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
     return;
   }
   try {
-    const volunteers = createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
+    const volunteers = await createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
     res.status(201).json({
       importedVolunteers: volunteers.length,
       volunteers: volunteers.map((v) => ({
@@ -1771,7 +1771,7 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
   }
 });
 
-router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, res) => {
+router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), async (req, res) => {
   const db = ensureDatabaseShape(getDb());
   const idx = db.volunteers!.findIndex((v) => v.id === req.params.id);
   if (idx === -1) {
@@ -1794,7 +1794,7 @@ router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, 
     return;
   }
   db.volunteers!.splice(idx, 1);
-  saveDb();
+  await saveDb();
   res.json({ ok: true });
 });
 
@@ -1803,7 +1803,7 @@ router.get('/admin/certificate-settings', requireAuth, requireRole('admin'), (_r
   res.json({ settings: getDb().certificateSettings });
 });
 
-router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), (req, res) => {
+router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), async (req, res) => {
   const schema = z.object({
     eventName: z.string().trim().min(2).max(120),
     clubName: z.string().trim().min(2).max(100),
@@ -1855,7 +1855,7 @@ router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), (r
     })),
     updatedAt: new Date().toISOString(),
   };
-  saveDb();
+  await saveDb();
   res.json({ settings: db.certificateSettings });
 });
 

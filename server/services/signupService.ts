@@ -185,7 +185,7 @@ export function checkDirectSignupEligibility(
  * prevents duplicates/password overwrites, and directly creates/links an
  * active login account for the authorized role (no OTP or secondary approval).
  */
-export function createDirectAccount(
+export async function createDirectAccount(
   db: ExpoDatabase,
   params: {
     fullName: string;
@@ -193,14 +193,14 @@ export function createDirectAccount(
     role: PublicSignupRole;
     password: string;
   },
-): {
+): Promise<{
   ok: true;
   status: 'activated';
   fullName: string;
   email: string;
   role: PublicSignupRole;
   message: string;
-} {
+}> {
   ensureDbShape(db);
   const email = normalizeEmail(params.email);
   const cleanName = normalizeText(params.fullName);
@@ -293,7 +293,7 @@ export function createDirectAccount(
     if (judge) judge.userId = targetUser.id;
   }
 
-  saveDb();
+  await saveDb();
 
   return {
     ok: true,
@@ -386,51 +386,51 @@ export async function requestPasswordRecovery(
     html: `<p>Hello ${user.fullName},</p><p>Your Innovnexus password recovery verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${otp}</p><p>Or reset your password using this single-use link:</p><p><a href="${resetUrl}">Reset Password</a></p>`,
   });
 
-  if (!mailRes.sent) {
-    for (const tok of db.activationTokens!) {
-      if (tok.userId === user.id && tok.kind === 'password_reset' && !tok.usedAt) {
-        tok.usedAt = new Date(now).toISOString();
+    if (!mailRes.sent) {
+      for (const tok of db.activationTokens!) {
+        if (tok.userId === user.id && tok.kind === 'password_reset' && !tok.usedAt) {
+          tok.usedAt = new Date(now).toISOString();
+        }
       }
+      await saveDb();
+      throw new AuthWorkflowError(
+        mailRes.error || 'Could not deliver password recovery email. Please retry shortly.',
+        503,
+        { deliveryFailed: true },
+      );
     }
-    saveDb();
-    throw new AuthWorkflowError(
-      mailRes.error || 'Could not deliver password recovery email. Please retry shortly.',
-      503,
-      { deliveryFailed: true },
-    );
-  }
 
-  if (existingChallenge && !existingChallenge.usedAt) {
-    existingChallenge.usedAt = new Date(now).toISOString();
-  }
+    if (existingChallenge && !existingChallenge.usedAt) {
+      existingChallenge.usedAt = new Date(now).toISOString();
+    }
 
-  db.verificationChallenges!.push({
-    id: challengeId,
-    email,
-    role: 'password_reset',
-    purpose: 'password_reset',
-    registrationId: user.id,
-    codeHash: hashOtpCode(challengeId, email, 'password_reset', otp),
-    attempts: 0,
-    resendCount: existingChallenge ? existingChallenge.resendCount + 1 : 0,
-    lastSentAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + OTP_TTL_MS).toISOString(),
-    createdAt: new Date(now).toISOString(),
-  });
-  saveDb();
+    db.verificationChallenges!.push({
+      id: challengeId,
+      email,
+      role: 'password_reset',
+      purpose: 'password_reset',
+      registrationId: user.id,
+      codeHash: hashOtpCode(challengeId, email, 'password_reset', otp),
+      attempts: 0,
+      resendCount: existingChallenge ? existingChallenge.resendCount + 1 : 0,
+      lastSentAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + OTP_TTL_MS).toISOString(),
+      createdAt: new Date(now).toISOString(),
+    });
+    await saveDb();
 
-  return {
-    ok: true,
-    delivered: true,
-    configured: true,
-    message: neutralMessage,
-  };
+    return {
+      ok: true,
+      delivered: true,
+      configured: true,
+      message: neutralMessage,
+    };
 }
 
-export function verifyPasswordRecoveryOtp(
+export async function verifyPasswordRecoveryOtp(
   db: ExpoDatabase,
   params: { email: string; code: string },
-): { resetToken: string } {
+): Promise<{ resetToken: string }> {
   ensureDbShape(db);
   const email = normalizeEmail(params.email);
   const challenge = getLatestActiveChallenge(db, email, 'password_reset', 'password_reset');
@@ -440,12 +440,12 @@ export function verifyPasswordRecoveryOtp(
   }
   if (new Date(challenge.expiresAt).getTime() < Date.now()) {
     challenge.usedAt = new Date().toISOString();
-    saveDb();
+    await saveDb();
     throw new AuthWorkflowError('Recovery code has expired. Request a new code.', 410);
   }
   if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
     challenge.usedAt = new Date().toISOString();
-    saveDb();
+    await saveDb();
     throw new AuthWorkflowError('Too many invalid recovery attempts. Request a new code.', 429);
   }
 
@@ -455,7 +455,7 @@ export function verifyPasswordRecoveryOtp(
     if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
       challenge.usedAt = new Date().toISOString();
     }
-    saveDb();
+    await saveDb();
     throw new AuthWorkflowError('Invalid verification code.', 400);
   }
 
@@ -468,12 +468,12 @@ export function verifyPasswordRecoveryOtp(
   );
   if (!user) {
     challenge.usedAt = new Date().toISOString();
-    saveDb();
+    await saveDb();
     throw new AuthWorkflowError('Account unavailable for password recovery.', 403);
   }
 
   const rawResetToken = issueTokenForUser(db, user, 'password_reset');
   challenge.usedAt = new Date().toISOString();
-  saveDb();
+  await saveDb();
   return { resetToken: rawResetToken };
 }

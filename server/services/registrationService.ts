@@ -38,10 +38,10 @@ export interface JudgeDraft {
   assignedTeamIds?: string[];
 }
 
-export function createVolunteersAtomic(
+export async function createVolunteersAtomic(
   db: ExpoDatabase,
   drafts: VolunteerDraft[],
-): Volunteer[] {
+): Promise<Volunteer[]> {
   ensureDbShape(db);
   if (drafts.length === 0) {
     throw new TeamCreationError('No volunteers provided for registration.', 400);
@@ -98,7 +98,7 @@ export function createVolunteersAtomic(
       db.volunteers!.unshift(vol);
       created.push(vol);
     }
-    saveDb();
+    await saveDb();
     return created;
   } catch (err) {
     db.volunteers = snapshotVolunteers;
@@ -118,11 +118,11 @@ export function importedVolunteersToDrafts(items: ImportedVolunteer[]): Voluntee
   }));
 }
 
-export function setVolunteerAccess(
+export async function setVolunteerAccess(
   db: ExpoDatabase,
   volunteerId: string,
   enabled: boolean,
-): Volunteer {
+): Promise<Volunteer> {
   ensureDbShape(db);
   const vol = db.volunteers!.find((v) => v.id === volunteerId);
   if (!vol) {
@@ -147,14 +147,14 @@ export function setVolunteerAccess(
     invalidatePendingChallengesFor(db, vol.email, 'volunteer');
   }
 
-  saveDb();
+  await saveDb();
   return vol;
 }
 
-export function createJudgesAtomic(
+export async function createJudgesAtomic(
   db: ExpoDatabase,
   drafts: JudgeDraft[],
-): Judge[] {
+): Promise<Judge[]> {
   ensureDbShape(db);
   if (drafts.length === 0) {
     throw new TeamCreationError('No judges provided for registration.', 400);
@@ -202,7 +202,7 @@ export function createJudgesAtomic(
       db.judges.push(judge);
       created.push(judge);
     }
-    saveDb();
+    await saveDb();
     return created;
   } catch (err) {
     db.judges = snapshotJudges;
@@ -222,11 +222,11 @@ export function importedJudgesToDrafts(items: ImportedJudge[]): JudgeDraft[] {
   }));
 }
 
-export function setJudgeAccess(
+export async function setJudgeAccess(
   db: ExpoDatabase,
   judgeId: string,
   enabled: boolean,
-): Judge {
+): Promise<Judge> {
   ensureDbShape(db);
   const judge = db.judges.find((j) => j.id === judgeId);
   if (!judge) {
@@ -251,6 +251,6 @@ export function setJudgeAccess(
     invalidatePendingChallengesFor(db, judge.email, 'judge');
   }
 
-  saveDb();
+  await saveDb();
   return judge;
 }

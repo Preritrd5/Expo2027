@@ -1,8 +1,21 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import type { ExpoDatabase, PublicUserSession, User, UserRole, Volunteer } from '../src/shared/types.ts';
+import { getPool } from './db.ts';
+import type {
+  ActivationToken,
+  Evaluation,
+  EvaluationCriterion,
+  ExpoConfig,
+  ExpoDatabase,
+  Judge,
+  PublicUserSession,
+  Room,
+  Team,
+  TeamMember,
+  User,
+  UserRole,
+  VerificationChallenge,
+  Volunteer,
+  CertificateTemplateSettings,
+} from '../src/shared/types.ts';
 import { createSeedDatabase } from './seed.ts';
 import { generateId, hashPassword } from './auth.ts';
 
@@ -17,11 +30,7 @@ export function getUserRoles(user: User): UserRole[] {
 }
 
 export function userHasRole(user: User, role: UserRole): boolean {
-  if (
-    user.isDemo ||
-    !user.isActive ||
-    user.accountStatus === 'disabled'
-  ) {
+  if (user.isDemo || !user.isActive || user.accountStatus === 'disabled') {
     return false;
   }
   if (user.disabledRoles?.includes(role)) return false;
@@ -43,7 +52,6 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
     db.accountClaims = [];
   }
 
-  let migrated = false;
   for (const u of db.users) {
     if (u.isDemo) continue;
     if (u.role === 'volunteer' || u.authorizedRoles?.includes('volunteer')) {
@@ -66,7 +74,6 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
           createdAt: u.createdAt || new Date().toISOString(),
         };
         db.volunteers.push(vol);
-        migrated = true;
       }
     }
   }
@@ -74,15 +81,9 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
   for (const j of db.judges) {
     if (j.isActive === undefined) {
       j.isActive = true;
-      migrated = true;
     }
   }
 
-  if (migrated) {
-    // Wait until dbState is assigned before saveDb if loading; saveDb guards null
-  }
-
-  // Optional environment-configured primary Admin bootstrap (useful on stateless deploys like Vercel)
   const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const envAdminPassword = process.env.ADMIN_PASSWORD;
   if (envAdminEmail && envAdminPassword && envAdminPassword.length >= 8) {
@@ -109,70 +110,721 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
   return db;
 }
 
-function resolveDataFile(): string {
-  const override = process.env.INNOVNEXUS_STORE_PATH?.trim();
-  if (override) return path.resolve(override);
-  if (process.env.VERCEL || process.env.VERCEL_ENV) {
-    return path.join(os.tmpdir(), 'innovnexus-store.json');
-  }
-  return path.resolve(process.cwd(), 'data', 'innovnexus-store.json');
+function isMemoryTestMode(): boolean {
+  return process.env.INNOVNEXUS_TEST_MEMORY === '1';
 }
 
 let dbState: ExpoDatabase | null = null;
-let loadedPath: string | null = null;
-
-function ensureDirFor(filePath: string): void {
-  const dir = path.dirname(filePath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-}
+let saveChain: Promise<void> = Promise.resolve();
 
 export function resetDbCacheForTests(): void {
   dbState = null;
-  loadedPath = null;
 }
 
-export function getDb(): ExpoDatabase {
-  const dataFile = resolveDataFile();
-  if (dbState && loadedPath === dataFile) return dbState;
+function toIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
 
-  ensureDirFor(dataFile);
-  if (fs.existsSync(dataFile)) {
-    const raw = fs.readFileSync(dataFile, 'utf8');
-    const parsed = JSON.parse(raw) as ExpoDatabase;
-    if (!parsed || !Array.isArray(parsed.teams) || parsed.meta?.version !== 2) {
-      throw new Error(`Unsupported or damaged Innovnexus store format at ${dataFile}`);
+function toOptIso(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
+  const pool = getPool();
+  const settingsRes = await pool.query<{
+    config: ExpoConfig;
+    certificate_settings: CertificateTemplateSettings;
+    admin_claimed: boolean;
+    version: number;
+  }>('SELECT config, certificate_settings, admin_claimed, version FROM public.expo_settings WHERE id = $1', [
+    'default',
+  ]);
+
+  if (settingsRes.rows.length === 0) {
+    const seeded = ensureDbShape(createSeedDatabase());
+    await persistDatabaseToPostgres(seeded);
+    return seeded;
+  }
+
+  const [
+    usersRes,
+    roomsRes,
+    teamsRes,
+    membersRes,
+    volunteersRes,
+    judgesRes,
+    criteriaRes,
+    evaluationsRes,
+    tokensRes,
+    challengesRes,
+  ] = await Promise.all([
+    pool.query('SELECT * FROM public.users ORDER BY created_at ASC'),
+    pool.query('SELECT * FROM public.rooms ORDER BY room_no ASC'),
+    pool.query('SELECT * FROM public.teams ORDER BY created_at DESC'),
+    pool.query('SELECT * FROM public.team_members ORDER BY id ASC'),
+    pool.query('SELECT * FROM public.volunteers ORDER BY created_at DESC'),
+    pool.query('SELECT * FROM public.judges ORDER BY created_at ASC'),
+    pool.query('SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC'),
+    pool.query('SELECT * FROM public.evaluations ORDER BY updated_at DESC'),
+    pool.query('SELECT * FROM public.activation_tokens ORDER BY created_at ASC'),
+    pool.query('SELECT * FROM public.verification_challenges ORDER BY created_at ASC'),
+  ]);
+
+  const settings = settingsRes.rows[0];
+
+  const users: User[] = usersRes.rows.map((r) => ({
+    id: r.id,
+    email: r.email,
+    passwordHash: r.password_hash,
+    role: r.role,
+    authorizedRoles: Array.isArray(r.authorized_roles) ? r.authorized_roles : undefined,
+    disabledRoles: Array.isArray(r.disabled_roles) ? r.disabled_roles : undefined,
+    fullName: r.full_name,
+    phone: r.phone ?? undefined,
+    emailVerified: Boolean(r.email_verified),
+    isDemo: Boolean(r.is_demo),
+    isActive: Boolean(r.is_active),
+    accountStatus: r.account_status ?? undefined,
+    invitationStatus: r.invitation_status ?? undefined,
+    invitedAt: toOptIso(r.invited_at),
+    invitationError: r.invitation_error ?? undefined,
+    createdAt: toIso(r.created_at),
+  }));
+
+  const rooms: Room[] = roomsRes.rows.map((r) => ({
+    id: r.id,
+    roomNo: r.room_no,
+    building: r.building,
+    floor: r.floor,
+    capacity: Number(r.capacity),
+  }));
+
+  const teams: Team[] = teamsRes.rows.map((r) => ({
+    id: r.id,
+    teamCode: r.team_code,
+    externalTeamId: r.external_team_id ?? undefined,
+    teamName: r.team_name,
+    projectTitle: r.project_title,
+    projectDescription: r.project_description ?? '',
+    department: r.department,
+    semester: typeof r.semester === 'number' ? r.semester : undefined,
+    section: r.section,
+    subject: r.subject,
+    className: r.class_name,
+    roomNo: r.room_no ?? '',
+    leaderId: r.leader_id ?? '',
+    qrToken: r.qr_token,
+    certificateApproved: Boolean(r.certificate_approved),
+    certificateApprovedAt: toOptIso(r.certificate_approved_at),
+    studentAccessDisabled: Boolean(r.student_access_disabled),
+    isActive: r.is_active !== false,
+    isSampleData: Boolean(r.is_sample_data),
+    createdAt: toIso(r.created_at),
+  }));
+
+  const members: TeamMember[] = membersRes.rows.map((r) => ({
+    id: r.id,
+    teamId: r.team_id,
+    studentCode: r.student_code,
+    userId: r.user_id ?? undefined,
+    fullName: r.full_name,
+    email: r.email,
+    phone: r.phone ?? '',
+    department: r.department,
+    section: r.section,
+    subject: r.subject,
+    className: r.class_name,
+    isLeader: Boolean(r.is_leader),
+    qrToken: r.qr_token,
+    present: Boolean(r.present),
+    markedAt: toOptIso(r.marked_at),
+    markedBy: r.marked_by ?? undefined,
+  }));
+
+  const volunteers: Volunteer[] = volunteersRes.rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id ?? undefined,
+    fullName: r.full_name,
+    studentCode: r.student_code,
+    email: r.email,
+    phone: r.phone ?? '',
+    department: r.department,
+    semester: typeof r.semester === 'number' ? r.semester : undefined,
+    section: r.section,
+    className: r.class_name,
+    isActive: Boolean(r.is_active),
+    createdAt: toIso(r.created_at),
+    updatedAt: toOptIso(r.updated_at),
+  }));
+
+  const judges: Judge[] = judgesRes.rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id ?? undefined,
+    fullName: r.full_name,
+    email: r.email,
+    phone: r.phone ?? undefined,
+    designation: r.designation ?? undefined,
+    organization: r.organization,
+    department: r.department ?? undefined,
+    expertise: r.expertise ?? undefined,
+    specialization: r.specialization,
+    assignedRooms: Array.isArray(r.assigned_rooms) ? r.assigned_rooms : [],
+    assignedTeamIds: Array.isArray(r.assigned_team_ids) ? r.assigned_team_ids : [],
+    isActive: r.is_active !== false,
+    avatarUrl: r.avatar_url ?? undefined,
+    createdAt: toOptIso(r.created_at),
+    updatedAt: toOptIso(r.updated_at),
+  }));
+
+  const criteria: EvaluationCriterion[] = criteriaRes.rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    description: r.description,
+    maxMarks: Number(r.max_marks),
+    sortOrder: Number(r.sort_order),
+  }));
+
+  const evaluations: Evaluation[] = evaluationsRes.rows.map((r) => ({
+    id: r.id,
+    teamId: r.team_id,
+    judgeId: r.judge_id,
+    scores: r.scores && typeof r.scores === 'object' ? r.scores : {},
+    totalScore: Number(r.total_score),
+    maxTotal: Number(r.max_total),
+    comments: r.comments ?? '',
+    updatedAt: toIso(r.updated_at),
+  }));
+
+  const activationTokens: ActivationToken[] = tokensRes.rows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    email: r.email,
+    teamId: r.team_id ?? undefined,
+    tokenHash: r.token_hash,
+    kind: r.kind,
+    expiresAt: toIso(r.expires_at),
+    usedAt: toOptIso(r.used_at),
+    createdAt: toIso(r.created_at),
+  }));
+
+  const verificationChallenges: VerificationChallenge[] = challengesRes.rows.map((r) => ({
+    id: r.id,
+    email: r.email,
+    role: r.role,
+    purpose: r.purpose,
+    registrationId: r.registration_id ?? undefined,
+    teamId: r.team_id ?? undefined,
+    codeHash: r.code_hash,
+    verifiedTokenHash: r.verified_token_hash ?? undefined,
+    attempts: Number(r.attempts),
+    resendCount: Number(r.resend_count),
+    lastSentAt: toIso(r.last_sent_at),
+    expiresAt: toIso(r.expires_at),
+    verifiedAt: toOptIso(r.verified_at),
+    usedAt: toOptIso(r.used_at),
+    revokedReason: r.revoked_reason ?? undefined,
+    createdAt: toIso(r.created_at),
+  }));
+
+  return ensureDbShape({
+    config: settings.config,
+    users,
+    volunteers,
+    accountClaims: [],
+    activationTokens,
+    verificationChallenges,
+    teams,
+    members,
+    rooms,
+    judges,
+    criteria,
+    evaluations,
+    certificateSettings: settings.certificate_settings,
+    meta: {
+      adminClaimed: Boolean(settings.admin_claimed),
+      version: Number(settings.version || 2),
+    },
+  });
+}
+
+async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
+  ensureDbShape(db);
+  const pool = getPool();
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    // 1. Settings singleton
+    await client.query(
+      `INSERT INTO public.expo_settings (id, config, certificate_settings, admin_claimed, version, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, now())
+       ON CONFLICT (id) DO UPDATE SET
+         config = EXCLUDED.config,
+         certificate_settings = EXCLUDED.certificate_settings,
+         admin_claimed = EXCLUDED.admin_claimed,
+         version = EXCLUDED.version,
+         updated_at = now()`,
+      [
+        'default',
+        JSON.stringify(db.config),
+        JSON.stringify(db.certificateSettings),
+        Boolean(db.meta.adminClaimed),
+        Number(db.meta.version || 2),
+      ],
+    );
+
+    // 2. Prune deleted rows in child -> parent order
+    const evalIds = db.evaluations.map((e) => e.id);
+    const memberIds = db.members.map((m) => m.id);
+    const tokenIds = (db.activationTokens ?? []).map((t) => t.id);
+    const challengeIds = (db.verificationChallenges ?? []).map((c) => c.id);
+    const volunteerIds = (db.volunteers ?? []).map((v) => v.id);
+    const judgeIds = db.judges.map((j) => j.id);
+    const teamIds = db.teams.map((t) => t.id);
+    const roomIds = db.rooms.map((r) => r.id);
+    const criteriaIds = db.criteria.map((c) => c.id);
+    const userIds = db.users.map((u) => u.id);
+
+    await client.query('DELETE FROM public.evaluations WHERE NOT (id = ANY($1::text[]))', [evalIds]);
+    await client.query('DELETE FROM public.team_members WHERE NOT (id = ANY($1::text[]))', [memberIds]);
+    await client.query('DELETE FROM public.activation_tokens WHERE NOT (id = ANY($1::text[]))', [tokenIds]);
+    await client.query('DELETE FROM public.verification_challenges WHERE NOT (id = ANY($1::text[]))', [challengeIds]);
+    await client.query('DELETE FROM public.volunteers WHERE NOT (id = ANY($1::text[]))', [volunteerIds]);
+    await client.query('DELETE FROM public.judges WHERE NOT (id = ANY($1::text[]))', [judgeIds]);
+    await client.query('DELETE FROM public.teams WHERE NOT (id = ANY($1::text[]))', [teamIds]);
+    await client.query('DELETE FROM public.rooms WHERE NOT (id = ANY($1::text[]))', [roomIds]);
+    await client.query('DELETE FROM public.evaluation_criteria WHERE NOT (id = ANY($1::text[]))', [criteriaIds]);
+    await client.query('DELETE FROM public.users WHERE NOT (id = ANY($1::text[]))', [userIds]);
+
+    // 3. Batch upsert in parent -> child order (single query per table via unnest)
+    if (db.users.length > 0) {
+      await client.query(
+        `INSERT INTO public.users (
+           id, email, password_hash, role, authorized_roles, disabled_roles,
+           full_name, phone, email_verified, is_demo, is_active,
+           account_status, invitation_status, invited_at, invitation_error, created_at
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::jsonb[], $6::jsonb[],
+           $7::text[], $8::text[], $9::boolean[], $10::boolean[], $11::boolean[],
+           $12::text[], $13::text[], $14::timestamptz[], $15::text[], $16::timestamptz[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           email = EXCLUDED.email,
+           password_hash = EXCLUDED.password_hash,
+           role = EXCLUDED.role,
+           authorized_roles = EXCLUDED.authorized_roles,
+           disabled_roles = EXCLUDED.disabled_roles,
+           full_name = EXCLUDED.full_name,
+           phone = EXCLUDED.phone,
+           email_verified = EXCLUDED.email_verified,
+           is_demo = EXCLUDED.is_demo,
+           is_active = EXCLUDED.is_active,
+           account_status = EXCLUDED.account_status,
+           invitation_status = EXCLUDED.invitation_status,
+           invited_at = EXCLUDED.invited_at,
+           invitation_error = EXCLUDED.invitation_error`,
+        [
+          db.users.map((u) => u.id),
+          db.users.map((u) => u.email),
+          db.users.map((u) => u.passwordHash),
+          db.users.map((u) => u.role),
+          db.users.map((u) => JSON.stringify(u.authorizedRoles ?? [])),
+          db.users.map((u) => JSON.stringify(u.disabledRoles ?? [])),
+          db.users.map((u) => u.fullName),
+          db.users.map((u) => u.phone ?? null),
+          db.users.map((u) => Boolean(u.emailVerified)),
+          db.users.map((u) => Boolean(u.isDemo)),
+          db.users.map((u) => Boolean(u.isActive)),
+          db.users.map((u) => u.accountStatus ?? null),
+          db.users.map((u) => u.invitationStatus ?? null),
+          db.users.map((u) => u.invitedAt ?? null),
+          db.users.map((u) => u.invitationError ?? null),
+          db.users.map((u) => u.createdAt || new Date().toISOString()),
+        ],
+      );
     }
-    dbState = ensureDbShape(parsed);
-    loadedPath = dataFile;
+
+    if (db.rooms.length > 0) {
+      await client.query(
+        `INSERT INTO public.rooms (id, room_no, building, floor, capacity)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[])
+         ON CONFLICT (id) DO UPDATE SET
+           room_no = EXCLUDED.room_no,
+           building = EXCLUDED.building,
+           floor = EXCLUDED.floor,
+           capacity = EXCLUDED.capacity`,
+        [
+          db.rooms.map((r) => r.id),
+          db.rooms.map((r) => r.roomNo),
+          db.rooms.map((r) => r.building),
+          db.rooms.map((r) => r.floor),
+          db.rooms.map((r) => r.capacity),
+        ],
+      );
+    }
+
+    if (db.teams.length > 0) {
+      await client.query(
+        `INSERT INTO public.teams (
+           id, team_code, external_team_id, team_name, project_title, project_description,
+           department, semester, section, subject, class_name, room_no, leader_id, qr_token,
+           certificate_approved, certificate_approved_at, student_access_disabled, is_active, is_sample_data, created_at
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+           $7::text[], $8::integer[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
+           $15::boolean[], $16::timestamptz[], $17::boolean[], $18::boolean[], $19::boolean[], $20::timestamptz[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           team_code = EXCLUDED.team_code,
+           external_team_id = EXCLUDED.external_team_id,
+           team_name = EXCLUDED.team_name,
+           project_title = EXCLUDED.project_title,
+           project_description = EXCLUDED.project_description,
+           department = EXCLUDED.department,
+           semester = EXCLUDED.semester,
+           section = EXCLUDED.section,
+           subject = EXCLUDED.subject,
+           class_name = EXCLUDED.class_name,
+           room_no = EXCLUDED.room_no,
+           leader_id = EXCLUDED.leader_id,
+           qr_token = EXCLUDED.qr_token,
+           certificate_approved = EXCLUDED.certificate_approved,
+           certificate_approved_at = EXCLUDED.certificate_approved_at,
+           student_access_disabled = EXCLUDED.student_access_disabled,
+           is_active = EXCLUDED.is_active,
+           is_sample_data = EXCLUDED.is_sample_data`,
+        [
+          db.teams.map((t) => t.id),
+          db.teams.map((t) => t.teamCode),
+          db.teams.map((t) => t.externalTeamId ?? null),
+          db.teams.map((t) => t.teamName),
+          db.teams.map((t) => t.projectTitle),
+          db.teams.map((t) => t.projectDescription ?? ''),
+          db.teams.map((t) => t.department),
+          db.teams.map((t) => (typeof t.semester === 'number' ? t.semester : null)),
+          db.teams.map((t) => t.section),
+          db.teams.map((t) => t.subject),
+          db.teams.map((t) => t.className),
+          db.teams.map((t) => t.roomNo ?? ''),
+          db.teams.map((t) => t.leaderId ?? ''),
+          db.teams.map((t) => t.qrToken),
+          db.teams.map((t) => Boolean(t.certificateApproved)),
+          db.teams.map((t) => t.certificateApprovedAt ?? null),
+          db.teams.map((t) => Boolean(t.studentAccessDisabled)),
+          db.teams.map((t) => t.isActive !== false),
+          db.teams.map((t) => Boolean(t.isSampleData)),
+          db.teams.map((t) => t.createdAt || new Date().toISOString()),
+        ],
+      );
+    }
+
+    if (db.members.length > 0) {
+      await client.query(
+        `INSERT INTO public.team_members (
+           id, team_id, student_code, user_id, full_name, email, phone,
+           department, section, subject, class_name, is_leader, qr_token, present, marked_at, marked_by
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+           $8::text[], $9::text[], $10::text[], $11::text[], $12::boolean[], $13::text[], $14::boolean[], $15::timestamptz[], $16::text[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           team_id = EXCLUDED.team_id,
+           student_code = EXCLUDED.student_code,
+           user_id = EXCLUDED.user_id,
+           full_name = EXCLUDED.full_name,
+           email = EXCLUDED.email,
+           phone = EXCLUDED.phone,
+           department = EXCLUDED.department,
+           section = EXCLUDED.section,
+           subject = EXCLUDED.subject,
+           class_name = EXCLUDED.class_name,
+           is_leader = EXCLUDED.is_leader,
+           qr_token = EXCLUDED.qr_token,
+           present = EXCLUDED.present,
+           marked_at = EXCLUDED.marked_at,
+           marked_by = EXCLUDED.marked_by`,
+        [
+          db.members.map((m) => m.id),
+          db.members.map((m) => m.teamId),
+          db.members.map((m) => m.studentCode),
+          db.members.map((m) => m.userId ?? null),
+          db.members.map((m) => m.fullName),
+          db.members.map((m) => m.email),
+          db.members.map((m) => m.phone ?? ''),
+          db.members.map((m) => m.department),
+          db.members.map((m) => m.section),
+          db.members.map((m) => m.subject),
+          db.members.map((m) => m.className),
+          db.members.map((m) => Boolean(m.isLeader)),
+          db.members.map((m) => m.qrToken),
+          db.members.map((m) => Boolean(m.present)),
+          db.members.map((m) => m.markedAt ?? null),
+          db.members.map((m) => m.markedBy ?? null),
+        ],
+      );
+    }
+
+    if ((db.volunteers ?? []).length > 0) {
+      const vols = db.volunteers!;
+      await client.query(
+        `INSERT INTO public.volunteers (
+           id, user_id, full_name, student_code, email, phone,
+           department, semester, section, class_name, is_active, created_at, updated_at
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+           $7::text[], $8::integer[], $9::text[], $10::text[], $11::boolean[], $12::timestamptz[], $13::timestamptz[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           full_name = EXCLUDED.full_name,
+           student_code = EXCLUDED.student_code,
+           email = EXCLUDED.email,
+           phone = EXCLUDED.phone,
+           department = EXCLUDED.department,
+           semester = EXCLUDED.semester,
+           section = EXCLUDED.section,
+           class_name = EXCLUDED.class_name,
+           is_active = EXCLUDED.is_active,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          vols.map((v) => v.id),
+          vols.map((v) => v.userId ?? null),
+          vols.map((v) => v.fullName),
+          vols.map((v) => v.studentCode),
+          vols.map((v) => v.email),
+          vols.map((v) => v.phone ?? ''),
+          vols.map((v) => v.department),
+          vols.map((v) => (typeof v.semester === 'number' ? v.semester : null)),
+          vols.map((v) => v.section),
+          vols.map((v) => v.className),
+          vols.map((v) => Boolean(v.isActive)),
+          vols.map((v) => v.createdAt || new Date().toISOString()),
+          vols.map((v) => v.updatedAt ?? null),
+        ],
+      );
+    }
+
+    if (db.judges.length > 0) {
+      await client.query(
+        `INSERT INTO public.judges (
+           id, user_id, full_name, email, phone, designation, organization,
+           department, expertise, specialization, assigned_rooms, assigned_team_ids,
+           is_active, avatar_url, created_at, updated_at
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+           $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::jsonb[],
+           $13::boolean[], $14::text[], $15::timestamptz[], $16::timestamptz[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           full_name = EXCLUDED.full_name,
+           email = EXCLUDED.email,
+           phone = EXCLUDED.phone,
+           designation = EXCLUDED.designation,
+           organization = EXCLUDED.organization,
+           department = EXCLUDED.department,
+           expertise = EXCLUDED.expertise,
+           specialization = EXCLUDED.specialization,
+           assigned_rooms = EXCLUDED.assigned_rooms,
+           assigned_team_ids = EXCLUDED.assigned_team_ids,
+           is_active = EXCLUDED.is_active,
+           avatar_url = EXCLUDED.avatar_url,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          db.judges.map((j) => j.id),
+          db.judges.map((j) => j.userId ?? null),
+          db.judges.map((j) => j.fullName),
+          db.judges.map((j) => j.email),
+          db.judges.map((j) => j.phone ?? null),
+          db.judges.map((j) => j.designation ?? null),
+          db.judges.map((j) => j.organization),
+          db.judges.map((j) => j.department ?? null),
+          db.judges.map((j) => j.expertise ?? null),
+          db.judges.map((j) => j.specialization),
+          db.judges.map((j) => JSON.stringify(j.assignedRooms ?? [])),
+          db.judges.map((j) => JSON.stringify(j.assignedTeamIds ?? [])),
+          db.judges.map((j) => j.isActive !== false),
+          db.judges.map((j) => j.avatarUrl ?? null),
+          db.judges.map((j) => j.createdAt || new Date().toISOString()),
+          db.judges.map((j) => j.updatedAt ?? null),
+        ],
+      );
+    }
+
+    if (db.criteria.length > 0) {
+      await client.query(
+        `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, sort_order)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[])
+         ON CONFLICT (id) DO UPDATE SET
+           name = EXCLUDED.name,
+           description = EXCLUDED.description,
+           max_marks = EXCLUDED.max_marks,
+           sort_order = EXCLUDED.sort_order`,
+        [
+          db.criteria.map((c) => c.id),
+          db.criteria.map((c) => c.name),
+          db.criteria.map((c) => c.description),
+          db.criteria.map((c) => c.maxMarks),
+          db.criteria.map((c) => c.sortOrder),
+        ],
+      );
+    }
+
+    if (db.evaluations.length > 0) {
+      await client.query(
+        `INSERT INTO public.evaluations (id, team_id, judge_id, scores, total_score, max_total, comments, updated_at)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::numeric[], $6::numeric[], $7::text[], $8::timestamptz[])
+         ON CONFLICT (id) DO UPDATE SET
+           team_id = EXCLUDED.team_id,
+           judge_id = EXCLUDED.judge_id,
+           scores = EXCLUDED.scores,
+           total_score = EXCLUDED.total_score,
+           max_total = EXCLUDED.max_total,
+           comments = EXCLUDED.comments,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          db.evaluations.map((e) => e.id),
+          db.evaluations.map((e) => e.teamId),
+          db.evaluations.map((e) => e.judgeId),
+          db.evaluations.map((e) => JSON.stringify(e.scores ?? {})),
+          db.evaluations.map((e) => e.totalScore),
+          db.evaluations.map((e) => e.maxTotal),
+          db.evaluations.map((e) => e.comments ?? ''),
+          db.evaluations.map((e) => e.updatedAt || new Date().toISOString()),
+        ],
+      );
+    }
+
+    if ((db.activationTokens ?? []).length > 0) {
+      const toks = db.activationTokens!;
+      await client.query(
+        `INSERT INTO public.activation_tokens (id, user_id, email, team_id, token_hash, kind, expires_at, used_at, created_at)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[], $8::timestamptz[], $9::timestamptz[])
+         ON CONFLICT (id) DO UPDATE SET
+           user_id = EXCLUDED.user_id,
+           email = EXCLUDED.email,
+           team_id = EXCLUDED.team_id,
+           token_hash = EXCLUDED.token_hash,
+           kind = EXCLUDED.kind,
+           expires_at = EXCLUDED.expires_at,
+           used_at = EXCLUDED.used_at`,
+        [
+          toks.map((t) => t.id),
+          toks.map((t) => t.userId),
+          toks.map((t) => t.email),
+          toks.map((t) => t.teamId ?? null),
+          toks.map((t) => t.tokenHash),
+          toks.map((t) => t.kind),
+          toks.map((t) => t.expiresAt),
+          toks.map((t) => t.usedAt ?? null),
+          toks.map((t) => t.createdAt || new Date().toISOString()),
+        ],
+      );
+    }
+
+    if ((db.verificationChallenges ?? []).length > 0) {
+      const chs = db.verificationChallenges!;
+      await client.query(
+        `INSERT INTO public.verification_challenges (
+           id, email, role, purpose, registration_id, team_id,
+           code_hash, verified_token_hash, attempts, resend_count,
+           last_sent_at, expires_at, verified_at, used_at, revoked_reason, created_at
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+           $7::text[], $8::text[], $9::integer[], $10::integer[],
+           $11::timestamptz[], $12::timestamptz[], $13::timestamptz[], $14::timestamptz[], $15::text[], $16::timestamptz[]
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           email = EXCLUDED.email,
+           role = EXCLUDED.role,
+           purpose = EXCLUDED.purpose,
+           registration_id = EXCLUDED.registration_id,
+           team_id = EXCLUDED.team_id,
+           code_hash = EXCLUDED.code_hash,
+           verified_token_hash = EXCLUDED.verified_token_hash,
+           attempts = EXCLUDED.attempts,
+           resend_count = EXCLUDED.resend_count,
+           last_sent_at = EXCLUDED.last_sent_at,
+           expires_at = EXCLUDED.expires_at,
+           verified_at = EXCLUDED.verified_at,
+           used_at = EXCLUDED.used_at,
+           revoked_reason = EXCLUDED.revoked_reason`,
+        [
+          chs.map((c) => c.id),
+          chs.map((c) => c.email),
+          chs.map((c) => c.role),
+          chs.map((c) => c.purpose),
+          chs.map((c) => c.registrationId ?? null),
+          chs.map((c) => c.teamId ?? null),
+          chs.map((c) => c.codeHash),
+          chs.map((c) => c.verifiedTokenHash ?? null),
+          chs.map((c) => c.attempts),
+          chs.map((c) => c.resendCount),
+          chs.map((c) => c.lastSentAt),
+          chs.map((c) => c.expiresAt),
+          chs.map((c) => c.verifiedAt ?? null),
+          chs.map((c) => c.usedAt ?? null),
+          chs.map((c) => c.revokedReason ?? null),
+          chs.map((c) => c.createdAt || new Date().toISOString()),
+        ],
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function ensureDbLoaded(forceRefresh = false): Promise<ExpoDatabase> {
+  if (isMemoryTestMode()) {
+    if (!dbState) {
+      dbState = ensureDbShape(createSeedDatabase());
+    }
     return dbState;
   }
 
-  dbState = ensureDbShape(createSeedDatabase());
-  loadedPath = dataFile;
-  saveDb();
+  // Wait for any in-flight save before loading fresh Postgres state
+  await saveChain;
+  if (!dbState || forceRefresh) {
+    dbState = await fetchDatabaseFromPostgres();
+  }
   return dbState;
 }
 
-export function saveDb(): void {
-  if (!dbState) return;
-  const dataFile = resolveDataFile();
-  ensureDirFor(dataFile);
-  const suffix = crypto.randomBytes(4).toString('hex');
-  const tmpFile = `${dataFile}.${process.pid}.${Date.now()}.${suffix}.tmp`;
-  try {
-    fs.writeFileSync(tmpFile, JSON.stringify(dbState, null, 2), 'utf8');
-    fs.renameSync(tmpFile, dataFile);
-    loadedPath = dataFile;
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-    } catch {
-      // ignore temp cleanup failure
+export function getDb(): ExpoDatabase {
+  if (!dbState) {
+    if (isMemoryTestMode()) {
+      dbState = ensureDbShape(createSeedDatabase());
+      return dbState;
     }
-    throw err;
+    throw new Error('Database has not been initialized. Ensure ensureDbLoaded() middleware runs first.');
   }
+  return dbState;
+}
+
+export function saveDb(): Promise<void> {
+  if (!dbState) return Promise.resolve();
+  if (isMemoryTestMode()) return Promise.resolve();
+
+  const snapshot = dbState;
+  const run = saveChain.then(() => persistDatabaseToPostgres(snapshot));
+  saveChain = run.catch(() => {});
+  return run;
 }
 
 export function buildPublicSession(
@@ -195,9 +847,7 @@ export function buildPublicSession(
 
   const emailLower = user.email.toLowerCase();
   const member = db.members.find(
-    (m) =>
-      m.isLeader &&
-      (m.userId === user.id || m.email.toLowerCase() === emailLower),
+    (m) => m.isLeader && (m.userId === user.id || m.email.toLowerCase() === emailLower),
   );
   const volunteer = (db.volunteers ?? []).find(
     (v) => v.userId === user.id || v.email.toLowerCase() === emailLower,
