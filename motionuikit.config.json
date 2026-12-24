@@ -1,0 +1,13 @@
+{
+  "$schema": "https://motionuikit.io/schema/config.json",
+  "aliases": {
+    "components": "@/components/motionuikit",
+    "ui": "@/components/motionuikit/ui",
+    "sections": "@/components/motionuikit/sections",
+    "hooks": "@/hooks",
+    "lib": "@/lib"
+  },
+  "typescript": true,
+  "framework": "react",
+  "apiKey": "${MOTIONUIKIT_API_KEY}"
+}

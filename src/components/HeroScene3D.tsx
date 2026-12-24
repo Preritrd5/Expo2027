@@ -6,11 +6,11 @@ interface Props {
   onUnsupported?: () => void;
 }
 
-const GOLD_METALLIC = 0xd4a64e;
-const GOLD_DEEP = 0x85500e;
-const GOLD_HIGHLIGHT = 0xe9c77c;
-const GOLD_DECORATIVE = 0xc79537;
-const CHARCOAL = 0x241f19;
+const GOLD_METALLIC = 0x0044b3;
+const GOLD_DEEP = 0x003080;
+const GOLD_HIGHLIGHT = 0xfad038;
+const GOLD_DECORATIVE = 0x2563eb;
+const CHARCOAL = 0x0f172a;
 
 export const HeroScene3D: React.FC<Props> = ({ onUnsupported }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -70,15 +70,15 @@ export const HeroScene3D: React.FC<Props> = ({ onUnsupported }) => {
     scene.environment = envTex;
     pmrem.dispose();
 
-    const keyLight = new THREE.DirectionalLight(0xfffaf0, 2.3);
+    const keyLight = new THREE.DirectionalLight(0xf8fbff, 2.4);
     keyLight.position.set(5, 7, 5);
     scene.add(keyLight);
 
-    const rimLight = new THREE.PointLight(GOLD_HIGHLIGHT, 10, 24);
+    const rimLight = new THREE.PointLight(GOLD_HIGHLIGHT, 8.5, 24);
     rimLight.position.set(-4.5, -2.5, 4);
     scene.add(rimLight);
 
-    const hemiLight = new THREE.HemisphereLight(0xfffdf8, GOLD_DECORATIVE, 1.25);
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x93c5fd, 1.35);
     scene.add(hemiLight);
 
     const rig = new THREE.Group();
@@ -147,9 +147,9 @@ export const HeroScene3D: React.FC<Props> = ({ onUnsupported }) => {
     // 6. Soft recessed base shadow / contact disc
     const shadowGeo = new THREE.RingGeometry(0.9, 2.3, 64);
     const shadowMat = new THREE.MeshBasicMaterial({
-      color: 0xcdbb9d,
+      color: 0x93b4e0,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.24,
       side: THREE.DoubleSide,
     });
     const contactShadow = new THREE.Mesh(shadowGeo, shadowMat);

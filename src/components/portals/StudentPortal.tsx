@@ -726,7 +726,7 @@ export const StudentPortal: React.FC<{
                 </div>
 
                 {/* High-contrast white QR canvas even inside dark card */}
-                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[#191816]/60 border border-[var(--border-subtle)] p-4 gap-2">
+                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[#071633]/65 border border-[var(--border-subtle)] p-4 gap-2">
                   <div className="p-2 rounded-[var(--radius-xs)] bg-white">
                     <QRImage
                       value={m.qrToken}
@@ -813,7 +813,7 @@ export const StudentPortal: React.FC<{
           <ProgressBar value={presentCount} max={members.length} label="Team attendance rate" />
         </div>
 
-        <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[#242321]">
+        <div className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[rgba(10,18,36,0.72)]">
           {members.map((m) => (
             <div
               key={m.id}

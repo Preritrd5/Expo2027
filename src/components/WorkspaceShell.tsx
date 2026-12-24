@@ -319,7 +319,7 @@ export const WorkspaceShell: React.FC = () => {
     <div className="flex flex-col h-full">
       {/* Brand Block */}
       <div
-        className={`h-[84px] flex items-center border-b border-[#45413B] shrink-0 ${
+        className={`h-[84px] flex items-center border-b border-white/15 shrink-0 ${
           collapsed ? 'justify-center px-2' : 'justify-between px-5'
         }`}
       >
@@ -337,7 +337,7 @@ export const WorkspaceShell: React.FC = () => {
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label="Close navigation menu"
-            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#D6D0C5] hover:text-[#FFF8ED] hover:bg-[#353330] cursor-pointer shrink-0"
+            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#CBD5E1] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -347,7 +347,7 @@ export const WorkspaceShell: React.FC = () => {
       {/* Navigation Group */}
       <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3.5 sm:px-4">
         {!collapsed && (
-          <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#BDB6AA]">
+          <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
             Navigation
           </p>
         )}
@@ -369,7 +369,7 @@ export const WorkspaceShell: React.FC = () => {
               >
                 <Icon
                   className={`w-[22px] h-[22px] shrink-0 transition-colors ${
-                    active ? 'text-[#191816]' : 'text-[#D6D0C5]'
+                    active ? 'text-white' : 'text-[#CBD5E1]'
                   }`}
                   aria-hidden="true"
                 />
@@ -381,7 +381,7 @@ export const WorkspaceShell: React.FC = () => {
       </div>
 
       {/* Account & Outlined Gold Sign Out Footer */}
-      <div className="p-4 border-t border-[#45413B] space-y-3 shrink-0">
+      <div className="p-4 border-t border-white/15 space-y-3 shrink-0">
         <div
           className={`sidebar-profile flex items-center ${
             collapsed ? 'justify-center p-2' : 'gap-3'
@@ -390,16 +390,16 @@ export const WorkspaceShell: React.FC = () => {
           <span
             aria-hidden="true"
             title={`${user.fullName} (${user.email})`}
-            className="w-10 h-10 rounded-[10px] bg-[#E9C77C] text-[#191816] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
+            className="w-10 h-10 rounded-[10px] bg-[#FAD038] text-[#001D4D] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
           >
             {userInitials}
           </span>
           {!collapsed && (
             <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-semibold text-[#FFF8ED] truncate">
+              <p className="text-[15px] font-semibold text-white truncate">
                 {user.fullName}
               </p>
-              <p className="text-[13px] text-[#BDB6AA] truncate">
+              <p className="text-[13px] text-[#94A3B8] truncate">
                 {ROLE_LABELS[user.role]} · {user.email}
               </p>
             </div>
@@ -454,7 +454,7 @@ export const WorkspaceShell: React.FC = () => {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="relative z-10 w-[288px] max-w-[86vw] dark-surface bg-[#201F1D] border-r border-[#48443E] rounded-r-[32px] h-[100dvh] overflow-y-auto shadow-[var(--shadow-floating)]"
+              className="relative z-10 w-[288px] max-w-[86vw] dark-surface bg-gradient-to-b from-[rgba(15,23,42,0.94)] to-[rgba(7,38,99,0.94)] backdrop-blur-xl border-r border-white/15 rounded-r-[32px] h-[100dvh] overflow-y-auto shadow-[var(--shadow-floating)]"
               style={{
                 paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
               }}
@@ -479,7 +479,7 @@ export const WorkspaceShell: React.FC = () => {
                 type="button"
                 onClick={() => setDrawerOpen(true)}
                 aria-label="Open navigation menu"
-                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-[#353330] border border-[#48443E] text-[#FFF8ED] hover:bg-[#403D38] cursor-pointer shrink-0"
+                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-white/10 border border-white/15 text-white hover:bg-white/20 cursor-pointer shrink-0"
               >
                 <Menu className="w-5 h-5" aria-hidden="true" />
               </button>
@@ -489,7 +489,7 @@ export const WorkspaceShell: React.FC = () => {
                 onClick={() => setSidebarCollapsed((c) => !c)}
                 aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
                 title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className="hidden lg:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full bg-[#353330] border border-[#48443E] text-[#D6D0C5] hover:text-[#E9C77C] hover:bg-[#403D38] transition-colors cursor-pointer shrink-0"
+                className="hidden lg:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full bg-white/10 border border-white/15 text-[#CBD5E1] hover:text-[#FAD038] hover:bg-white/20 transition-colors cursor-pointer shrink-0"
               >
                 {sidebarCollapsed ? (
                   <PanelLeftOpen className="w-5 h-5" aria-hidden="true" />
@@ -499,16 +499,16 @@ export const WorkspaceShell: React.FC = () => {
               </button>
 
               <div className="min-w-0 flex items-center gap-2">
-                <span className="hidden sm:inline text-sm font-semibold text-[#E9C77C] shrink-0">
+                <span className="hidden sm:inline text-sm font-semibold text-[#FAD038] shrink-0">
                   {portalLabel}
                 </span>
                 <span
-                  className="hidden sm:inline text-sm text-[#BDB6AA] shrink-0"
+                  className="hidden sm:inline text-sm text-[#94A3B8] shrink-0"
                   aria-hidden="true"
                 >
                   /
                 </span>
-                <h1 className="text-[15px] sm:text-xl font-bold text-[#FFF8ED] truncate">
+                <h1 className="text-[15px] sm:text-xl font-bold text-white truncate">
                   {activeNavLabel}
                 </h1>
               </div>
@@ -523,19 +523,19 @@ export const WorkspaceShell: React.FC = () => {
                   aria-expanded={accountOpen}
                   aria-haspopup="menu"
                   aria-label={`Account menu for ${user.fullName}`}
-                  className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-[#48443E] bg-[#353330] hover:bg-[#403D38] hover:border-[#D4A64E] transition-colors cursor-pointer"
+                  className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-white/15 bg-white/10 hover:bg-white/18 hover:border-[#FAD038]/60 transition-colors cursor-pointer"
                 >
                   <span
                     aria-hidden="true"
-                    className="w-8 h-8 rounded-full bg-[#E9C77C] text-[#191816] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
+                    className="w-8 h-8 rounded-full bg-[#FAD038] text-[#001D4D] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
                   >
                     {userInitials}
                   </span>
-                  <span className="hidden xl:block text-[15px] font-semibold text-[#FFF8ED] max-w-[150px] truncate">
+                  <span className="hidden xl:block text-[15px] font-semibold text-white max-w-[150px] truncate">
                     {user.fullName}
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-[#D6D0C5] transition-transform duration-150 ${
+                    className={`w-4 h-4 text-[#CBD5E1] transition-transform duration-150 ${
                       accountOpen ? 'rotate-180' : ''
                     }`}
                     aria-hidden="true"
@@ -551,17 +551,17 @@ export const WorkspaceShell: React.FC = () => {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={reducedMotion ? undefined : { opacity: 0, y: 4, scale: 0.98 }}
                       transition={{ duration: DURATION.instant, ease: EASE_STANDARD }}
-                      className="dark-surface absolute right-0 mt-3 w-72 rounded-[20px] bg-[#242321] border border-[#48443E] p-4 space-y-3.5 z-50"
+                      className="dark-surface absolute right-0 mt-3 w-72 rounded-[20px] bg-[rgba(12,20,38,0.95)] backdrop-blur-xl border border-white/15 p-4 space-y-3.5 z-50"
                       style={{ boxShadow: 'var(--shadow-floating)' }}
                     >
-                      <div className="pb-3 border-b border-[#45413B] space-y-1">
+                      <div className="pb-3 border-b border-white/15 space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="text-[15px] font-semibold text-[#FFF8ED] truncate">
+                          <p className="text-[15px] font-semibold text-white truncate">
                             {user.fullName}
                           </p>
                           <Badge variant="accent">{ROLE_LABELS[user.role]}</Badge>
                         </div>
-                        <p className="text-sm text-[#BDB6AA] truncate">{user.email}</p>
+                        <p className="text-sm text-[#94A3B8] truncate">{user.email}</p>
                       </div>
 
                       <Button

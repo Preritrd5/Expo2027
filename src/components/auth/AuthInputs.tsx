@@ -102,7 +102,7 @@ export const PasswordStrengthIndicator: React.FC<{
   const colorMap: Record<PasswordStrengthResult['score'], string> = {
     0: 'var(--auth-border)',
     1: 'var(--auth-error)',
-    2: '#92500a',
+    2: '#b4690e',
     3: 'var(--auth-gold)',
     4: 'var(--auth-success)',
   };
@@ -117,7 +117,7 @@ export const PasswordStrengthIndicator: React.FC<{
             key={seg}
             className="h-1.5 rounded-full transition-colors duration-200"
             style={{
-              backgroundColor: strength.score >= seg ? activeColor : '#e8decb',
+              backgroundColor: strength.score >= seg ? activeColor : '#dce5f2',
             }}
           />
         ))}
