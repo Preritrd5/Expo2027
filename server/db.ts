@@ -12,22 +12,35 @@ function isLocalConnection(connectionString: string): boolean {
   );
 }
 
+function resolveConnectionString(raw: string, isServerless: boolean): string {
+  // On serverless environments (Vercel), prefer Supabase Transaction Pooler (port 6543)
+  // when a Supabase session pooler URI (port 5432) is supplied so concurrent invocations
+  // do not exhaust session pooler's low max-client limit (EMAXCONNSESSION).
+  if (isServerless && /\.pooler\.supabase\.com:5432\b/i.test(raw)) {
+    return raw.replace(/(\.pooler\.supabase\.com):5432\b/i, '$1:6543');
+  }
+  return raw;
+}
+
 export function getPool(): pg.Pool {
   if (poolInstance) return poolInstance;
 
-  const connectionString = process.env.DATABASE_URL?.trim();
-  if (!connectionString) {
+  const rawConnectionString = process.env.DATABASE_URL?.trim();
+  if (!rawConnectionString) {
     throw new Error(
       'DATABASE_URL environment variable is required to connect to Supabase PostgreSQL.',
     );
   }
 
   const isServerless = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+  const connectionString = resolveConnectionString(rawConnectionString, isServerless);
+
   poolInstance = new Pool({
     connectionString,
-    max: isServerless ? 5 : 10,
-    idleTimeoutMillis: 20_000,
+    max: isServerless ? 1 : 4,
+    idleTimeoutMillis: isServerless ? 5_000 : 15_000,
     connectionTimeoutMillis: 10_000,
+    allowExitOnIdle: isServerless,
     ssl: isLocalConnection(connectionString) ? undefined : { rejectUnauthorized: false },
   });
 

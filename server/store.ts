@@ -135,44 +135,57 @@ function toOptIso(val: unknown): string | undefined {
 
 async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
   const pool = getPool();
-  const settingsRes = await pool.query<{
-    config: ExpoConfig;
-    certificate_settings: CertificateTemplateSettings;
-    admin_claimed: boolean;
-    version: number;
-  }>('SELECT config, certificate_settings, admin_claimed, version FROM public.expo_settings WHERE id = $1', [
-    'default',
-  ]);
+  const client = await pool.connect();
+  let released = false;
 
-  if (settingsRes.rows.length === 0) {
-    const seeded = ensureDbShape(createSeedDatabase());
-    await persistDatabaseToPostgres(seeded);
-    return seeded;
+  let settingsRes;
+  let usersRes;
+  let roomsRes;
+  let teamsRes;
+  let membersRes;
+  let volunteersRes;
+  let judgesRes;
+  let criteriaRes;
+  let evaluationsRes;
+  let tokensRes;
+  let challengesRes;
+
+  try {
+    settingsRes = await client.query<{
+      config: ExpoConfig;
+      certificate_settings: CertificateTemplateSettings;
+      admin_claimed: boolean;
+      version: number;
+    }>(
+      'SELECT config, certificate_settings, admin_claimed, version FROM public.expo_settings WHERE id = $1',
+      ['default'],
+    );
+
+    if (settingsRes.rows.length === 0) {
+      released = true;
+      client.release();
+      const seeded = ensureDbShape(createSeedDatabase());
+      await persistDatabaseToPostgres(seeded);
+      return seeded;
+    }
+
+    // Query sequentially on a single borrowed client so each API request uses at most 1 DB connection
+    usersRes = await client.query('SELECT * FROM public.users ORDER BY created_at ASC');
+    roomsRes = await client.query('SELECT * FROM public.rooms ORDER BY room_no ASC');
+    teamsRes = await client.query('SELECT * FROM public.teams ORDER BY created_at DESC');
+    membersRes = await client.query('SELECT * FROM public.team_members ORDER BY id ASC');
+    volunteersRes = await client.query('SELECT * FROM public.volunteers ORDER BY created_at DESC');
+    judgesRes = await client.query('SELECT * FROM public.judges ORDER BY created_at ASC');
+    criteriaRes = await client.query('SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC');
+    evaluationsRes = await client.query('SELECT * FROM public.evaluations ORDER BY updated_at DESC');
+    tokensRes = await client.query('SELECT * FROM public.activation_tokens ORDER BY created_at ASC');
+    challengesRes = await client.query('SELECT * FROM public.verification_challenges ORDER BY created_at ASC');
+  } finally {
+    if (!released) {
+      released = true;
+      client.release();
+    }
   }
-
-  const [
-    usersRes,
-    roomsRes,
-    teamsRes,
-    membersRes,
-    volunteersRes,
-    judgesRes,
-    criteriaRes,
-    evaluationsRes,
-    tokensRes,
-    challengesRes,
-  ] = await Promise.all([
-    pool.query('SELECT * FROM public.users ORDER BY created_at ASC'),
-    pool.query('SELECT * FROM public.rooms ORDER BY room_no ASC'),
-    pool.query('SELECT * FROM public.teams ORDER BY created_at DESC'),
-    pool.query('SELECT * FROM public.team_members ORDER BY id ASC'),
-    pool.query('SELECT * FROM public.volunteers ORDER BY created_at DESC'),
-    pool.query('SELECT * FROM public.judges ORDER BY created_at ASC'),
-    pool.query('SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC'),
-    pool.query('SELECT * FROM public.evaluations ORDER BY updated_at DESC'),
-    pool.query('SELECT * FROM public.activation_tokens ORDER BY created_at ASC'),
-    pool.query('SELECT * FROM public.verification_challenges ORDER BY created_at ASC'),
-  ]);
 
   const settings = settingsRes.rows[0];
 
