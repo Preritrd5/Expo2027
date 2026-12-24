@@ -14,7 +14,6 @@ import {
   Upload,
   UserCheck,
   UserPlus,
-  XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
 import {
@@ -50,7 +49,6 @@ import {
 
 type StatusFilter =
   | 'ALL'
-  | 'pending_approval'
   | 'activated'
   | 'not_activated'
   | 'disabled';
@@ -104,18 +102,20 @@ export const AdminVolunteers: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const [vRes, aRes] = await Promise.all([
-        apiFetch<{ volunteers: VolunteerItem[] }>('/api/admin/volunteers', {
-          signal: controller.signal,
-        }),
+      const vRes = await apiFetch<{ volunteers: VolunteerItem[] }>('/api/admin/volunteers', {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setVolunteers(vRes.volunteers);
+
+      const aSettled = await Promise.allSettled([
         apiFetch<{ rows: Array<AttendancePdfRow & { markedBy?: string }> }>(
           '/api/volunteer/attendance-list',
           { signal: controller.signal },
         ),
       ]);
-      if (!controller.signal.aborted) {
-        setVolunteers(vRes.volunteers);
-        setAttendanceRows(aRes.rows);
+      if (!controller.signal.aborted && aSettled[0].status === 'fulfilled') {
+        setAttendanceRows(aSettled[0].value.rows);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -262,20 +262,34 @@ export const AdminVolunteers: React.FC<{
         section: form.section.trim().toUpperCase(),
       };
       if (editTarget) {
-        await apiFetch(`/api/admin/volunteers/${editTarget.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        });
+        const res = await apiFetch<{ volunteer: VolunteerItem }>(
+          `/api/admin/volunteers/${editTarget.id}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          },
+        );
+        if (res?.volunteer) {
+          setVolunteers((prev) =>
+            prev.map((x) => (x.id === res.volunteer.id ? { ...x, ...res.volunteer } : x)),
+          );
+        }
         onToast('success', `Updated volunteer registration for ${cleanName}.`);
       } else {
-        await apiFetch('/api/admin/volunteers', {
+        const res = await apiFetch<{ volunteer: VolunteerItem }>('/api/admin/volunteers', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
-        onToast(
-          'success',
-          `Registered volunteer ${cleanName}. They can now create credentials via Volunteer Sign Up.`,
-        );
+        setQuery('');
+        setDeptFilter('ALL');
+        setStatusFilter('ALL');
+        if (res?.volunteer) {
+          setVolunteers((prev) => [
+            res.volunteer,
+            ...prev.filter((x) => x.id !== res.volunteer.id),
+          ]);
+        }
+        onToast('success', 'Volunteer registered successfully.');
       }
       setAddOpen(false);
       await load();
@@ -309,32 +323,6 @@ export const AdminVolunteers: React.FC<{
     }
   };
 
-  const handleReviewClaim = async (v: VolunteerItem, action: 'approve' | 'reject') => {
-    setAccessBusyId(v.id);
-    try {
-      await apiFetch('/api/admin/account-claims/review', {
-        method: 'POST',
-        body: JSON.stringify({
-          claimId: v.pendingClaimId,
-          registrationId: v.id,
-          role: 'volunteer',
-          action,
-        }),
-      });
-      onToast(
-        'success',
-        action === 'approve'
-          ? `Approved Volunteer Portal account for ${v.fullName}.`
-          : `Rejected account claim for ${v.fullName}.`,
-      );
-      await load();
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not review volunteer claim.');
-    } finally {
-      setAccessBusyId(null);
-    }
-  };
-
   const handleDelete = async () => {
     if (!deleteTarget || busyDelete) return;
     setBusyDelete(true);
@@ -352,11 +340,24 @@ export const AdminVolunteers: React.FC<{
 
   const handleCommitBulk = async (rows: RawGenericSheetRow<VolunteerImportHeader>[]) => {
     try {
-      const res = await apiFetch<{ importedVolunteers: number }>('/api/admin/volunteers/bulk-import', {
-        method: 'POST',
-        body: JSON.stringify({ rows }),
-      });
-      onToast('success', `Imported ${res.importedVolunteers} volunteer(s).`);
+      const res = await apiFetch<{ importedVolunteers: number; volunteers?: VolunteerItem[] }>(
+        '/api/admin/volunteers/bulk-import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ rows }),
+        },
+      );
+      setQuery('');
+      setDeptFilter('ALL');
+      setStatusFilter('ALL');
+      if (Array.isArray(res.volunteers) && res.volunteers.length > 0) {
+        const addedIds = new Set(res.volunteers.map((v) => v.id));
+        setVolunteers((prev) => [...res.volunteers!, ...prev.filter((x) => !addedIds.has(x.id))]);
+      }
+      onToast(
+        'success',
+        `Successfully registered ${res.importedVolunteers} ${res.importedVolunteers === 1 ? 'volunteer' : 'volunteers'}.`,
+      );
       await load();
       return { ok: true, count: res.importedVolunteers };
     } catch (err) {
@@ -420,7 +421,7 @@ export const AdminVolunteers: React.FC<{
     <div className="space-y-6">
       <AdminPageHeader
         title="Volunteer Management"
-        description="Pre-register event volunteers individually or via Excel. Registered volunteers claim their account at /volunteer/signup for administrator approval."
+        description="Register event volunteers manually or via Excel. Registered volunteers create their password directly at /volunteer/signup."
         badge={<Badge variant="accent" className="font-mono">{volunteers.length} Registered</Badge>}
         actions={
           <>
@@ -466,19 +467,19 @@ export const AdminVolunteers: React.FC<{
         <AdminStatCard
           label="Registered Volunteers"
           value={volunteers.length}
-          sub="Pre-approved by administrator"
+          sub={`${disabledCount} disabled`}
           icon={UserCheck}
         />
         <AdminStatCard
-          label="Activated Accounts"
+          label="Accounts Created"
           value={activatedCount}
-          sub="Completed self-service Sign Up"
+          sub="Created login password"
           icon={ShieldCheck}
         />
         <AdminStatCard
           label="Awaiting Sign Up"
           value={Math.max(0, volunteers.length - activatedCount - disabledCount)}
-          sub="Not yet activated via OTP"
+          sub="Eligible at /volunteer/signup"
           icon={Mail}
         />
         <AdminStatCard
@@ -525,9 +526,8 @@ export const AdminVolunteers: React.FC<{
               className={selectClass}
             >
               <option value="ALL">All Statuses</option>
-              <option value="pending_approval">Approval Pending</option>
-              <option value="activated">Activated</option>
-              <option value="not_activated">Not Activated</option>
+              <option value="activated">Account Created</option>
+              <option value="not_activated">Awaiting Sign Up</option>
               <option value="disabled">Disabled</option>
             </select>
           </>
@@ -600,29 +600,6 @@ export const AdminVolunteers: React.FC<{
                   </div>
 
                   <div className="flex items-center gap-1 flex-wrap">
-                    {(v.pendingClaimId || v.accountStatus === 'pending_approval') && (
-                      <>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          loading={busyThis}
-                          disabled={busyThis}
-                          onClick={() => void handleReviewClaim(v, 'approve')}
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                          Approve
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          disabled={busyThis}
-                          onClick={() => void handleReviewClaim(v, 'reject')}
-                        >
-                          <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          Reject
-                        </Button>
-                      </>
-                    )}
                     <Button
                       size="sm"
                       variant={v.isActive ? 'outline' : 'primary'}
@@ -664,7 +641,7 @@ export const AdminVolunteers: React.FC<{
         open={addOpen}
         onClose={() => !busySave && setAddOpen(false)}
         title={editTarget ? `Edit Volunteer — ${editTarget.fullName}` : 'Register Volunteer'}
-        subtitle="Registered volunteers verify their email and create passwords at /volunteer/signup."
+        subtitle="Registered volunteers create their own password at /volunteer/signup."
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleSubmitForm} className="space-y-4">
@@ -767,7 +744,7 @@ export const AdminVolunteers: React.FC<{
         {viewTarget && (
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between">
-              <span className="text-[var(--text-muted)]">Account Activation</span>
+              <span className="text-[var(--text-muted)]">Account Status</span>
               <Badge
                 variant={
                   getAccountStatusDisplay(viewTarget.accountStatus, !viewTarget.isActive).variant

@@ -35,7 +35,7 @@ export default function ResetPasswordPage() {
       setChecking(false);
       return;
     }
-    fetch(`/api/auth/activation-info?token=${encodeURIComponent(token)}`)
+    fetch(`/api/auth/reset-token-info?token=${encodeURIComponent(token)}`)
       .then(async (res) => {
         const data = await res.json();
         if (!active) return;

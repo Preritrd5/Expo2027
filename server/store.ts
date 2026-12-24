@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -19,9 +20,7 @@ export function userHasRole(user: User, role: UserRole): boolean {
   if (
     user.isDemo ||
     !user.isActive ||
-    user.accountStatus === 'disabled' ||
-    user.accountStatus === 'pending_approval' ||
-    user.accountStatus === 'pending_activation'
+    user.accountStatus === 'disabled'
   ) {
     return false;
   }
@@ -160,7 +159,8 @@ export function saveDb(): void {
   if (!dbState) return;
   const dataFile = resolveDataFile();
   ensureDirFor(dataFile);
-  const tmpFile = `${dataFile}.${process.pid}.${Date.now()}.tmp`;
+  const suffix = crypto.randomBytes(4).toString('hex');
+  const tmpFile = `${dataFile}.${process.pid}.${Date.now()}.${suffix}.tmp`;
   try {
     fs.writeFileSync(tmpFile, JSON.stringify(dbState, null, 2), 'utf8');
     fs.renameSync(tmpFile, dataFile);

@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Edit2,
   KeyRound,
-  Mail,
   MapPin,
   QrCode,
   ShieldAlert,
@@ -24,9 +23,7 @@ export const TeamDetailsDrawer: React.FC<{
   onToggleCertificate: (team: AdminTeam) => void;
   onRequestDelete: (team: AdminTeam) => void;
   onChangeLeader: (team: AdminTeam, memberId: string) => Promise<void>;
-  onResendInvite: (team: AdminTeam) => Promise<void>;
   onToggleLeaderAccess: (team: AdminTeam, enabled: boolean) => Promise<void>;
-  onReviewClaim?: (team: AdminTeam, action: 'approve' | 'reject') => Promise<void>;
   togglingCert: boolean;
 }> = ({
   team,
@@ -36,14 +33,12 @@ export const TeamDetailsDrawer: React.FC<{
   onToggleCertificate,
   onRequestDelete,
   onChangeLeader,
-  onResendInvite,
   onToggleLeaderAccess,
-  onReviewClaim,
   togglingCert,
 }) => {
   const [selectedLeaderId, setSelectedLeaderId] = useState('');
   const [leaderActionBusy, setLeaderActionBusy] = useState<
-    'change' | 'invite' | 'access' | 'approve' | 'reject' | null
+    'change' | 'access' | null
   >(null);
 
   useEffect(() => {
@@ -145,63 +140,11 @@ export const TeamDetailsDrawer: React.FC<{
 
             <p className="text-xs text-[var(--text-muted)]">
               Designated Leader: <strong className="text-[var(--text-primary)]">{currentLeader?.fullName ?? '—'}</strong>{' '}
-              ({currentLeader?.email ?? '—'}). Only the designated leader can sign up and access the
-              Student Portal at <span className="font-mono">/student/signup</span>.
+              ({currentLeader?.email ?? '—'}). Only the designated leader can create a Student Portal
+              account at <span className="font-mono">/student/signup</span>.
             </p>
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {(team.pendingClaimId || team.leaderAccountStatus === 'pending_approval') &&
-                onReviewClaim && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={leaderActionBusy === 'approve'}
-                      disabled={leaderActionBusy !== null}
-                      onClick={() => {
-                        setLeaderActionBusy('approve');
-                        void onReviewClaim(team, 'approve').finally(() =>
-                          setLeaderActionBusy(null),
-                        );
-                      }}
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      Approve Account
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      loading={leaderActionBusy === 'reject'}
-                      disabled={leaderActionBusy !== null}
-                      onClick={() => {
-                        setLeaderActionBusy('reject');
-                        void onReviewClaim(team, 'reject').finally(() =>
-                          setLeaderActionBusy(null),
-                        );
-                      }}
-                    >
-                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                      Reject Claim
-                    </Button>
-                  </>
-                )}
-
-              {invBadge?.label === 'Activated' && !isDisabled && (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={leaderActionBusy === 'invite'}
-                  disabled={leaderActionBusy !== null}
-                  onClick={() => {
-                    setLeaderActionBusy('invite');
-                    void onResendInvite(team).finally(() => setLeaderActionBusy(null));
-                  }}
-                >
-                  <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                  Send Recovery Assistance
-                </Button>
-              )}
-
               <Button
                 size="sm"
                 variant={isDisabled ? 'primary' : 'outline'}

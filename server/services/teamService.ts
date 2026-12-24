@@ -19,7 +19,6 @@ import {
   type ImportedTeam,
 } from '../../src/shared/teamImportSchema.ts';
 import { generateId, generateOpaqueToken, hashPassword } from '../auth.ts';
-import { dispatchTransactionalEmail } from '../mailer.ts';
 import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
 
 export const ACTIVATION_TTL_MS = 1000 * 60 * 60 * 48; // 48 hours
@@ -99,18 +98,11 @@ export function computeRoleAccountStatus(
 ): UserAccountStatus {
   if (disabledByRegistration) return 'disabled';
   const cleanEmail = normalizeEmail(email);
-  const hasPendingClaim = (db.accountClaims ?? []).some(
-    (c) => c.role === role && c.email.toLowerCase() === cleanEmail && c.status === 'pending',
-  );
-  if (hasPendingClaim) return 'pending_approval';
 
   const user = db.users.find((u) => !u.isDemo && u.email.toLowerCase() === cleanEmail);
   if (user) {
     if (user.accountStatus === 'disabled' || user.disabledRoles?.includes(role)) {
       return 'disabled';
-    }
-    if (user.accountStatus === 'pending_approval' && user.role === role) {
-      return 'pending_approval';
     }
     if (userHasRole(user, role)) {
       return 'activated';
@@ -218,41 +210,6 @@ export function issueTokenForUser(
   };
   db.activationTokens!.push(record);
   return rawToken;
-}
-
-export async function dispatchLeaderInvitation(
-  db: ExpoDatabase,
-  user: User,
-  team: Team,
-  appOrigin: string,
-): Promise<InvitationSummary> {
-  if (user.accountStatus === 'activated' || (user.accountStatus === 'active' && user.isActive)) {
-    const rawToken = issueTokenForUser(db, user, 'password_reset', team.id);
-    const baseOrigin = appOrigin.replace(/\/+$/, '');
-    const resetUrl = `${baseOrigin}/reset-password?token=${encodeURIComponent(rawToken)}`;
-    const mailRes = await dispatchTransactionalEmail({
-      to: user.email,
-      subject: `Innovnexus password reset assistance — ${team.teamName}`,
-      text: `Hello ${user.fullName},\n\nAn administrator triggered a password recovery link for your Innovnexus Student Portal account (${team.teamName}):\n${resetUrl}\n\nThis link expires in 2 hours.`,
-      html: `<p>Hello ${user.fullName},</p><p>An administrator triggered a password recovery link for your Innovnexus Student Portal account (<strong>${team.teamName}</strong>):</p><p><a href="${resetUrl}">Reset Password</a></p>`,
-    });
-    saveDb();
-    return {
-      teamId: team.id,
-      teamName: team.teamName,
-      leaderEmail: user.email,
-      status: mailRes.sent ? 'sent' : mailRes.configured ? 'failed' : 'pending',
-      error: mailRes.error,
-    };
-  }
-
-  return {
-    teamId: team.id,
-    teamName: team.teamName,
-    leaderEmail: user.email,
-    status: 'pending',
-    error: 'Leader can self-register anytime at /student/signup.',
-  };
 }
 
 /**

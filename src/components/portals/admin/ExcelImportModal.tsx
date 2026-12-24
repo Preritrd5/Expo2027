@@ -203,7 +203,7 @@ export const ExcelImportModal: React.FC<{
               Uses {TEAM_IMPORT_HEADERS.length} required columns starting in Row 1. Repeat the same{' '}
               <strong className="text-[#FFF8ED]">Team ID</strong> for members of one team (up to{' '}
               {MAX_TEAM_SIZE} participants, strictly 1 <strong className="text-[#FFF8ED]">Leader</strong>).
-              Only the designated leader receives student portal login activation.
+              Only the designated leader receives Student Portal access.
             </p>
           </div>
           <Button
@@ -229,7 +229,8 @@ export const ExcelImportModal: React.FC<{
         {importResult?.ok && (
           <div className="space-y-4">
             <Alert variant="success">
-              Successfully imported <strong>{importResult.importedTeams}</strong> team(s) and{' '}
+              Successfully registered <strong>{importResult.importedTeams}</strong>{' '}
+              {importResult.importedTeams === 1 ? 'team' : 'teams'} and{' '}
               <strong>{importResult.importedStudents}</strong> registered participant(s) with individual QR passes.
             </Alert>
 
@@ -239,7 +240,7 @@ export const ExcelImportModal: React.FC<{
                   <p className="text-sm font-semibold text-[#FFF8ED]">
                     Designated Team Leader Sign-Up Eligibility ({importResult.invitations.length})
                   </p>
-                  <Badge variant="neutral">Leader Self-Service Sign Up</Badge>
+                  <Badge variant="neutral">Leader Sign Up Ready</Badge>
                 </div>
                 <div className="max-h-48 overflow-y-auto divide-y divide-[#45413B] text-sm">
                   {importResult.invitations.map((inv) => (
@@ -254,15 +255,15 @@ export const ExcelImportModal: React.FC<{
                         </span>
                       </div>
                       <Badge variant={inv.status === 'activated' ? 'success' : 'warning'}>
-                        {inv.status === 'activated' ? 'Activated' : 'Not Activated · Eligible'}
+                        {inv.status === 'activated' ? 'Account Created' : 'Awaiting Sign Up'}
                       </Badge>
                     </div>
                   ))}
                 </div>
                 <p className="text-xs text-[#BEB7AC]">
-                  Designated leaders can now claim their account anytime at{' '}
-                  <strong className="text-[#E9C77C]">/student/signup</strong> for administrator
-                  approval. Regular members retain individual QR passes and certificate eligibility.
+                  Designated leaders can now create their account directly at{' '}
+                  <strong className="text-[#E9C77C]">/student/signup</strong>. Regular members
+                  retain individual QR passes and certificate eligibility.
                 </p>
               </div>
             )}

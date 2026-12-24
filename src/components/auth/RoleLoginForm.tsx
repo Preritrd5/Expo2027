@@ -27,11 +27,8 @@ export default function RoleLoginForm({ config }: { config: RoleLoginConfig }) {
   const [formError, setFormError] = useState<string | null>(null);
   const searchNotice = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get('activated') === '1') {
-      return 'Account activated successfully. Sign in with your new credentials.';
-    }
-    if (params.get('pending') === '1') {
-      return 'Account request submitted. Once approved by the administrator, sign in here with your password.';
+    if (params.get('registered') === '1') {
+      return 'Account created successfully. Please sign in.';
     }
     if (params.get('reset') === '1') {
       return 'Password updated successfully. Sign in with your new password.';

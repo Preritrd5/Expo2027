@@ -99,7 +99,7 @@ export const TEAM_IMPORT_COLUMN_SPECS: readonly ColumnSpec[] = [
     width: 38,
     textFormat: false,
     promptTitle: 'Email Address',
-    promptBody: 'Unique valid email. Designated Leader receives portal activation.',
+    promptBody: 'Unique valid email. Designated Leader receives Student Portal access.',
   },
   {
     header: 'Phone',

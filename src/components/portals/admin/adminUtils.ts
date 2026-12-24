@@ -30,7 +30,6 @@ export interface AdminTeam extends Team {
   leaderName: string;
   leaderEmail?: string;
   leaderAccountStatus?: UserAccountStatus;
-  pendingClaimId?: string;
   leaderInvitationStatus?: InvitationDeliveryStatus;
   leaderInvitationError?: string;
   members: TeamMember[];
@@ -47,7 +46,6 @@ export interface AdminRoom extends Room {
 export interface AdminJudge extends Judge {
   evalCount: number;
   accountStatus?: UserAccountStatus;
-  pendingClaimId?: string;
 }
 
 export interface EvalRow {
@@ -81,7 +79,6 @@ export interface VolunteerItem {
   className: string;
   isActive: boolean;
   accountStatus?: UserAccountStatus;
-  pendingClaimId?: string;
   createdAt: string;
 }
 
@@ -92,16 +89,10 @@ export function getAccountStatusDisplay(
   if (disabled || status === 'disabled') {
     return { label: 'Disabled', variant: 'danger' };
   }
-  if (status === 'pending_approval') {
-    return { label: 'Approval Pending', variant: 'info' };
-  }
   if (status === 'activated' || status === 'active') {
-    return { label: 'Activated', variant: 'success' };
+    return { label: 'Account Created', variant: 'success' };
   }
-  if (status === 'verification_pending') {
-    return { label: 'Verification Pending', variant: 'info' };
-  }
-  return { label: 'Not Activated', variant: 'warning' };
+  return { label: 'Awaiting Sign Up', variant: 'warning' };
 }
 
 export interface OverviewPayload {

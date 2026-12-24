@@ -26,11 +26,6 @@ interface AuthContextValue {
     password: string,
     options?: AuthRequestOptions,
   ) => Promise<PublicUserSession | null>;
-  activateAccount: (
-    token: string,
-    password: string,
-    options?: AuthRequestOptions,
-  ) => Promise<PublicUserSession | null>;
   logout: () => Promise<void>;
   cancelPendingAuth: () => void;
   refreshStatus: () => Promise<void>;
@@ -121,25 +116,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [],
   );
 
-  const activateAccount = useCallback(
-    async (token: string, password: string, options?: AuthRequestOptions) => {
-      const epoch = ++authEpochRef.current;
-      const res = await apiFetch<{ token: string; user: PublicUserSession }>(
-        '/api/auth/activate-account',
-        {
-          method: 'POST',
-          body: JSON.stringify({ token, password }),
-          signal: options?.signal,
-        },
-      );
-      if (epoch !== authEpochRef.current || options?.signal?.aborted) return null;
-      setAuthToken(res.token);
-      setUser(res.user);
-      return res.user;
-    },
-    [],
-  );
-
   const logout = useCallback(async () => {
     authEpochRef.current += 1;
     setAuthToken(null);
@@ -171,7 +147,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       statusError,
       loading,
       login,
-      activateAccount,
       logout,
       cancelPendingAuth,
       refreshStatus,
@@ -183,7 +158,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       statusError,
       loading,
       login,
-      activateAccount,
       logout,
       cancelPendingAuth,
       refreshStatus,

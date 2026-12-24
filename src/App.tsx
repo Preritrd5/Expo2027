@@ -53,8 +53,6 @@ const VolunteerSignupPage = lazyWithRetry(() => import('./pages/auth/VolunteerSi
 const JudgeLoginPage = lazyWithRetry(() => import('./pages/auth/JudgeLoginPage.tsx'));
 const JudgeSignupPage = lazyWithRetry(() => import('./pages/auth/JudgeSignupPage.tsx'));
 const AdminLoginPage = lazyWithRetry(() => import('./pages/auth/AdminLoginPage.tsx'));
-const VerifyEmailPage = lazyWithRetry(() => import('./pages/auth/VerifyEmailPage.tsx'));
-const ActivateAccountPage = lazyWithRetry(() => import('./pages/auth/ActivateAccountPage.tsx'));
 const ForgotPasswordPage = lazyWithRetry(() => import('./pages/auth/ForgotPasswordPage.tsx'));
 const ResetPasswordPage = lazyWithRetry(() => import('./pages/auth/ResetPasswordPage.tsx'));
 const WorkspaceShell = lazyWithRetry(() =>
@@ -70,8 +68,6 @@ const AUTH_ROUTES = new Set([
   '/judge/login',
   '/judge/signup',
   '/admin/login',
-  '/verify-email',
-  '/activate-account',
   '/forgot-password',
   '/reset-password',
 ]);
@@ -162,15 +158,11 @@ function InnovnexusApp() {
                   ? JudgeLoginPage
                   : pathname === '/judge/signup'
                     ? JudgeSignupPage
-                    : pathname === '/verify-email'
-                      ? VerifyEmailPage
-                      : pathname === '/activate-account'
-                        ? ActivateAccountPage
-                        : pathname === '/forgot-password'
-                          ? ForgotPasswordPage
-                          : pathname === '/reset-password'
-                            ? ResetPasswordPage
-                            : AdminLoginPage;
+                    : pathname === '/forgot-password'
+                      ? ForgotPasswordPage
+                      : pathname === '/reset-password'
+                        ? ResetPasswordPage
+                        : AdminLoginPage;
 
     content = (
       <ErrorBoundary

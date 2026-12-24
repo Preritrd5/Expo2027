@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
 import { RouterLink, navigate } from '../../lib/router.tsx';
 import AuthLayout from './AuthLayout.tsx';
 import AuthPasswordInput from './AuthPasswordInput.tsx';
@@ -37,7 +36,6 @@ export default function RoleSignupForm({ config }: { config: RoleSignupConfig })
   const [submittedOnce, setSubmittedOnce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [submittedSuccess, setSubmittedSuccess] = useState<string | null>(null);
 
   const nameRef = useRef<HTMLInputElement | null>(null);
   const emailRef = useRef<HTMLInputElement | null>(null);
@@ -124,10 +122,7 @@ export default function RoleSignupForm({ config }: { config: RoleSignupConfig })
 
       setPassword('');
       setConfirmPassword('');
-      setSubmittedSuccess(
-        data?.message ||
-          'Account request submitted. Once approved by the event administrator, you can sign in directly.',
-      );
+      navigate(`${config.loginHref}?registered=1`, { replace: true });
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       if (mountedRef.current) {
@@ -146,120 +141,97 @@ export default function RoleSignupForm({ config }: { config: RoleSignupConfig })
       onBack={() => navigate(config.backHref)}
       backLabel={`Back to ${config.loginLabel}`}
     >
-      {submittedSuccess ? (
-        <div className="space-y-5">
-          <div className="auth-alert auth-alert-info" role="status">
-            <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-[#187449] shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="text-sm leading-relaxed text-[#201c17]">
-                <p className="font-semibold m-0">Account Request Submitted</p>
-                <p className="text-[#665e54] m-0 mt-1">{submittedSuccess}</p>
-              </div>
-            </div>
-          </div>
-
-          <AuthSubmitButton
-            type="button"
-            onClick={() => navigate(`${config.loginHref}?pending=1`, { replace: true })}
-          >
-            Go to {config.loginLabel}
-          </AuthSubmitButton>
+      {formError && (
+        <div className="auth-alert auth-alert-error" role="alert">
+          <span>{formError}</span>
         </div>
-      ) : (
-        <>
-          {formError && (
-            <div className="auth-alert auth-alert-error" role="alert">
-              <span>{formError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} noValidate className="auth-form">
-            <AuthInput
-              inputRef={nameRef}
-              label={config.nameLabel}
-              type="text"
-              required
-              disabled={busy}
-              autoComplete="name"
-              placeholder="Enter your full name"
-              value={fullName}
-              onChange={(e) => {
-                setFullName(e.target.value);
-                if (formError) setFormError(null);
-              }}
-              onBlur={() => markTouched('fullName')}
-              error={shouldShowError('fullName')}
-              valid={Boolean(touched.fullName && !fieldErrors.fullName)}
-            />
-
-            <AuthInput
-              inputRef={emailRef}
-              label="Registered Email Address"
-              type="email"
-              inputMode="email"
-              required
-              disabled={busy}
-              autoComplete="email"
-              placeholder="Enter your registered email"
-              value={email}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                if (formError) setFormError(null);
-              }}
-              onBlur={() => markTouched('email')}
-              error={shouldShowError('email')}
-              valid={Boolean(touched.email && !fieldErrors.email)}
-            />
-
-            <div className="space-y-2">
-              <AuthPasswordInput
-                ref={passwordRef}
-                label="Create Password"
-                required
-                disabled={busy}
-                autoComplete="new-password"
-                placeholder="Create a password"
-                hint="Minimum 8 characters with at least one letter and one number"
-                value={password}
-                onChange={(e) => {
-                  setPassword(e.target.value);
-                  if (formError) setFormError(null);
-                }}
-                onBlur={() => markTouched('password')}
-                error={shouldShowError('password')}
-              />
-              <PasswordStrengthIndicator strength={strength} visible={password.length > 0} />
-            </div>
-
-            <AuthPasswordInput
-              ref={confirmRef}
-              label="Confirm Password"
-              required
-              disabled={busy}
-              autoComplete="new-password"
-              placeholder="Re-enter your password"
-              value={confirmPassword}
-              onChange={(e) => {
-                setConfirmPassword(e.target.value);
-                if (formError) setFormError(null);
-              }}
-              onBlur={() => markTouched('confirmPassword')}
-              error={shouldShowError('confirmPassword')}
-            />
-
-            <AuthSubmitButton loading={busy} disabled={busy} loadingText="Creating account...">
-              Create Account
-            </AuthSubmitButton>
-
-            <p className="auth-footer-text">
-              Already have an account?{' '}
-              <RouterLink to={config.loginHref} className="auth-link">
-                {config.loginLabel}
-              </RouterLink>
-            </p>
-          </form>
-        </>
       )}
+
+      <form onSubmit={handleSubmit} noValidate className="auth-form">
+        <AuthInput
+          inputRef={nameRef}
+          label={config.nameLabel}
+          type="text"
+          required
+          disabled={busy}
+          autoComplete="name"
+          placeholder="Enter your full name"
+          value={fullName}
+          onChange={(e) => {
+            setFullName(e.target.value);
+            if (formError) setFormError(null);
+          }}
+          onBlur={() => markTouched('fullName')}
+          error={shouldShowError('fullName')}
+          valid={Boolean(touched.fullName && !fieldErrors.fullName)}
+        />
+
+        <AuthInput
+          inputRef={emailRef}
+          label="Registered Email Address"
+          type="email"
+          inputMode="email"
+          required
+          disabled={busy}
+          autoComplete="email"
+          placeholder="Enter your registered email"
+          value={email}
+          onChange={(e) => {
+            setEmail(e.target.value);
+            if (formError) setFormError(null);
+          }}
+          onBlur={() => markTouched('email')}
+          error={shouldShowError('email')}
+          valid={Boolean(touched.email && !fieldErrors.email)}
+        />
+
+        <div className="space-y-2">
+          <AuthPasswordInput
+            ref={passwordRef}
+            label="Create Password"
+            required
+            disabled={busy}
+            autoComplete="new-password"
+            placeholder="Create a password"
+            hint="Minimum 8 characters with at least one letter and one number"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (formError) setFormError(null);
+            }}
+            onBlur={() => markTouched('password')}
+            error={shouldShowError('password')}
+          />
+          <PasswordStrengthIndicator strength={strength} visible={password.length > 0} />
+        </div>
+
+        <AuthPasswordInput
+          ref={confirmRef}
+          label="Confirm Password"
+          required
+          disabled={busy}
+          autoComplete="new-password"
+          placeholder="Re-enter your password"
+          value={confirmPassword}
+          onChange={(e) => {
+            setConfirmPassword(e.target.value);
+            if (formError) setFormError(null);
+          }}
+          onBlur={() => markTouched('confirmPassword')}
+          error={shouldShowError('confirmPassword')}
+        />
+
+        <AuthSubmitButton loading={busy} disabled={busy} loadingText="Creating account...">
+          Create Account
+        </AuthSubmitButton>
+
+        <p className="auth-footer-text">
+          Already have an account?{' '}
+          <RouterLink to={config.loginHref} className="auth-link">
+            {config.loginLabel}
+          </RouterLink>
+        </p>
+      </form>
     </AuthLayout>
   );
 }

@@ -275,7 +275,8 @@ export const AdminTeams: React.FC<{
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      onToast('success', `Team "${payload.teamName}" created.`);
+      resetFilters();
+      onToast('success', 'Team registered successfully.');
       setAddOpen(false);
       await load();
       return true;
@@ -368,9 +369,10 @@ export const AdminTeams: React.FC<{
         method: 'POST',
         body: JSON.stringify({ rows }),
       });
+      resetFilters();
       onToast(
         'success',
-        `Imported ${res.importedTeams} team(s) (${res.importedStudents} students).`,
+        `Successfully registered ${res.importedTeams} ${res.importedTeams === 1 ? 'team' : 'teams'}.`,
       );
       await load();
       return {
@@ -397,32 +399,11 @@ export const AdminTeams: React.FC<{
       });
       onToast(
         'success',
-        `Assigned ${res.newLeader.fullName} as designated Team Leader (${res.invitation.status === 'activated' ? 'activated' : 'ready for /student/signup'}).`,
+        `Assigned ${res.newLeader.fullName} as designated Team Leader (${res.invitation.status === 'activated' ? 'account linked' : 'ready for /student/signup'}).`,
       );
       await load();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not change leader');
-    }
-  };
-
-  const handleResendInvite = async (team: AdminTeam) => {
-    try {
-      const res = await apiFetch<{
-        invitation: { status: string; error?: string };
-      }>(`/api/admin/teams/${team.id}/resend-invite`, {
-        method: 'POST',
-      });
-      if (res.invitation.status === 'sent') {
-        onToast('success', `Password recovery assistance sent for ${team.teamName}.`);
-      } else {
-        onToast(
-          'error',
-          res.invitation.error || `Recovery status: ${res.invitation.status}`,
-        );
-      }
-      await load();
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not resend invitation');
     }
   };
 
@@ -441,30 +422,6 @@ export const AdminTeams: React.FC<{
       await load();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not update portal access');
-    }
-  };
-
-  const handleReviewClaim = async (team: AdminTeam, action: 'approve' | 'reject') => {
-    try {
-      const leader = team.members.find((m) => m.isLeader);
-      await apiFetch('/api/admin/account-claims/review', {
-        method: 'POST',
-        body: JSON.stringify({
-          claimId: team.pendingClaimId,
-          registrationId: leader?.id,
-          role: 'student',
-          action,
-        }),
-      });
-      onToast(
-        'success',
-        action === 'approve'
-          ? `Approved Student Portal account for ${team.leaderName || team.teamName}.`
-          : `Rejected account claim for ${team.leaderName || team.teamName}.`,
-      );
-      await load();
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not review account claim');
     }
   };
 
@@ -621,28 +578,6 @@ export const AdminTeams: React.FC<{
       </div>
 
       {/* Search & Filters */}
-      {teams.some((t) => Boolean(t.pendingClaimId)) && (
-        <Alert variant="warning">
-          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
-            <span>
-              <strong>{teams.filter((t) => Boolean(t.pendingClaimId)).length}</strong> team leader
-              account claim(s) awaiting administrator approval. Open a team drawer below to approve
-              or reject.
-            </span>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                const first = teams.find((t) => Boolean(t.pendingClaimId));
-                if (first) setDetailsTeam(first);
-              }}
-            >
-              Review Next Claim
-            </Button>
-          </div>
-        </Alert>
-      )}
-
       <AdminFilterBar
         search={query}
         onSearchChange={setQuery}
@@ -948,9 +883,7 @@ export const AdminTeams: React.FC<{
         onToggleCertificate={(t) => void handleToggleCert(t)}
         onRequestDelete={(t) => setDeleteTarget(t)}
         onChangeLeader={handleChangeLeader}
-        onResendInvite={handleResendInvite}
         onToggleLeaderAccess={handleToggleLeaderAccess}
-        onReviewClaim={handleReviewClaim}
         togglingCert={Boolean(detailsTeam && togglingCertId === detailsTeam.id)}
       />
 

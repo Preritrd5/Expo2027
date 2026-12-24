@@ -62,6 +62,7 @@ export async function apiFetch<T = unknown>(
   try {
     res = await fetch(path, {
       credentials: rest.credentials ?? 'same-origin',
+      cache: rest.cache ?? 'no-store',
       ...rest,
       headers,
       signal: controller.signal,

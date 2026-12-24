@@ -1,6 +1,5 @@
 import crypto from 'crypto';
 import type {
-  AccountClaim,
   ExpoDatabase,
   User,
   UserRole,
@@ -10,10 +9,7 @@ import { normalizeEmail, normalizeText } from '../../src/shared/teamImportSchema
 import { generateId, hashPassword, verifyPassword } from '../auth.ts';
 import { dispatchTransactionalEmail, isEmailDeliveryConfigured } from '../mailer.ts';
 import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
-import {
-  hashActivationToken,
-  issueTokenForUser,
-} from './teamService.ts';
+import { issueTokenForUser } from './teamService.ts';
 
 export const OTP_TTL_MS = 1000 * 60 * 10; // 10 minutes
 export const OTP_COOLDOWN_MS = 1000 * 45; // 45 seconds
@@ -81,7 +77,6 @@ export interface DirectEligibilityResult {
     | 'regular_member'
     | 'disabled'
     | 'already_activated'
-    | 'pending_approval'
     | 'admin_conflict';
   registrationId?: string;
   teamId?: string;
@@ -105,19 +100,9 @@ export function checkDirectSignupEligibility(
     return { eligible: false, reason: 'admin_conflict' };
   }
 
-  const pendingClaim = (db.accountClaims ?? []).find(
-    (c) => c.role === role && c.email.toLowerCase() === email && c.status === 'pending',
-  );
-  if (pendingClaim) {
-    return { eligible: false, reason: 'pending_approval' };
-  }
-
   if (existingUser) {
     if (existingUser.accountStatus === 'disabled' || existingUser.disabledRoles?.includes(role)) {
       return { eligible: false, reason: 'disabled' };
-    }
-    if (existingUser.accountStatus === 'pending_approval' && existingUser.role === role) {
-      return { eligible: false, reason: 'pending_approval' };
     }
     if (userHasRole(existingUser, role)) {
       return { eligible: false, reason: 'already_activated', existingUser };
@@ -197,10 +182,10 @@ export function checkDirectSignupEligibility(
 /**
  * Single-page administrator-preapproved Sign Up handler.
  * Validates matching registered name + email + active role eligibility,
- * prevents duplicates/password overwrites, and registers a pending account claim
- * awaiting administrator approval before Sign In access is enabled.
+ * prevents duplicates/password overwrites, and directly creates/links an
+ * active login account for the authorized role (no OTP or secondary approval).
  */
-export function submitDirectSignupClaim(
+export function createDirectAccount(
   db: ExpoDatabase,
   params: {
     fullName: string;
@@ -209,8 +194,8 @@ export function submitDirectSignupClaim(
     password: string;
   },
 ): {
-  claimId: string;
-  status: 'pending_approval';
+  ok: true;
+  status: 'activated';
   fullName: string;
   email: string;
   role: PublicSignupRole;
@@ -241,14 +226,9 @@ export function submitDirectSignupClaim(
           'Registration access for this role has been disabled. Contact your event administrator.',
           403,
         );
-      case 'pending_approval':
-        throw new AuthWorkflowError(
-          'An account claim for this registration has already been submitted and is awaiting administrator approval.',
-          409,
-        );
       case 'already_activated':
         throw new AuthWorkflowError(
-          'This account is already activated for this role. Sign in or use Forgot Password.',
+          'An account has already been created for this registration. Please sign in or use Forgot Password.',
           409,
         );
       case 'admin_conflict':
@@ -265,164 +245,33 @@ export function submitDirectSignupClaim(
   }
 
   const nowIso = new Date().toISOString();
-  const claimId = generateId('clm');
+  let targetUser: User;
 
   if (eligibility.existingUser) {
     const existing = eligibility.existingUser;
     if (!verifyPassword(params.password, existing.passwordHash)) {
       throw new AuthWorkflowError(
-        'An active Innovnexus account already uses this email. Enter your existing account password to link this newly registered role.',
+        'An account already uses this email. Enter your existing account password to link this newly registered role.',
         401,
       );
     }
-    const claim: AccountClaim = {
-      id: claimId,
-      email,
-      fullName: eligibility.fullName || cleanName,
-      role: params.role,
-      registrationId: eligibility.registrationId!,
-      ...(eligibility.teamId ? { teamId: eligibility.teamId } : {}),
-      userId: existing.id,
-      passwordHash: '',
-      usesExistingAccount: true,
-      status: 'pending',
-      submittedAt: nowIso,
-    };
-    db.accountClaims!.push(claim);
-    saveDb();
+    const roles = new Set<UserRole>([existing.role, ...(existing.authorizedRoles ?? [])]);
+    roles.add(params.role);
+    existing.authorizedRoles = Array.from(roles);
+    existing.disabledRoles = (existing.disabledRoles ?? []).filter((r) => r !== params.role);
+    existing.isActive = true;
+    existing.accountStatus = 'activated';
+    existing.invitationStatus = 'activated';
+    targetUser = existing;
   } else {
-    const passwordHash = hashPassword(params.password);
-    const pendingUser: User = {
+    targetUser = {
       id: generateId('usr'),
       email,
-      passwordHash,
+      passwordHash: hashPassword(params.password),
       role: params.role,
       authorizedRoles: [params.role],
       fullName: eligibility.fullName || cleanName,
       phone: eligibility.phone,
-      emailVerified: false,
-      isDemo: false,
-      isActive: false,
-      accountStatus: 'pending_approval',
-      invitationStatus: 'pending',
-      createdAt: nowIso,
-    };
-    const claim: AccountClaim = {
-      id: claimId,
-      email,
-      fullName: pendingUser.fullName,
-      role: params.role,
-      registrationId: eligibility.registrationId!,
-      ...(eligibility.teamId ? { teamId: eligibility.teamId } : {}),
-      userId: pendingUser.id,
-      passwordHash,
-      usesExistingAccount: false,
-      status: 'pending',
-      submittedAt: nowIso,
-    };
-    db.users.push(pendingUser);
-    db.accountClaims!.push(claim);
-    saveDb();
-  }
-
-  return {
-    claimId,
-    status: 'pending_approval',
-    fullName: eligibility.fullName || cleanName,
-    email,
-    role: params.role,
-    message:
-      'Account request submitted. Once approved by the event administrator, you can sign in directly with your created password.',
-  };
-}
-
-export function reviewAccountClaim(
-  db: ExpoDatabase,
-  params: {
-    claimId?: string;
-    registrationId?: string;
-    role: PublicSignupRole;
-    action: 'approve' | 'reject';
-    reviewerEmail: string;
-    reason?: string;
-  },
-): { claim: AccountClaim; status: 'approved' | 'rejected' } {
-  ensureDbShape(db);
-  const claim = [...(db.accountClaims ?? [])]
-    .reverse()
-    .find((c) => {
-      if (c.status !== 'pending' || c.role !== params.role) return false;
-      if (params.claimId) return c.id === params.claimId;
-      if (params.registrationId) return c.registrationId === params.registrationId;
-      return false;
-    });
-
-  if (!claim) {
-    throw new AuthWorkflowError('No pending account claim found for this registration.', 404);
-  }
-
-  const nowIso = new Date().toISOString();
-
-  if (params.action === 'reject') {
-    claim.status = 'rejected';
-    claim.reviewedAt = nowIso;
-    claim.reviewedBy = params.reviewerEmail;
-    claim.rejectionReason = params.reason || 'Rejected by administrator.';
-    if (!claim.usesExistingAccount && claim.userId) {
-      // Remove unactivated pending user record cleanly while preserving claim log
-      db.users = db.users.filter((u) => u.id !== claim.userId || u.isActive);
-    }
-    saveDb();
-    return { claim, status: 'rejected' };
-  }
-
-  // Revalidate active registration record before approving portal access
-  let regValid = false;
-  if (claim.role === 'student') {
-    const member = db.members.find(
-      (m) =>
-        m.id === claim.registrationId &&
-        m.isLeader &&
-        m.email.toLowerCase() === claim.email.toLowerCase(),
-    );
-    const team = member ? db.teams.find((t) => t.id === member.teamId) : undefined;
-    regValid = Boolean(member && team && team.isActive !== false && !team.studentAccessDisabled);
-  } else if (claim.role === 'volunteer') {
-    const vol = (db.volunteers ?? []).find(
-      (v) => v.id === claim.registrationId && v.email.toLowerCase() === claim.email.toLowerCase(),
-    );
-    regValid = Boolean(vol && vol.isActive);
-  } else {
-    const judge = db.judges.find(
-      (j) => j.id === claim.registrationId && j.email.toLowerCase() === claim.email.toLowerCase(),
-    );
-    regValid = Boolean(judge && judge.isActive !== false);
-  }
-
-  if (!regValid) {
-    claim.status = 'rejected';
-    claim.reviewedAt = nowIso;
-    claim.reviewedBy = params.reviewerEmail;
-    claim.rejectionReason = 'Registration record is no longer active or eligible.';
-    if (!claim.usesExistingAccount && claim.userId) {
-      db.users = db.users.filter((u) => u.id !== claim.userId || u.isActive);
-    }
-    saveDb();
-    throw new AuthWorkflowError(
-      'Cannot approve: registration record was changed, removed, or disabled.',
-      409,
-    );
-  }
-
-  let user = claim.userId ? db.users.find((u) => u.id === claim.userId) : undefined;
-  if (!user && !claim.usesExistingAccount) {
-    user = {
-      id: generateId('usr'),
-      email: claim.email,
-      passwordHash: claim.passwordHash,
-      role: claim.role,
-      authorizedRoles: [claim.role],
-      fullName: claim.fullName,
       emailVerified: false,
       isDemo: false,
       isActive: true,
@@ -430,35 +279,30 @@ export function reviewAccountClaim(
       invitationStatus: 'activated',
       createdAt: nowIso,
     };
-    db.users.push(user);
-    claim.userId = user.id;
-  } else if (user) {
-    const roles = new Set<UserRole>([user.role, ...(user.authorizedRoles ?? [])]);
-    roles.add(claim.role);
-    user.authorizedRoles = Array.from(roles);
-    user.disabledRoles = (user.disabledRoles ?? []).filter((r) => r !== claim.role);
-    user.isActive = true;
-    user.accountStatus = 'activated';
-    user.invitationStatus = 'activated';
+    db.users.push(targetUser);
   }
 
-  if (claim.role === 'student') {
-    const member = db.members.find((m) => m.id === claim.registrationId && m.isLeader);
-    if (member && user) member.userId = user.id;
-  } else if (claim.role === 'volunteer') {
-    const vol = (db.volunteers ?? []).find((v) => v.id === claim.registrationId);
-    if (vol && user) vol.userId = user.id;
+  if (params.role === 'student') {
+    const member = db.members.find((m) => m.id === eligibility.registrationId && m.isLeader);
+    if (member) member.userId = targetUser.id;
+  } else if (params.role === 'volunteer') {
+    const vol = (db.volunteers ?? []).find((v) => v.id === eligibility.registrationId);
+    if (vol) vol.userId = targetUser.id;
   } else {
-    const judge = db.judges.find((j) => j.id === claim.registrationId);
-    if (judge && user) judge.userId = user.id;
+    const judge = db.judges.find((j) => j.id === eligibility.registrationId);
+    if (judge) judge.userId = targetUser.id;
   }
 
-  claim.status = 'approved';
-  claim.reviewedAt = nowIso;
-  claim.reviewedBy = params.reviewerEmail;
   saveDb();
 
-  return { claim, status: 'approved' };
+  return {
+    ok: true,
+    status: 'activated',
+    fullName: targetUser.fullName,
+    email,
+    role: params.role,
+    message: 'Account created successfully. Please sign in.',
+  };
 }
 
 function getLatestActiveChallenge(

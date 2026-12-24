@@ -256,8 +256,14 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
           <div className="space-y-4">
             <Alert variant="success">
               Successfully registered <strong>{successCount}</strong>{' '}
-              {isVol ? 'volunteer' : 'judge'}(s). They can now verify their email and set a
-              password via{' '}
+              {isVol
+                ? successCount === 1
+                  ? 'volunteer'
+                  : 'volunteers'
+                : successCount === 1
+                  ? 'judge'
+                  : 'judges'}
+              . They can now create their password at{' '}
               <span className="font-mono">{isVol ? '/volunteer/signup' : '/judge/signup'}</span>.
             </Alert>
             <div className="flex justify-end">

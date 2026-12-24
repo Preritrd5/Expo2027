@@ -17,7 +17,6 @@ import {
   Trash2,
   Upload,
   UserPlus,
-  XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
 import {
@@ -64,7 +63,6 @@ type JudgesSubTab = 'judges' | 'coverage' | 'marks';
 type EvalStatusFilter = 'ALL' | 'EVALUATED' | 'PENDING';
 type JudgeAccountFilter =
   | 'ALL'
-  | 'pending_approval'
   | 'activated'
   | 'not_activated'
   | 'disabled';
@@ -137,20 +135,23 @@ export const AdminJudges: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const [jRes, eRes, rRes, tRes] = await Promise.all([
-        apiFetch<{ judges: AdminJudge[]; criteria: EvaluationCriterion[] }>('/api/admin/judges', {
-          signal: controller.signal,
-        }),
+      const jRes = await apiFetch<{ judges: AdminJudge[]; criteria: EvaluationCriterion[] }>(
+        '/api/admin/judges',
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      setJudges(jRes.judges);
+      setCriteria(jRes.criteria);
+
+      const [eSettled, rSettled, tSettled] = await Promise.allSettled([
         apiFetch<{ rows: EvalRow[] }>('/api/admin/evaluations', { signal: controller.signal }),
         apiFetch<{ rooms: AdminRoom[] }>('/api/admin/rooms', { signal: controller.signal }),
         apiFetch<{ teams: AdminTeam[] }>('/api/admin/teams', { signal: controller.signal }),
       ]);
       if (!controller.signal.aborted) {
-        setJudges(jRes.judges);
-        setCriteria(jRes.criteria);
-        setEvalRows(eRes.rows);
-        setRooms(rRes.rooms);
-        setTeams(tRes.teams);
+        if (eSettled.status === 'fulfilled') setEvalRows(eSettled.value.rows);
+        if (rSettled.status === 'fulfilled') setRooms(rSettled.value.rooms);
+        if (tSettled.status === 'fulfilled') setTeams(tSettled.value.teams);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -193,6 +194,19 @@ export const AdminJudges: React.FC<{
   const totalSubmissions = useMemo(
     () => rankedRows.reduce((s, r) => s + r.evalCount, 0),
     [rankedRows],
+  );
+  const accountsCreatedCount = useMemo(
+    () =>
+      judges.filter(
+        (j) =>
+          j.isActive !== false &&
+          (j.accountStatus === 'activated' || j.accountStatus === 'active'),
+      ).length,
+    [judges],
+  );
+  const disabledJudgesCount = useMemo(
+    () => judges.filter((j) => j.isActive === false || j.accountStatus === 'disabled').length,
+    [judges],
   );
   const evaluationPct = calcRate(evaluatedTeamsCount, rankedRows.length);
 
@@ -352,20 +366,26 @@ export const AdminJudges: React.FC<{
         assignedRooms: roomList,
       };
       if (editJudgeTarget) {
-        await apiFetch(`/api/admin/judges/${editJudgeTarget.id}`, {
+        const res = await apiFetch<{ judge: AdminJudge }>(`/api/admin/judges/${editJudgeTarget.id}`, {
           method: 'PATCH',
           body: JSON.stringify(payload),
         });
+        if (res?.judge) {
+          setJudges((prev) => prev.map((x) => (x.id === res.judge.id ? { ...x, ...res.judge } : x)));
+        }
         onToast('success', `Updated judge ${jForm.fullName.trim()}.`);
       } else {
-        await apiFetch('/api/admin/judges', {
+        const res = await apiFetch<{ judge: AdminJudge }>('/api/admin/judges', {
           method: 'POST',
           body: JSON.stringify({ ...payload, assignedTeamIds: [] }),
         });
-        onToast(
-          'success',
-          `Registered judge ${jForm.fullName.trim()}. They can verify their email via /judge/signup.`,
-        );
+        setJudgeQuery('');
+        setJudgeStatusFilter('ALL');
+        setSubTab('judges');
+        if (res?.judge) {
+          setJudges((prev) => [...prev.filter((x) => x.id !== res.judge.id), res.judge]);
+        }
+        onToast('success', 'Judge registered successfully.');
       }
       setAddOpen(false);
       await load();
@@ -399,39 +419,26 @@ export const AdminJudges: React.FC<{
     }
   };
 
-  const handleReviewJudgeClaim = async (j: AdminJudge, action: 'approve' | 'reject') => {
-    setAccessBusyId(j.id);
-    try {
-      await apiFetch('/api/admin/account-claims/review', {
-        method: 'POST',
-        body: JSON.stringify({
-          claimId: j.pendingClaimId,
-          registrationId: j.id,
-          role: 'judge',
-          action,
-        }),
-      });
-      onToast(
-        'success',
-        action === 'approve'
-          ? `Approved Judge Portal account for ${j.fullName}.`
-          : `Rejected account claim for ${j.fullName}.`,
-      );
-      await load();
-    } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not review judge claim.');
-    } finally {
-      setAccessBusyId(null);
-    }
-  };
-
   const handleCommitBulkJudges = async (rows: RawGenericSheetRow<JudgeImportHeader>[]) => {
     try {
-      const res = await apiFetch<{ importedJudges: number }>('/api/admin/judges/bulk-import', {
-        method: 'POST',
-        body: JSON.stringify({ rows }),
-      });
-      onToast('success', `Imported ${res.importedJudges} judge(s).`);
+      const res = await apiFetch<{ importedJudges: number; judges?: AdminJudge[] }>(
+        '/api/admin/judges/bulk-import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ rows }),
+        },
+      );
+      setJudgeQuery('');
+      setJudgeStatusFilter('ALL');
+      setSubTab('judges');
+      if (Array.isArray(res.judges) && res.judges.length > 0) {
+        const addedIds = new Set(res.judges.map((j) => j.id));
+        setJudges((prev) => [...prev.filter((x) => !addedIds.has(x.id)), ...res.judges!]);
+      }
+      onToast(
+        'success',
+        `Successfully registered ${res.importedJudges} ${res.importedJudges === 1 ? 'judge' : 'judges'}.`,
+      );
       await load();
       return { ok: true, count: res.importedJudges };
     } catch (err) {
@@ -635,14 +642,14 @@ export const AdminJudges: React.FC<{
         <AdminStatCard
           label="Registered Judges"
           value={judges.length}
-          sub={`${totalSubmissions} submitted evaluation(s)`}
+          sub={`${accountsCreatedCount} accounts created · ${disabledJudgesCount} disabled`}
           icon={ClipboardCheck}
           onClick={() => setSubTab('judges')}
         />
         <AdminStatCard
           label="Evaluated Teams"
           value={evaluatedTeamsCount}
-          sub={`of ${rankedRows.length} teams (${evaluationPct}%)`}
+          sub={`of ${rankedRows.length} teams (${evaluationPct}%) · ${totalSubmissions} eval(s)`}
           icon={CheckCircle2}
           onClick={() => setSubTab('marks')}
         />
@@ -703,9 +710,8 @@ export const AdminJudges: React.FC<{
                 className={selectClass}
               >
                 <option value="ALL">All Account Statuses</option>
-                <option value="pending_approval">Approval Pending</option>
-                <option value="activated">Activated</option>
-                <option value="not_activated">Not Activated</option>
+                <option value="activated">Account Created</option>
+                <option value="not_activated">Awaiting Sign Up</option>
                 <option value="disabled">Disabled</option>
               </select>
             }
@@ -793,29 +799,6 @@ export const AdminJudges: React.FC<{
                         </Button>
                       </div>
                       <div className="flex items-center gap-1 flex-wrap">
-                        {(j.pendingClaimId || j.accountStatus === 'pending_approval') && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              loading={busyAccess}
-                              disabled={busyAccess}
-                              onClick={() => void handleReviewJudgeClaim(j, 'approve')}
-                            >
-                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                              Approve
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              disabled={busyAccess}
-                              onClick={() => void handleReviewJudgeClaim(j, 'reject')}
-                            >
-                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                              Reject
-                            </Button>
-                          </>
-                        )}
                         <Button
                           size="sm"
                           variant={enabled ? 'outline' : 'primary'}
@@ -1152,7 +1135,7 @@ export const AdminJudges: React.FC<{
         open={addOpen}
         onClose={() => !busyAdd && setAddOpen(false)}
         title={editJudgeTarget ? `Edit Judge — ${editJudgeTarget.fullName}` : 'Register Judge'}
-        subtitle="Registered judges verify their email and create credentials via /judge/signup."
+        subtitle="Registered judges create their own login password at /judge/signup."
         maxWidth="max-w-lg"
       >
         <form onSubmit={handleAddJudge} className="space-y-4">
@@ -1260,7 +1243,7 @@ export const AdminJudges: React.FC<{
         {viewJudgeTarget && (
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between">
-              <span className="text-[var(--text-muted)]">Account Activation</span>
+              <span className="text-[var(--text-muted)]">Account Status</span>
               <Badge
                 variant={
                   getAccountStatusDisplay(

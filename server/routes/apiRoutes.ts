@@ -13,12 +13,10 @@ import {
   type AuthedRequest,
 } from '../auth.ts';
 import { buildPublicSession, getDb, saveDb, userHasRole } from '../store.ts';
-import { dispatchTransactionalEmail } from '../mailer.ts';
 import {
   AuthWorkflowError,
+  createDirectAccount,
   requestPasswordRecovery,
-  reviewAccountClaim,
-  submitDirectSignupClaim,
   validateNewPasswordPolicy,
   verifyPasswordRecoveryOtp,
 } from '../services/signupService.ts';
@@ -34,7 +32,6 @@ import {
   TeamCreationError,
   computeRoleAccountStatus,
   createTeamsWithParticipants,
-  dispatchLeaderInvitation,
   ensureDatabaseShape,
   hashActivationToken,
   importedTeamsToDrafts,
@@ -152,36 +149,15 @@ router.post('/auth/login', (req, res) => {
     return;
   }
   const targetRole = parsed.data.expectedRole ?? user.role;
-  if (user.accountStatus === 'pending_approval' && user.role === targetRole) {
-    res.status(403).json({
-      error: 'Your account request is awaiting administrator approval before you can sign in.',
-    });
-    return;
-  }
   if (!user.isActive || user.accountStatus === 'disabled' || user.disabledRoles?.includes(targetRole)) {
     res.status(403).json({ error: 'Portal access for this account has been disabled.' });
-    return;
-  }
-  if (user.accountStatus === 'pending_activation' || user.accountStatus === 'not_activated') {
-    res.status(403).json({
-      error: 'Your account is not yet activated. Complete Sign Up to create your password.',
-    });
     return;
   }
   if (!verifyPassword(parsed.data.password, user.passwordHash)) {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
-  const hasPendingRoleClaim = (db.accountClaims ?? []).some(
-    (c) => c.role === targetRole && c.email.toLowerCase() === email && c.status === 'pending',
-  );
   if (!userHasRole(user, targetRole)) {
-    if (hasPendingRoleClaim) {
-      res.status(403).json({
-        error: 'Your access claim for this portal is awaiting administrator approval.',
-      });
-      return;
-    }
     res.status(401).json({ error: 'Invalid credentials for this portal.' });
     return;
   }
@@ -252,7 +228,7 @@ router.post('/auth/register', (_req, res) => {
   });
 });
 
-// Single-page administrator-preapproved Sign Up claim
+// Single-page administrator-preapproved Sign Up (direct account creation)
 router.post('/auth/signup', (req, res) => {
   const parsed = z
     .object({
@@ -268,104 +244,46 @@ router.post('/auth/signup', (req, res) => {
   }
   const db = getDb();
   try {
-    const out = submitDirectSignupClaim(db, parsed.data);
+    const out = createDirectAccount(db, parsed.data);
     res.status(201).json(out);
   } catch (err) {
     if (err instanceof AuthWorkflowError) {
       res.status(err.status).json({ error: err.message });
       return;
     }
-    res.status(500).json({ error: 'Could not submit account registration.' });
+    res.status(500).json({ error: 'Could not create account.' });
   }
 });
 
-router.get('/auth/activation-info', (req, res) => {
+router.get('/auth/reset-token-info', (req, res) => {
   const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
   if (!token) {
-    res.status(400).json({ error: 'Activation token is required.' });
+    res.status(400).json({ error: 'Password reset token is required.' });
     return;
   }
   const db = ensureDatabaseShape(getDb());
   const tokenHash = hashActivationToken(token);
-  const record = db.activationTokens!.find((t) => t.tokenHash === tokenHash);
-  if (!record || record.usedAt) {
-    res.status(404).json({ error: 'This link is invalid or has already been used.' });
-    return;
-  }
-  if (new Date(record.expiresAt).getTime() < Date.now()) {
-    res.status(410).json({ error: 'This activation link has expired. Ask your Admin to resend.' });
-    return;
-  }
-  const user = db.users.find((u) => u.id === record.userId);
-  if (!user) {
-    res.status(404).json({ error: 'Associated account could not be found.' });
-    return;
-  }
-  const team = record.teamId ? db.teams.find((t) => t.id === record.teamId) : undefined;
-  res.json({
-    valid: true,
-    kind: record.kind,
-    email: user.email,
-    fullName: user.fullName,
-    teamName: team?.teamName ?? null,
-    teamCode: team?.teamCode ?? null,
-  });
-});
-
-router.post('/auth/activate-account', (req, res) => {
-  const parsed = z
-    .object({
-      token: z.string().trim().min(10).max(256),
-      password: z.string().min(6).max(128),
-    })
-    .safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Provide a valid token and password (min 6 characters).' });
-    return;
-  }
-  const db = ensureDatabaseShape(getDb());
-  const tokenHash = hashActivationToken(parsed.data.token);
   const record = db.activationTokens!.find(
-    (t) => t.tokenHash === tokenHash && t.kind === 'activation',
+    (t) => t.tokenHash === tokenHash && t.kind === 'password_reset',
   );
   if (!record || record.usedAt) {
-    res.status(404).json({ error: 'Activation link is invalid or already used.' });
+    res.status(404).json({ error: 'This password reset link is invalid or has already been used.' });
     return;
   }
   if (new Date(record.expiresAt).getTime() < Date.now()) {
-    res.status(410).json({ error: 'Activation link has expired. Request a new invitation.' });
+    res.status(410).json({ error: 'This password reset link has expired. Request a new one.' });
     return;
   }
   const user = db.users.find((u) => u.id === record.userId);
-  if (!user || user.accountStatus === 'disabled') {
-    res.status(403).json({ error: 'Account activation is disabled or unavailable.' });
+  if (!user || user.isDemo || !user.isActive || user.accountStatus === 'disabled') {
+    res.status(403).json({ error: 'Associated account is unavailable.' });
     return;
   }
-  if (user.role === 'student') {
-    const leaderMember = db.members.find(
-      (m) =>
-        m.isLeader &&
-        (m.userId === user.id || m.email.toLowerCase() === user.email.toLowerCase()),
-    );
-    if (!leaderMember) {
-      res.status(403).json({ error: 'Team leader authorization is no longer active.' });
-      return;
-    }
-    leaderMember.userId = user.id;
-  }
-
-  user.passwordHash = hashPassword(parsed.data.password);
-  user.isActive = true;
-  user.accountStatus = 'active';
-  user.invitationStatus = 'activated';
-  user.invitationError = undefined;
-  record.usedAt = new Date().toISOString();
-  saveDb();
-
-  const session = buildPublicSession(user.id)!;
-  const authToken = signToken({ sub: user.id, email: user.email, role: user.role, isDemo: false });
-  setSessionCookie(res, authToken, req);
-  res.json({ token: authToken, user: session });
+  res.json({
+    valid: true,
+    email: user.email,
+    fullName: user.fullName,
+  });
 });
 
 router.post('/auth/forgot-password', async (req, res) => {
@@ -1003,14 +921,6 @@ router.get('/admin/teams', requireAuth, requireRole('admin'), (_req, res) => {
     const leaderStatus = leader
       ? computeRoleAccountStatus(db, 'student', leader.email, Boolean(t.studentAccessDisabled))
       : 'not_activated';
-    const pendingClaim = leader
-      ? (db.accountClaims ?? []).find(
-          (c) =>
-            c.role === 'student' &&
-            c.status === 'pending' &&
-            c.registrationId === leader.id,
-        )
-      : undefined;
     const invStatus =
       leaderStatus === 'disabled'
         ? 'disabled'
@@ -1022,9 +932,7 @@ router.get('/admin/teams', requireAuth, requireRole('admin'), (_req, res) => {
       leaderName: leader?.fullName ?? '',
       leaderEmail: leader?.email ?? '',
       leaderAccountStatus: leaderStatus,
-      pendingClaimId: pendingClaim?.id,
       leaderInvitationStatus: invStatus,
-      leaderInvitationError: undefined,
       members,
       presentCount,
       avgScore,
@@ -1291,31 +1199,6 @@ router.post('/admin/teams/:id/change-leader', requireAuth, requireRole('admin'),
   }
 });
 
-router.post('/admin/teams/:id/resend-invite', requireAuth, requireRole('admin'), async (req, res) => {
-  const db = getDb();
-  const team = db.teams.find((t) => t.id === req.params.id);
-  if (!team) {
-    res.status(404).json({ error: 'Team not found.' });
-    return;
-  }
-  const leader =
-    db.members.find((m) => m.id === team.leaderId && m.teamId === team.id) ??
-    db.members.find((m) => m.teamId === team.id && m.isLeader);
-  if (!leader) {
-    res.status(404).json({ error: 'Designated leader not found.' });
-    return;
-  }
-  const user =
-    (leader.userId ? db.users.find((u) => u.id === leader.userId) : undefined) ??
-    db.users.find((u) => u.role === 'student' && u.email.toLowerCase() === leader.email.toLowerCase());
-  if (!user) {
-    res.status(404).json({ error: 'No student portal account found for this leader.' });
-    return;
-  }
-  const invitation = await dispatchLeaderInvitation(db, user, team, resolveAppOrigin(req));
-  res.json({ invitation });
-});
-
 router.post('/admin/teams/:id/leader-access', requireAuth, requireRole('admin'), (req, res) => {
   const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
   if (!parsed.success) {
@@ -1454,86 +1337,28 @@ router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), (re
   res.json({ assigned, remaining: queue.length - assigned });
 });
 
-// Admin Account Claims Review (Approve / Reject pending student leader, volunteer, or judge claims)
-router.get('/admin/account-claims', requireAuth, requireRole('admin'), (req, res) => {
-  const db = ensureDatabaseShape(getDb());
-  const roleFilter = typeof req.query.role === 'string' ? req.query.role : '';
-  const claims = (db.accountClaims ?? [])
-    .filter((c) => c.status === 'pending' && (!roleFilter || c.role === roleFilter))
-    .map((c) => ({
-      id: c.id,
-      email: c.email,
-      fullName: c.fullName,
-      role: c.role,
-      registrationId: c.registrationId,
-      teamId: c.teamId,
-      status: c.status,
-      submittedAt: c.submittedAt,
-    }));
-  res.json({ claims });
-});
-
-router.post('/admin/account-claims/review', requireAuth, requireRole('admin'), (req: AuthedRequest, res) => {
-  const parsed = z
-    .object({
-      claimId: z.string().trim().min(1).optional(),
-      registrationId: z.string().trim().min(1).optional(),
-      role: z.enum(['student', 'volunteer', 'judge']),
-      action: z.enum(['approve', 'reject']),
-      reason: z.string().trim().max(240).optional(),
-    })
-    .safeParse(req.body);
-  if (!parsed.success || (!parsed.data.claimId && !parsed.data.registrationId)) {
-    res.status(400).json({ error: 'Specify claim or registration ID, role, and approve/reject action.' });
-    return;
-  }
-  const db = ensureDatabaseShape(getDb());
-  try {
-    const out = reviewAccountClaim(db, {
-      ...parsed.data,
-      reviewerEmail: req.auth!.email,
-    });
-    res.json({
-      ok: true,
-      status: out.status,
-      claim: {
-        id: out.claim.id,
-        role: out.claim.role,
-        email: out.claim.email,
-        fullName: out.claim.fullName,
-        status: out.claim.status,
-      },
-    });
-  } catch (err) {
-    if (err instanceof AuthWorkflowError) {
-      res.status(err.status).json({ error: err.message });
-      return;
-    }
-    res.status(500).json({ error: 'Could not review account claim.' });
-  }
-});
+function enrichAdminJudge(
+  db: ReturnType<typeof getDb>,
+  j: ReturnType<typeof getDb>['judges'][number],
+) {
+  const evals = db.evaluations.filter((e) => e.judgeId === j.id);
+  const accountStatus = computeRoleAccountStatus(db, 'judge', j.email, j.isActive === false);
+  return {
+    ...j,
+    isActive: j.isActive !== false,
+    designation: j.designation ?? '',
+    phone: j.phone ?? '',
+    department: j.department ?? '',
+    expertise: j.expertise ?? j.specialization,
+    accountStatus,
+    evalCount: evals.length,
+  };
+}
 
 // Admin Judges, Criteria, Evaluations & Volunteers
 router.get('/admin/judges', requireAuth, requireRole('admin'), (_req, res) => {
   const db = getDb();
-  const judges = db.judges.map((j) => {
-    const evals = db.evaluations.filter((e) => e.judgeId === j.id);
-    const accountStatus = computeRoleAccountStatus(db, 'judge', j.email, j.isActive === false);
-    const pendingClaim = (db.accountClaims ?? []).find(
-      (c) => c.role === 'judge' && c.status === 'pending' && c.registrationId === j.id,
-    );
-    return {
-      ...j,
-      isActive: j.isActive !== false,
-      designation: j.designation ?? '',
-      phone: j.phone ?? '',
-      department: j.department ?? '',
-      expertise: j.expertise ?? j.specialization,
-      accountStatus,
-      pendingClaimId: pendingClaim?.id,
-      evalCount: evals.length,
-    };
-  });
+  const judges = db.judges.map((j) => enrichAdminJudge(db, j));
   res.json({ judges, criteria: [...db.criteria].sort((a, b) => a.sortOrder - b.sortOrder) });
 });
 
@@ -1570,7 +1395,7 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
         assignedTeamIds: parsed.data.assignedTeamIds,
       },
     ]);
-    res.status(201).json({ judge });
+    res.status(201).json({ judge: enrichAdminJudge(db, judge) });
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -1697,7 +1522,10 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), (req
   }
   try {
     const judges = createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
-    res.status(201).json({ importedJudges: judges.length, judges });
+    res.status(201).json({
+      importedJudges: judges.length,
+      judges: judges.map((j) => enrichAdminJudge(db, j)),
+    });
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -1769,16 +1597,10 @@ router.get('/admin/evaluations', requireAuth, requireRole('admin'), (_req, res) 
 
 router.get('/admin/volunteers', requireAuth, requireRole('admin'), (_req, res) => {
   const db = ensureDatabaseShape(getDb());
-  const volunteers = (db.volunteers ?? []).map((v) => {
-    const pendingClaim = (db.accountClaims ?? []).find(
-      (c) => c.role === 'volunteer' && c.status === 'pending' && c.registrationId === v.id,
-    );
-    return {
-      ...v,
-      accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
-      pendingClaimId: pendingClaim?.id,
-    };
-  });
+  const volunteers = (db.volunteers ?? []).map((v) => ({
+    ...v,
+    accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
+  }));
   res.json({ volunteers });
 });
 
@@ -1933,7 +1755,13 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
   }
   try {
     const volunteers = createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
-    res.status(201).json({ importedVolunteers: volunteers.length, volunteers });
+    res.status(201).json({
+      importedVolunteers: volunteers.length,
+      volunteers: volunteers.map((v) => ({
+        ...v,
+        accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
+      })),
+    });
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
