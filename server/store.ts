@@ -1,11 +1,85 @@
 import fs from 'fs';
 import path from 'path';
-import type { ExpoDatabase, PublicUserSession } from '../src/shared/types.ts';
+import type { ExpoDatabase, PublicUserSession, User, UserRole, Volunteer } from '../src/shared/types.ts';
 import { createSeedDatabase } from './seed.ts';
+import { generateId } from './auth.ts';
 
-function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
+export function getUserRoles(user: User): UserRole[] {
+  const disabled = new Set(user.disabledRoles ?? []);
+  const combined = new Set<UserRole>([user.role, ...(user.authorizedRoles ?? [])]);
+  const active: UserRole[] = [];
+  for (const r of combined) {
+    if (!disabled.has(r)) active.push(r);
+  }
+  return active;
+}
+
+export function userHasRole(user: User, role: UserRole): boolean {
+  if (
+    user.isDemo ||
+    !user.isActive ||
+    user.accountStatus === 'disabled' ||
+    user.accountStatus === 'pending_approval' ||
+    user.accountStatus === 'pending_activation'
+  ) {
+    return false;
+  }
+  if (user.disabledRoles?.includes(role)) return false;
+  if (user.role === role) return true;
+  return Boolean(user.authorizedRoles?.includes(role));
+}
+
+export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
   if (!Array.isArray(db.activationTokens)) {
     db.activationTokens = [];
+  }
+  if (!Array.isArray(db.verificationChallenges)) {
+    db.verificationChallenges = [];
+  }
+  if (!Array.isArray(db.volunteers)) {
+    db.volunteers = [];
+  }
+  if (!Array.isArray(db.accountClaims)) {
+    db.accountClaims = [];
+  }
+
+  let migrated = false;
+  for (const u of db.users) {
+    if (u.isDemo) continue;
+    if (u.role === 'volunteer' || u.authorizedRoles?.includes('volunteer')) {
+      const emailLower = u.email.trim().toLowerCase();
+      const exists = db.volunteers.some(
+        (v) => v.userId === u.id || v.email.toLowerCase() === emailLower,
+      );
+      if (!exists) {
+        const vol: Volunteer = {
+          id: generateId('vol'),
+          userId: u.id,
+          fullName: u.fullName,
+          studentCode: `VOL-${u.id.slice(-4).toUpperCase()}`,
+          email: emailLower,
+          phone: u.phone ?? '',
+          department: 'GEN',
+          section: 'A',
+          className: 'Desk Volunteer',
+          isActive: u.isActive && u.accountStatus !== 'disabled',
+          createdAt: u.createdAt || new Date().toISOString(),
+        };
+        db.volunteers.push(vol);
+        migrated = true;
+      }
+    }
+  }
+
+  for (const j of db.judges) {
+    if (j.isActive === undefined) {
+      j.isActive = true;
+      migrated = true;
+    }
+  }
+
+  if (migrated) {
+    // Wait until dbState is assigned before saveDb if loading; saveDb guards null
   }
   return db;
 }
@@ -72,29 +146,48 @@ export function saveDb(): void {
   }
 }
 
-export function buildPublicSession(userId: string): PublicUserSession | null {
+export function buildPublicSession(
+  userId: string,
+  preferredRole?: UserRole,
+): PublicUserSession | null {
   const db = getDb();
   const user = db.users.find((u) => u.id === userId);
-  if (!user || !user.isActive) return null;
+  if (!user || user.isDemo || !user.isActive || user.accountStatus === 'disabled') return null;
 
+  const activeRoles = getUserRoles(user);
+  const role: UserRole =
+    preferredRole && activeRoles.includes(preferredRole)
+      ? preferredRole
+      : activeRoles.includes(user.role)
+        ? user.role
+        : activeRoles[0] ?? user.role;
+
+  if (!userHasRole(user, role)) return null;
+
+  const emailLower = user.email.toLowerCase();
   const member = db.members.find(
     (m) =>
       m.isLeader &&
-      (m.userId === user.id || m.email.toLowerCase() === user.email.toLowerCase()),
+      (m.userId === user.id || m.email.toLowerCase() === emailLower),
+  );
+  const volunteer = (db.volunteers ?? []).find(
+    (v) => v.userId === user.id || v.email.toLowerCase() === emailLower,
   );
   const judge = db.judges.find(
-    (j) => j.userId === user.id || j.email.toLowerCase() === user.email.toLowerCase(),
+    (j) => j.userId === user.id || j.email.toLowerCase() === emailLower,
   );
 
   return {
     id: user.id,
     email: user.email,
-    role: user.role,
+    role,
+    authorizedRoles: activeRoles,
     fullName: user.fullName,
     phone: user.phone,
-    isDemo: Boolean(user.isDemo),
+    isDemo: false,
     teamId: member?.teamId,
     studentId: member?.id,
+    volunteerId: volunteer?.id,
     judgeId: judge?.id,
     assignedRooms: judge?.assignedRooms,
   };

@@ -6,6 +6,8 @@ import type {
   Team,
   TeamMember,
   User,
+  UserAccountStatus,
+  UserRole,
 } from '../../src/shared/types.ts';
 import {
   MAX_TEAM_SIZE,
@@ -18,16 +20,13 @@ import {
 } from '../../src/shared/teamImportSchema.ts';
 import { generateId, generateOpaqueToken, hashPassword } from '../auth.ts';
 import { dispatchTransactionalEmail } from '../mailer.ts';
-import { saveDb } from '../store.ts';
+import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
 
 export const ACTIVATION_TTL_MS = 1000 * 60 * 60 * 48; // 48 hours
 export const PASSWORD_RESET_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours
 
 export function ensureDatabaseShape(db: ExpoDatabase): ExpoDatabase {
-  if (!Array.isArray(db.activationTokens)) {
-    db.activationTokens = [];
-  }
-  return db;
+  return ensureDbShape(db);
 }
 
 export function hashActivationToken(rawToken: string): string {
@@ -92,6 +91,104 @@ export class TeamCreationError extends Error {
   }
 }
 
+export function computeRoleAccountStatus(
+  db: ExpoDatabase,
+  role: 'student' | 'volunteer' | 'judge',
+  email: string,
+  disabledByRegistration: boolean,
+): UserAccountStatus {
+  if (disabledByRegistration) return 'disabled';
+  const cleanEmail = normalizeEmail(email);
+  const hasPendingClaim = (db.accountClaims ?? []).some(
+    (c) => c.role === role && c.email.toLowerCase() === cleanEmail && c.status === 'pending',
+  );
+  if (hasPendingClaim) return 'pending_approval';
+
+  const user = db.users.find((u) => !u.isDemo && u.email.toLowerCase() === cleanEmail);
+  if (user) {
+    if (user.accountStatus === 'disabled' || user.disabledRoles?.includes(role)) {
+      return 'disabled';
+    }
+    if (user.accountStatus === 'pending_approval' && user.role === role) {
+      return 'pending_approval';
+    }
+    if (userHasRole(user, role)) {
+      return 'activated';
+    }
+  }
+  return 'not_activated';
+}
+
+export function revokeUserRoleAuthorization(db: ExpoDatabase, userId: string, role: UserRole): void {
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return;
+  const disabled = new Set(user.disabledRoles ?? []);
+  disabled.add(role);
+  user.disabledRoles = Array.from(disabled);
+
+  if (Array.isArray(user.authorizedRoles)) {
+    user.authorizedRoles = user.authorizedRoles.filter((r) => r !== role);
+  }
+
+  const remaining = new Set<UserRole>(user.authorizedRoles ?? []);
+  if (user.role !== role) {
+    remaining.add(user.role);
+  }
+  for (const d of user.disabledRoles) remaining.delete(d);
+
+  if (remaining.size === 0) {
+    user.isActive = false;
+    user.accountStatus = 'disabled';
+    user.invitationStatus = 'disabled';
+  }
+}
+
+export function restoreUserRoleAuthorization(db: ExpoDatabase, userId: string, role: UserRole): void {
+  const user = db.users.find((u) => u.id === userId);
+  if (!user) return;
+  user.disabledRoles = (user.disabledRoles ?? []).filter((r) => r !== role);
+  const roles = new Set(user.authorizedRoles ?? [user.role]);
+  roles.add(role);
+  user.authorizedRoles = Array.from(roles);
+  user.isActive = true;
+  user.accountStatus = 'activated';
+  user.invitationStatus = 'activated';
+}
+
+export function invalidatePendingChallengesFor(
+  db: ExpoDatabase,
+  email: string,
+  role?: UserRole,
+  teamId?: string,
+  revokedReason = 'Registration eligibility changed during verification. Contact your event administrator.',
+): void {
+  ensureDatabaseShape(db);
+  const cleanEmail = normalizeEmail(email);
+  const nowIso = new Date().toISOString();
+  for (const c of db.verificationChallenges!) {
+    if (c.usedAt) continue;
+    const matchEmail = c.email.toLowerCase() === cleanEmail && (!role || c.role === role);
+    const matchTeam = teamId && c.teamId === teamId;
+    if (matchEmail || matchTeam) {
+      c.usedAt = nowIso;
+      c.revokedReason = revokedReason;
+    }
+  }
+  for (const claim of db.accountClaims ?? []) {
+    if (claim.status !== 'pending') continue;
+    const matchEmail = claim.email.toLowerCase() === cleanEmail && (!role || claim.role === role);
+    const matchTeam = teamId && claim.teamId === teamId;
+    if (matchEmail || matchTeam) {
+      claim.status = 'rejected';
+      claim.rejectionReason = revokedReason;
+      claim.reviewedAt = nowIso;
+      if (!claim.usesExistingAccount && claim.userId) {
+        db.users = db.users.filter((u) => u.id !== claim.userId || u.isActive);
+      }
+    }
+  }
+}
+
 export function issueTokenForUser(
   db: ExpoDatabase,
   user: User,
@@ -101,7 +198,6 @@ export function issueTokenForUser(
   ensureDatabaseShape(db);
   const now = Date.now();
 
-  // Invalidate prior unused tokens of the same kind for this user (prevents duplicate valid invites)
   for (const tok of db.activationTokens!) {
     if (tok.userId === user.id && tok.kind === kind && !tok.usedAt) {
       tok.usedAt = new Date(now).toISOString();
@@ -130,127 +226,44 @@ export async function dispatchLeaderInvitation(
   team: Team,
   appOrigin: string,
 ): Promise<InvitationSummary> {
-  if (user.accountStatus === 'active' && user.isActive) {
-    user.invitationStatus = 'activated';
-    user.invitationError = undefined;
+  if (user.accountStatus === 'activated' || (user.accountStatus === 'active' && user.isActive)) {
+    const rawToken = issueTokenForUser(db, user, 'password_reset', team.id);
+    const baseOrigin = appOrigin.replace(/\/+$/, '');
+    const resetUrl = `${baseOrigin}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    const mailRes = await dispatchTransactionalEmail({
+      to: user.email,
+      subject: `Innovnexus password reset assistance — ${team.teamName}`,
+      text: `Hello ${user.fullName},\n\nAn administrator triggered a password recovery link for your Innovnexus Student Portal account (${team.teamName}):\n${resetUrl}\n\nThis link expires in 2 hours.`,
+      html: `<p>Hello ${user.fullName},</p><p>An administrator triggered a password recovery link for your Innovnexus Student Portal account (<strong>${team.teamName}</strong>):</p><p><a href="${resetUrl}">Reset Password</a></p>`,
+    });
     saveDb();
     return {
       teamId: team.id,
       teamName: team.teamName,
       leaderEmail: user.email,
-      status: 'activated',
+      status: mailRes.sent ? 'sent' : mailRes.configured ? 'failed' : 'pending',
+      error: mailRes.error,
     };
   }
 
-  const rawToken = issueTokenForUser(db, user, 'activation', team.id);
-  const baseOrigin = appOrigin.replace(/\/+$/, '');
-  const activationUrl = `${baseOrigin}/activate-account?token=${encodeURIComponent(rawToken)}`;
-
-  const mailRes = await dispatchTransactionalEmail({
-    to: user.email,
-    subject: `Activate your Innovnexus Student Leader account — ${team.teamName}`,
-    text: `Hello ${user.fullName},\n\nYour team "${team.teamName}" (${team.teamCode}) has been registered for the Innovnexus Project Expo.\nAs designated Team Leader, activate your student portal account here:\n${activationUrl}\n\nThis link expires in 48 hours and can only be used once.`,
-    html: `<p>Hello ${user.fullName},</p><p>Your team <strong>${team.teamName}</strong> (${team.teamCode}) has been registered for the Innovnexus Project Expo.</p><p>As designated Team Leader, open your secure activation link below to set your password and access the Student Portal:</p><p><a href="${activationUrl}">Activate Student Portal Account</a></p><p>This link expires in 48 hours and is single-use.</p>`,
-  });
-
-  if (mailRes.sent) {
-    user.invitationStatus = 'sent';
-    user.invitedAt = new Date().toISOString();
-    user.invitationError = undefined;
-  } else if (!mailRes.configured) {
-    user.invitationStatus = 'pending';
-    user.invitationError = mailRes.error;
-  } else {
-    user.invitationStatus = 'failed';
-    user.invitationError = mailRes.error;
-  }
-
-  saveDb();
   return {
     teamId: team.id,
     teamName: team.teamName,
     leaderEmail: user.email,
-    status: user.invitationStatus,
-    error: user.invitationError,
+    status: 'pending',
+    error: 'Leader can self-register anytime at /student/signup.',
   };
-}
-
-function unassignLeaderRoleOnUserIfOrphaned(db: ExpoDatabase, prevUserId: string, excludingMemberId: string): void {
-  const stillLeadsAnotherTeam = db.members.some(
-    (m) => m.id !== excludingMemberId && m.isLeader && m.userId === prevUserId,
-  );
-  if (stillLeadsAnotherTeam) return;
-
-  const user = db.users.find((u) => u.id === prevUserId);
-  if (!user || user.role !== 'student') return;
-
-  user.isActive = false;
-  user.accountStatus = 'disabled';
-  user.invitationStatus = 'disabled';
-
-  ensureDatabaseShape(db);
-  const nowIso = new Date().toISOString();
-  for (const tok of db.activationTokens!) {
-    if (tok.userId === user.id && !tok.usedAt) {
-      tok.usedAt = nowIso;
-    }
-  }
-}
-
-export function provisionOrAssociateLeaderUser(
-  db: ExpoDatabase,
-  leaderMember: TeamMember,
-  nowIso: string,
-): { user: User; needsInvitation: boolean } {
-  const cleanEmail = normalizeEmail(leaderMember.email);
-  const existing = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (existing) {
-    if (existing.role !== 'student') {
-      throw new TeamCreationError(
-        `Email "${leaderMember.email}" already belongs to a ${existing.role} account.`,
-        409,
-      );
-    }
-    leaderMember.userId = existing.id;
-    // If previously disabled by an old team swap, restore to active if already has password or pending
-    if (existing.accountStatus === 'disabled') {
-      existing.accountStatus = 'pending_activation';
-      existing.isActive = false;
-      existing.invitationStatus = 'pending';
-    }
-    const alreadyActive = existing.isActive && existing.accountStatus !== 'pending_activation';
-    return { user: existing, needsInvitation: !alreadyActive };
-  }
-
-  // Create unactivated account with an unguessable random hash (no shared/default password)
-  const userId = generateId('usr');
-  const created: User = {
-    id: userId,
-    email: cleanEmail,
-    passwordHash: hashPassword(crypto.randomBytes(32).toString('hex')),
-    role: 'student',
-    fullName: leaderMember.fullName,
-    phone: leaderMember.phone,
-    isDemo: false,
-    isActive: false,
-    accountStatus: 'pending_activation',
-    invitationStatus: 'pending',
-    createdAt: nowIso,
-  };
-  db.users.push(created);
-  leaderMember.userId = userId;
-  return { user: created, needsInvitation: true };
 }
 
 /**
- * Atomic transactional team + participant + leader-only auth provisioning.
- * Validates EVERY team and participant before mutating database collections.
+ * Atomic transactional team + participant registration.
+ * Creates registration records without dummy passwords or automatic invitation dispatch;
+ * the designated team leader completes self-service Sign Up via /student/signup.
  */
 export async function createTeamsWithParticipants(
   db: ExpoDatabase,
   drafts: UnifiedTeamDraft[],
-  appOrigin: string,
+  _appOrigin?: string,
 ): Promise<CreateTeamsResult> {
   ensureDatabaseShape(db);
   if (drafts.length === 0) {
@@ -269,7 +282,6 @@ export async function createTeamsWithParticipants(
   const batchEmails = new Set<string>();
   const batchSrns = new Set<string>();
 
-  // Phase 1: Complete upfront atomic validation (zero partial writes)
   for (const draft of drafts) {
     const extId = draft.externalTeamId?.trim().toUpperCase();
     if (extId) {
@@ -306,12 +318,12 @@ export async function createTeamsWithParticipants(
       }
 
       if (m.isLeader) {
-        const conflictingNonStudent = db.users.find(
-          (u) => u.email.toLowerCase() === emailKey && u.role !== 'student',
+        const conflictingDemoOrAdmin = db.users.find(
+          (u) => !u.isDemo && u.email.toLowerCase() === emailKey && u.role === 'admin',
         );
-        if (conflictingNonStudent) {
+        if (conflictingDemoOrAdmin) {
           throw new TeamCreationError(
-            `Leader email "${m.email}" belongs to an existing ${conflictingNonStudent.role} account.`,
+            `Leader email "${m.email}" belongs to an administrator account.`,
             409,
           );
         }
@@ -322,18 +334,14 @@ export async function createTeamsWithParticipants(
     }
   }
 
-  // Phase 2: Snapshot rollback copy before in-memory mutation
   const snapshotTeams = [...db.teams];
   const snapshotMembers = [...db.members];
-  const snapshotUsers = [...db.users];
-  const snapshotTokens = [...db.activationTokens!];
 
   const createdTeams: Array<Team & { members: TeamMember[] }> = [];
-  const leadersToInvite: Array<{ user: User; team: Team; needsInvitation: boolean }> = [];
+  const invitations: InvitationSummary[] = [];
   const nowIso = new Date().toISOString();
 
   try {
-    // Preserve upload/draft order cleanly
     for (const draft of [...drafts].reverse()) {
       const teamId = generateId('tm');
       const teamCode = generateUniqueTeamCode(db, draft.externalTeamId);
@@ -347,10 +355,13 @@ export async function createTeamsWithParticipants(
       const newMembers: TeamMember[] = draft.members.map((m) => {
         const srnKey = normalizeSrn(m.studentCode);
         const emailKey = normalizeEmail(m.email);
+        const existingUser = m.isLeader
+          ? db.users.find((u) => !u.isDemo && u.email.toLowerCase() === emailKey && userHasRole(u, 'student'))
+          : undefined;
         return {
           id: generateId('st'),
           teamId,
-          userId: undefined, // Regular members NEVER receive a student portal User link
+          userId: existingUser?.id,
           studentCode: srnKey,
           fullName: normalizeText(m.fullName),
           email: emailKey,
@@ -384,40 +395,28 @@ export async function createTeamsWithParticipants(
         leaderId: leader.id,
         qrToken: generateOpaqueToken(`INX-TEAM-${teamCode}`),
         certificateApproved: false,
+        studentAccessDisabled: false,
+        isActive: true,
         isSampleData: false,
         createdAt: nowIso,
       };
 
-      const { user, needsInvitation } = provisionOrAssociateLeaderUser(db, leader, nowIso);
       db.teams.unshift(team);
       db.members.push(...newMembers);
       createdTeams.unshift({ ...team, members: newMembers });
-      leadersToInvite.unshift({ user, team, needsInvitation });
+      invitations.unshift({
+        teamId: team.id,
+        teamName: team.teamName,
+        leaderEmail: leader.email,
+        status: leader.userId ? 'activated' : 'pending',
+      });
     }
 
     saveDb();
   } catch (err) {
     db.teams = snapshotTeams;
     db.members = snapshotMembers;
-    db.users = snapshotUsers;
-    db.activationTokens = snapshotTokens;
     throw err;
-  }
-
-  // Phase 3: Dispatch invitations after atomic persistence (never duplicates teams on mail failure)
-  const invitations: InvitationSummary[] = [];
-  for (const item of leadersToInvite) {
-    if (!item.needsInvitation) {
-      invitations.push({
-        teamId: item.team.id,
-        teamName: item.team.teamName,
-        leaderEmail: item.user.email,
-        status: 'activated',
-      });
-    } else {
-      const summary = await dispatchLeaderInvitation(db, item.user, item.team, appOrigin);
-      invitations.push(summary);
-    }
   }
 
   return {
@@ -454,8 +453,9 @@ export async function replaceTeamLeader(
   db: ExpoDatabase,
   teamId: string,
   newLeaderMemberId: string,
-  appOrigin: string,
+  _appOrigin?: string,
 ): Promise<{ team: Team; newLeader: TeamMember; invitation: InvitationSummary }> {
+  ensureDatabaseShape(db);
   const team = db.teams.find((t) => t.id === teamId);
   if (!team) {
     throw new TeamCreationError('Team not found.', 404);
@@ -470,13 +470,13 @@ export async function replaceTeamLeader(
   }
 
   const prevLeader = teamMembers.find((m) => m.isLeader);
-
-  // Check conflicting non-student user before modifying state
   const cleanEmail = normalizeEmail(newLeader.email);
-  const existingTargetUser = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (existingTargetUser && existingTargetUser.role !== 'student') {
+  const adminConflict = db.users.find(
+    (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && u.role === 'admin',
+  );
+  if (adminConflict) {
     throw new TeamCreationError(
-      `Cannot assign leader: email "${newLeader.email}" belongs to a ${existingTargetUser.role} account.`,
+      `Cannot assign leader: email "${newLeader.email}" belongs to an administrator account.`,
       409,
     );
   }
@@ -485,26 +485,47 @@ export async function replaceTeamLeader(
     const prevUserId = prevLeader.userId;
     prevLeader.isLeader = false;
     prevLeader.userId = undefined;
+    invalidatePendingChallengesFor(db, prevLeader.email, 'student', team.id);
     if (prevUserId) {
-      unassignLeaderRoleOnUserIfOrphaned(db, prevUserId, prevLeader.id);
+      const stillLeadsAnotherTeam = db.members.some(
+        (m) => m.id !== prevLeader.id && m.isLeader && m.userId === prevUserId,
+      );
+      if (!stillLeadsAnotherTeam) {
+        revokeUserRoleAuthorization(db, prevUserId, 'student');
+      }
     }
   }
 
   newLeader.isLeader = true;
   team.leaderId = newLeader.id;
 
-  const { user } = provisionOrAssociateLeaderUser(db, newLeader, new Date().toISOString());
+  const existingStudentUser = db.users.find(
+    (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && userHasRole(u, 'student'),
+  );
+  if (existingStudentUser) {
+    newLeader.userId = existingStudentUser.id;
+  }
+
   saveDb();
 
-  const invitation = await dispatchLeaderInvitation(db, user, team, appOrigin);
-  return { team, newLeader, invitation };
+  return {
+    team,
+    newLeader,
+    invitation: {
+      teamId: team.id,
+      teamName: team.teamName,
+      leaderEmail: newLeader.email,
+      status: existingStudentUser ? 'activated' : 'pending',
+    },
+  };
 }
 
 export function setTeamLeaderPortalAccess(
   db: ExpoDatabase,
   teamId: string,
   enabled: boolean,
-): { accountStatus: User['accountStatus']; invitationStatus: User['invitationStatus'] } {
+): { accountStatus: UserAccountStatus; invitationStatus: InvitationDeliveryStatus } {
+  ensureDatabaseShape(db);
   const team = db.teams.find((t) => t.id === teamId);
   if (!team) throw new TeamCreationError('Team not found.', 404);
 
@@ -513,26 +534,32 @@ export function setTeamLeaderPortalAccess(
     db.members.find((m) => m.teamId === team.id && m.isLeader);
   if (!leader) throw new TeamCreationError('Team leader record not found.', 404);
 
+  team.studentAccessDisabled = !enabled;
+
   const user =
     (leader.userId ? db.users.find((u) => u.id === leader.userId) : undefined) ??
-    db.users.find((u) => u.role === 'student' && u.email.toLowerCase() === leader.email.toLowerCase());
-  if (!user) throw new TeamCreationError('No portal account is associated with this leader.', 404);
+    db.users.find((u) => !u.isDemo && u.email.toLowerCase() === leader.email.toLowerCase());
 
-  if (enabled) {
-    // Only restore to active if they already activated previously; otherwise pending activation
-    const hasActivatedBefore = user.invitationStatus === 'activated' || (user.isActive && user.accountStatus === 'active');
-    user.isActive = hasActivatedBefore;
-    user.accountStatus = hasActivatedBefore ? 'active' : 'pending_activation';
-    user.invitationStatus = hasActivatedBefore ? 'activated' : 'pending';
-  } else {
-    user.isActive = false;
-    user.accountStatus = 'disabled';
-    user.invitationStatus = 'disabled';
+  if (user) {
+    if (enabled) {
+      restoreUserRoleAuthorization(db, user.id, 'student');
+      leader.userId = user.id;
+    } else {
+      revokeUserRoleAuthorization(db, user.id, 'student');
+      invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
+    }
+  } else if (!enabled) {
+    invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
   }
 
   saveDb();
+  const status = computeRoleAccountStatus(db, 'student', leader.email, Boolean(team.studentAccessDisabled));
   return {
-    accountStatus: user.accountStatus,
-    invitationStatus: user.invitationStatus,
+    accountStatus: status,
+    invitationStatus: status === 'disabled' ? 'disabled' : status === 'activated' ? 'activated' : 'pending',
   };
+}
+
+export function legacyProvisionUnusedStub(): string {
+  return hashPassword(crypto.randomBytes(16).toString('hex'));
 }

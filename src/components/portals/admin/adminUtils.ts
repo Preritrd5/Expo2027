@@ -30,6 +30,7 @@ export interface AdminTeam extends Team {
   leaderName: string;
   leaderEmail?: string;
   leaderAccountStatus?: UserAccountStatus;
+  pendingClaimId?: string;
   leaderInvitationStatus?: InvitationDeliveryStatus;
   leaderInvitationError?: string;
   members: TeamMember[];
@@ -45,6 +46,8 @@ export interface AdminRoom extends Room {
 
 export interface AdminJudge extends Judge {
   evalCount: number;
+  accountStatus?: UserAccountStatus;
+  pendingClaimId?: string;
 }
 
 export interface EvalRow {
@@ -67,10 +70,38 @@ export interface RankedEvalRow extends EvalRow {
 
 export interface VolunteerItem {
   id: string;
+  userId?: string;
   fullName: string;
+  studentCode: string;
   email: string;
   phone: string;
-  isDemo: boolean;
+  department: string;
+  semester?: number;
+  section: string;
+  className: string;
+  isActive: boolean;
+  accountStatus?: UserAccountStatus;
+  pendingClaimId?: string;
+  createdAt: string;
+}
+
+export function getAccountStatusDisplay(
+  status?: UserAccountStatus | string,
+  disabled?: boolean,
+): { label: string; variant: 'success' | 'warning' | 'info' | 'danger' | 'neutral' } {
+  if (disabled || status === 'disabled') {
+    return { label: 'Disabled', variant: 'danger' };
+  }
+  if (status === 'pending_approval') {
+    return { label: 'Approval Pending', variant: 'info' };
+  }
+  if (status === 'activated' || status === 'active') {
+    return { label: 'Activated', variant: 'success' };
+  }
+  if (status === 'verification_pending') {
+    return { label: 'Verification Pending', variant: 'info' };
+  }
+  return { label: 'Not Activated', variant: 'warning' };
 }
 
 export interface OverviewPayload {
@@ -228,7 +259,7 @@ export function validateAdminTeamDraft(
   }
 
   const nonEmptyMembers = members.filter(
-    (m) => m.fullName.trim() || m.studentCode.trim() || m.email.trim(),
+    (m) => m.fullName.trim() || m.studentCode.trim() || m.email.trim() || m.phone.trim(),
   );
 
   let step2Error: string | undefined;
@@ -267,6 +298,9 @@ export function validateAdminTeamDraft(
         phone: m.phone.trim(),
         isLeader: m.isLeader,
       });
+    }
+    if (!step2Error && validMembers.filter((m) => m.isLeader).length !== 1) {
+      step2Error = 'Select exactly one designated Team Leader.';
     }
   }
 

@@ -34,12 +34,22 @@ export function validateEmail(value: string): string | null {
   return null;
 }
 
-export function validatePassword(value: string, minLength: number): string | null {
+export function validatePassword(value: string, minLength: number, requireLetterAndDigit = false): string | null {
   if (!value) return 'Enter a password.';
   if (value.length < minLength) {
     return `Password must be at least ${minLength} characters.`;
   }
   if (value.length > 128) return 'Password must be 128 characters or fewer.';
+  if (requireLetterAndDigit && (!/[A-Za-z]/.test(value) || !/\d/.test(value))) {
+    return 'Password must include at least one letter and one number.';
+  }
+  return null;
+}
+
+export function validateOtpCode(value: string): string | null {
+  const clean = value.trim();
+  if (!clean) return 'Enter the 6-digit verification code.';
+  if (!/^\d{6}$/.test(clean)) return 'Verification code must be 6 digits.';
   return null;
 }
 

@@ -3,9 +3,10 @@ import RoleLoginForm, { type RoleLoginConfig } from '../../components/auth/RoleL
 const STUDENT_CONFIG: RoleLoginConfig = {
   role: 'student',
   title: 'Student Sign In',
-  description: 'Designated team leader access to projects, members and QR passes.',
+  description: "Access your team's project and participation details.",
   backHref: '/auth',
   backLabel: 'Back to Role Selection',
+  signupHref: '/student/signup',
 };
 
 export default function StudentLoginPage() {

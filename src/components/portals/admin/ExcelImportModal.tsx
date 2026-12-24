@@ -237,9 +237,9 @@ export const ExcelImportModal: React.FC<{
               <div className="rounded-[var(--radius-md)] bg-[#242321] border border-[#48443E] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-sm font-semibold text-[#FFF8ED]">
-                    Team Leader Account Activation Delivery ({importResult.invitations.length})
+                    Designated Team Leader Sign-Up Eligibility ({importResult.invitations.length})
                   </p>
-                  <Badge variant="neutral">Leader-only Portal Access</Badge>
+                  <Badge variant="neutral">Leader Self-Service Sign Up</Badge>
                 </div>
                 <div className="max-h-48 overflow-y-auto divide-y divide-[#45413B] text-sm">
                   {importResult.invitations.map((inv) => (
@@ -253,32 +253,17 @@ export const ExcelImportModal: React.FC<{
                           {inv.leaderEmail}
                         </span>
                       </div>
-                      <Badge
-                        variant={
-                          inv.status === 'sent' || inv.status === 'activated'
-                            ? 'success'
-                            : inv.status === 'failed'
-                              ? 'danger'
-                              : 'warning'
-                        }
-                      >
-                        {inv.status === 'sent'
-                          ? 'Invitation Sent'
-                          : inv.status === 'activated'
-                            ? 'Activated'
-                            : inv.status === 'failed'
-                              ? 'Delivery Failed'
-                              : 'Invitation Pending'}
+                      <Badge variant={inv.status === 'activated' ? 'success' : 'warning'}>
+                        {inv.status === 'activated' ? 'Activated' : 'Not Activated · Eligible'}
                       </Badge>
                     </div>
                   ))}
                 </div>
-                {importResult.invitations.some((i) => i.error) && (
-                  <p className="text-xs text-[#F5CF78]">
-                    Note: {importResult.invitations.find((i) => i.error)?.error} Teams remain saved and
-                    you can resend invitations from Team Details once email delivery is configured.
-                  </p>
-                )}
+                <p className="text-xs text-[#BEB7AC]">
+                  Designated leaders can now claim their account anytime at{' '}
+                  <strong className="text-[#E9C77C]">/student/signup</strong> for administrator
+                  approval. Regular members retain individual QR passes and certificate eligibility.
+                </p>
               </div>
             )}
 

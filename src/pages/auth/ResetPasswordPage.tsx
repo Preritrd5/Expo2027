@@ -56,8 +56,8 @@ export default function ResetPasswordPage() {
     };
   }, [token]);
 
-  const strength = useMemo(() => evaluatePasswordStrength(password, 6), [password]);
-  const passErr = validatePassword(password, 6);
+  const strength = useMemo(() => evaluatePasswordStrength(password, 8), [password]);
+  const passErr = validatePassword(password, 8, true);
   const confirmErr = validateConfirmPassword(password, confirmPassword);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -134,7 +134,7 @@ export default function ResetPasswordPage() {
               disabled={busy}
               autoComplete="new-password"
               placeholder="Enter your password"
-              hint="Minimum 6 characters"
+              hint="Minimum 8 characters with a letter and a number"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               error={submitted ? passErr : null}

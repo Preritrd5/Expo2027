@@ -12,6 +12,26 @@ import {
   type TeamImportAnalysis,
   type TeamImportHeader,
 } from '../shared/teamImportSchema.ts';
+import {
+  JUDGE_COLUMN_SPECS,
+  JUDGE_IMPORT_FILE_NAME,
+  JUDGE_IMPORT_HEADERS,
+  JUDGE_IMPORT_WORKSHEET_NAME,
+  VOLUNTEER_COLUMN_SPECS,
+  VOLUNTEER_IMPORT_FILE_NAME,
+  VOLUNTEER_IMPORT_HEADERS,
+  VOLUNTEER_IMPORT_WORKSHEET_NAME,
+  validateJudgeRows,
+  validateVolunteerRows,
+  type JudgeImportAnalysis,
+  type JudgeImportContext,
+  type JudgeImportHeader,
+  type RawGenericSheetRow,
+  type SchemaColumnSpec,
+  type VolunteerImportAnalysis,
+  type VolunteerImportContext,
+  type VolunteerImportHeader,
+} from '../shared/excelSchemas.ts';
 
 export function sanitizeSpreadsheetCell(value: unknown): unknown {
   if (typeof value !== 'string') return value;
@@ -68,49 +88,70 @@ function colIndexToLetters(zeroIndex: number): string {
   return out;
 }
 
+interface TemplateBuildOptions {
+  worksheetName: string;
+  headers: readonly string[];
+  columnSpecs: readonly SchemaColumnSpec[];
+  rowCapacity?: number;
+  extraValidations?: (lastRow: number) => string[];
+}
+
 /**
- * Builds the official single-worksheet OOXML .xlsx template:
- * - Worksheet: "Teams"
- * - 12 formatted header columns (#201F1D bg, #E9C77C 12pt bold text)
- * - Alternating ivory blank data rows (#FFFDF8 / #FAF6ED) with text formats for Team ID, SRN & Phone
- * - Frozen top header row, auto-filter, and Excel Role & Semester validations
+ * Shared OOXML TemplateGenerator producing a standardized single-worksheet .xlsx:
+ * - Charcoal #201F1D header row with #E9C77C bold headings
+ * - Alternating Champagne Ivory blank data rows with text formatting for SRN, Phone & IDs
+ * - Frozen Row 1, AutoFilter, and column validations
  */
-export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+async function buildFormattedTemplateBuffer(opts: TemplateBuildOptions): Promise<Uint8Array> {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
+  const rowCapacity = opts.rowCapacity ?? 200;
   const lastRow = 1 + rowCapacity;
-  const lastCol = colIndexToLetters(TEAM_IMPORT_HEADERS.length - 1);
+  const lastCol = colIndexToLetters(opts.headers.length - 1);
 
-  const colsXml = TEAM_IMPORT_COLUMN_SPECS.map(
-    (spec, idx) =>
-      `<col min="${idx + 1}" max="${idx + 1}" width="${spec.width}" customWidth="1"${
-        spec.textFormat ? ' style="4"' : ''
-      }/>`,
-  ).join('');
+  const colsXml = opts.columnSpecs
+    .map(
+      (spec, idx) =>
+        `<col min="${idx + 1}" max="${idx + 1}" width="${spec.width}" customWidth="1"${
+          spec.textFormat ? ' style="4"' : ''
+        }/>`,
+    )
+    .join('');
 
-  const headerCellsXml = TEAM_IMPORT_HEADERS.map((h, idx) => {
-    const ref = `${colIndexToLetters(idx)}1`;
-    return `<c r="${ref}" t="inlineStr" s="1"><is><t>${escapeXml(h)}</t></is></c>`;
-  }).join('');
+  const headerCellsXml = opts.headers
+    .map((h, idx) => {
+      const ref = `${colIndexToLetters(idx)}1`;
+      return `<c r="${ref}" t="inlineStr" s="1"><is><t>${escapeXml(h)}</t></is></c>`;
+    })
+    .join('');
 
   const dataRowsXml: string[] = [];
   for (let r = 2; r <= lastRow; r += 1) {
     const isAlt = r % 2 === 1;
-    const rowCells = TEAM_IMPORT_COLUMN_SPECS.map((spec, idx) => {
-      const ref = `${colIndexToLetters(idx)}${r}`;
-      const styleIdx = spec.textFormat ? (isAlt ? 5 : 4) : isAlt ? 3 : 2;
-      return `<c r="${ref}" s="${styleIdx}"/>`;
-    }).join('');
+    const rowCells = opts.columnSpecs
+      .map((spec, idx) => {
+        const ref = `${colIndexToLetters(idx)}${r}`;
+        const styleIdx = spec.textFormat ? (isAlt ? 5 : 4) : isAlt ? 3 : 2;
+        return `<c r="${ref}" s="${styleIdx}"/>`;
+      })
+      .join('');
     dataRowsXml.push(`<row r="${r}" ht="24" customHeight="1">${rowCells}</row>`);
   }
 
-  const dataValidations = [
-    `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Team Role" prompt="Choose Leader or Member (1 Leader per Team ID)" errorTitle="Invalid Role" error="Role must be Leader or Member." sqref="L2:L${lastRow}"><formula1>&quot;Leader,Member&quot;</formula1></dataValidation>`,
-    `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Enter semester number from 1 to 10 (e.g. 6)" errorTitle="Invalid Semester" error="Semester must be a whole number from 1 to 10." sqref="E2:E${lastRow}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`,
-    `<dataValidation type="any" allowBlank="1" showInputMessage="1" promptTitle="Team ID" prompt="Use the same Team ID (e.g. T001) across all members of a team." sqref="A2:A${lastRow}"/>`,
-    `<dataValidation type="any" allowBlank="1" showInputMessage="1" promptTitle="SRN / Student ID" prompt="Unique participant SRN or student identifier." sqref="H2:H${lastRow}"/>`,
-    `<dataValidation type="any" allowBlank="1" showInputMessage="1" promptTitle="Phone Number" prompt="Valid mobile number (7-15 digits, optional + country prefix)." sqref="K2:K${lastRow}"/>`,
-  ];
+  const promptValidations = opts.columnSpecs
+    .map((spec, idx) => {
+      if (!spec.promptTitle || !spec.promptBody || spec.header === 'Role' || spec.header === 'Semester') {
+        return null;
+      }
+      const colLetter = colIndexToLetters(idx);
+      return `<dataValidation type="any" allowBlank="1" showInputMessage="1" promptTitle="${escapeXml(
+        spec.promptTitle,
+      )}" prompt="${escapeXml(spec.promptBody)}" sqref="${colLetter}2:${colLetter}${lastRow}"/>`;
+    })
+    .filter(Boolean) as string[];
+
+  const extra = opts.extraValidations ? opts.extraValidations(lastRow) : [];
+  const dataValidations = [...extra, ...promptValidations];
 
   const sheetXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
@@ -121,7 +162,9 @@ export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promi
     `<cols>${colsXml}</cols>` +
     `<sheetData><row r="1" ht="30" customHeight="1">${headerCellsXml}</row>${dataRowsXml.join('')}</sheetData>` +
     `<autoFilter ref="A1:${lastCol}1"/>` +
-    `<dataValidations count="${dataValidations.length}">${dataValidations.join('')}</dataValidations>` +
+    (dataValidations.length > 0
+      ? `<dataValidations count="${dataValidations.length}">${dataValidations.join('')}</dataValidations>`
+      : '') +
     `</worksheet>`;
 
   const stylesXml =
@@ -159,7 +202,7 @@ export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promi
   const workbookXml =
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-    `<sheets><sheet name="${TEAM_IMPORT_WORKSHEET_NAME}" sheetId="1" r:id="rId1"/></sheets>` +
+    `<sheets><sheet name="${escapeXml(opts.worksheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
     `</workbook>`;
 
   const contentTypesXml =
@@ -196,9 +239,7 @@ export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promi
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
-export async function downloadTeamImportTemplate(): Promise<void> {
-  await yieldPaint();
-  const bytes = await generateTeamImportTemplateBuffer();
+function triggerXlsxDownload(bytes: Uint8Array, fileName: string): void {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   const blob = new Blob([copy.buffer], {
@@ -207,11 +248,63 @@ export async function downloadTeamImportTemplate(): Promise<void> {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = TEAM_IMPORT_FILE_NAME;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+  return buildFormattedTemplateBuffer({
+    worksheetName: TEAM_IMPORT_WORKSHEET_NAME,
+    headers: TEAM_IMPORT_HEADERS,
+    columnSpecs: TEAM_IMPORT_COLUMN_SPECS,
+    rowCapacity,
+    extraValidations: (lastRow) => [
+      `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Team Role" prompt="Choose Leader or Member (1 Leader per Team ID)" errorTitle="Invalid Role" error="Role must be Leader or Member." sqref="L2:L${lastRow}"><formula1>&quot;Leader,Member&quot;</formula1></dataValidation>`,
+      `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Enter semester number from 1 to 10 (e.g. 6)" errorTitle="Invalid Semester" error="Semester must be a whole number from 1 to 10." sqref="E2:E${lastRow}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`,
+    ],
+  });
+}
+
+export async function downloadTeamImportTemplate(): Promise<void> {
+  await yieldPaint();
+  const bytes = await generateTeamImportTemplateBuffer();
+  triggerXlsxDownload(bytes, TEAM_IMPORT_FILE_NAME);
+}
+
+export async function generateVolunteerImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+  return buildFormattedTemplateBuffer({
+    worksheetName: VOLUNTEER_IMPORT_WORKSHEET_NAME,
+    headers: VOLUNTEER_IMPORT_HEADERS,
+    columnSpecs: VOLUNTEER_COLUMN_SPECS,
+    rowCapacity,
+    extraValidations: (lastRow) => [
+      `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Enter semester number from 1 to 10 (e.g. 6)" errorTitle="Invalid Semester" error="Semester must be a whole number from 1 to 10." sqref="F2:F${lastRow}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`,
+    ],
+  });
+}
+
+export async function downloadVolunteerImportTemplate(): Promise<void> {
+  await yieldPaint();
+  const bytes = await generateVolunteerImportTemplateBuffer();
+  triggerXlsxDownload(bytes, VOLUNTEER_IMPORT_FILE_NAME);
+}
+
+export async function generateJudgeImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+  return buildFormattedTemplateBuffer({
+    worksheetName: JUDGE_IMPORT_WORKSHEET_NAME,
+    headers: JUDGE_IMPORT_HEADERS,
+    columnSpecs: JUDGE_COLUMN_SPECS,
+    rowCapacity,
+  });
+}
+
+export async function downloadJudgeImportTemplate(): Promise<void> {
+  await yieldPaint();
+  const bytes = await generateJudgeImportTemplateBuffer();
+  triggerXlsxDownload(bytes, JUDGE_IMPORT_FILE_NAME);
 }
 
 export type ExcelParseStage = 'reading' | 'parsing' | 'validating';
@@ -220,6 +313,18 @@ export interface ParsedWorkbookResult {
   fatalError: string | null;
   rawRows: RawSheetImportRow[];
   analysis: TeamImportAnalysis | null;
+}
+
+export interface ParsedVolunteerWorkbookResult {
+  fatalError: string | null;
+  rawRows: RawGenericSheetRow<VolunteerImportHeader>[];
+  analysis: VolunteerImportAnalysis | null;
+}
+
+export interface ParsedJudgeWorkbookResult {
+  fatalError: string | null;
+  rawRows: RawGenericSheetRow<JudgeImportHeader>[];
+  analysis: JudgeImportAnalysis | null;
 }
 
 function readCellText(cell: { t?: string; v?: unknown; w?: string } | undefined): string {
@@ -235,20 +340,23 @@ function readCellText(cell: { t?: string; v?: unknown; w?: string } | undefined)
   return String(cell.w ?? cell.v).trim();
 }
 
-export async function parseTeamsExcelBuffer(
+async function readGenericSheetBuffer<H extends string>(
   buffer: ArrayBuffer | Uint8Array,
+  expectedSheetName: string,
+  expectedFileName: string,
+  headers: readonly H[],
+  entityPluralLabel: string,
   onStage?: (stage: ExcelParseStage) => void,
-  existing?: ExistingImportContext,
-): Promise<ParsedWorkbookResult> {
+): Promise<{ fatalError: string | null; rawRows: RawGenericSheetRow<H>[]; rawHeaderNames: string[] }> {
   const byteLen = buffer.byteLength;
   if (byteLen === 0) {
-    return { fatalError: 'The uploaded Excel file is empty.', rawRows: [], analysis: null };
+    return { fatalError: 'The uploaded Excel file is empty.', rawRows: [], rawHeaderNames: [] };
   }
   if (byteLen > MAX_IMPORT_FILE_BYTES) {
     return {
       fatalError: 'The uploaded Excel file exceeds the 5 MB size limit.',
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
@@ -259,11 +367,11 @@ export async function parseTeamsExcelBuffer(
     return {
       fatalError: 'Could not read workbook. Ensure you uploaded a valid, uncorrupted .xlsx file.',
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
-  const XLSX = await import('xlsx');
 
+  const XLSX = await import('xlsx');
   let wb: ReturnType<typeof XLSX.read>;
   try {
     wb = XLSX.read(buffer, { type: 'array', cellFormula: true, cellNF: true });
@@ -271,49 +379,45 @@ export async function parseTeamsExcelBuffer(
     return {
       fatalError: 'Could not read workbook. Ensure you uploaded a valid, uncorrupted .xlsx file.',
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
   if (!wb.SheetNames || wb.SheetNames.length === 0) {
-    return {
-      fatalError: 'The uploaded workbook contains no worksheets.',
-      rawRows: [],
-      analysis: null,
-    };
+    return { fatalError: 'The uploaded workbook contains no worksheets.', rawRows: [], rawHeaderNames: [] };
   }
 
   if (wb.SheetNames.length > 1) {
     return {
-      fatalError: `Unsupported workbook structure: expected 1 worksheet named "${TEAM_IMPORT_WORKSHEET_NAME}", found ${wb.SheetNames.length}.`,
+      fatalError: `Unsupported workbook structure: expected 1 worksheet named "${expectedSheetName}", found ${wb.SheetNames.length}.`,
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
   const sheetName = wb.SheetNames[0];
-  if (sheetName.trim() !== TEAM_IMPORT_WORKSHEET_NAME) {
+  if (sheetName.trim() !== expectedSheetName) {
     return {
-      fatalError: `Invalid worksheet name "${sheetName}". Download and use the latest ${TEAM_IMPORT_FILE_NAME} template ("${TEAM_IMPORT_WORKSHEET_NAME}").`,
+      fatalError: `Invalid worksheet name "${sheetName}". Download and use the official ${expectedFileName} template ("${expectedSheetName}").`,
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
   const sheet = wb.Sheets[sheetName];
   if (!sheet || !sheet['!ref']) {
     return {
-      fatalError: 'The "Teams" worksheet is empty.',
+      fatalError: `The "${expectedSheetName}" worksheet is empty.`,
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
   if (Array.isArray(sheet['!merges']) && sheet['!merges'].length > 0) {
     return {
-      fatalError: 'Merged cells are not supported in bulk team registration workbooks.',
+      fatalError: 'Merged cells are not supported in bulk registration workbooks.',
       rawRows: [],
-      analysis: null,
+      rawHeaderNames: [],
     };
   }
 
@@ -321,7 +425,7 @@ export async function parseTeamsExcelBuffer(
   await yieldPaint();
 
   const range = XLSX.utils.decode_range(sheet['!ref']);
-  const headerToCol = new Map<TeamImportHeader, number>();
+  const headerToCol = new Map<H, number>();
   const duplicateHeaders: string[] = [];
   const rawHeaderNames: string[] = [];
 
@@ -330,9 +434,7 @@ export async function parseTeamsExcelBuffer(
     const headerVal = readCellText(sheet[addr] as { t?: string; v?: unknown; w?: string } | undefined);
     if (!headerVal) continue;
     rawHeaderNames.push(headerVal);
-    const matched = TEAM_IMPORT_HEADERS.find(
-      (h) => h.toLowerCase() === headerVal.trim().toLowerCase(),
-    );
+    const matched = headers.find((h) => h.toLowerCase() === headerVal.trim().toLowerCase());
     if (matched) {
       if (headerToCol.has(matched)) {
         duplicateHeaders.push(matched);
@@ -346,31 +448,26 @@ export async function parseTeamsExcelBuffer(
     return {
       fatalError: `Duplicate column header(s) detected: ${duplicateHeaders.join(', ')}.`,
       rawRows: [],
-      analysis: null,
+      rawHeaderNames,
     };
   }
 
-  const missingHeaders = TEAM_IMPORT_HEADERS.filter((h) => !headerToCol.has(h));
+  const missingHeaders = headers.filter((h) => !headerToCol.has(h));
   if (missingHeaders.length > 0) {
-    const looksLegacy = rawHeaderNames.some((h) =>
-      ['teamname', 'studentcode', 'isleader'].includes(h.toLowerCase()),
-    );
     return {
-      fatalError: looksLegacy
-        ? `Outdated spreadsheet template detected. Missing required headers: ${missingHeaders.join(', ')}. Please download ${TEAM_IMPORT_FILE_NAME}.`
-        : `Missing required column header(s): ${missingHeaders.join(', ')}.`,
+      fatalError: `Missing required column header(s): ${missingHeaders.join(', ')}. Ensure you use ${expectedFileName}.`,
       rawRows: [],
-      analysis: null,
+      rawHeaderNames,
     };
   }
 
-  const rawRows: RawSheetImportRow[] = [];
+  const rawRows: RawGenericSheetRow<H>[] = [];
   for (let r = 1; r <= range.e.r; r += 1) {
-    const values = {} as Record<TeamImportHeader, string>;
-    const formulaColumns: TeamImportHeader[] = [];
+    const values = {} as Record<H, string>;
+    const formulaColumns: H[] = [];
     let hasAnyValue = false;
 
-    for (const header of TEAM_IMPORT_HEADERS) {
+    for (const header of headers) {
       const colIdx = headerToCol.get(header)!;
       const addr = XLSX.utils.encode_cell({ r, c: colIdx });
       const cell = sheet[addr] as { t?: string; v?: unknown; w?: string; f?: string } | undefined;
@@ -388,9 +485,9 @@ export async function parseTeamsExcelBuffer(
     if (!hasAnyValue) continue;
     if (rawRows.length >= MAX_IMPORT_ROWS) {
       return {
-        fatalError: `Maximum row limit (${MAX_IMPORT_ROWS} participants per import) exceeded.`,
+        fatalError: `Maximum row limit (${MAX_IMPORT_ROWS} ${entityPluralLabel} per import) exceeded.`,
         rawRows: [],
-        analysis: null,
+        rawHeaderNames,
       };
     }
 
@@ -403,14 +500,42 @@ export async function parseTeamsExcelBuffer(
 
   if (rawRows.length === 0) {
     return {
-      fatalError: 'No participant rows found in the "Teams" worksheet.',
+      fatalError: `No ${entityPluralLabel} rows found in the "${expectedSheetName}" worksheet.`,
+      rawRows: [],
+      rawHeaderNames,
+    };
+  }
+
+  return { fatalError: null, rawRows, rawHeaderNames };
+}
+
+export async function parseTeamsExcelBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: ExistingImportContext,
+): Promise<ParsedWorkbookResult> {
+  const res = await readGenericSheetBuffer<TeamImportHeader>(
+    buffer,
+    TEAM_IMPORT_WORKSHEET_NAME,
+    TEAM_IMPORT_FILE_NAME,
+    TEAM_IMPORT_HEADERS,
+    'participant',
+    onStage,
+  );
+  if (res.fatalError) {
+    const looksLegacy = res.rawHeaderNames.some((h) =>
+      ['teamname', 'studentcode', 'isleader'].includes(h.toLowerCase()),
+    );
+    return {
+      fatalError: looksLegacy
+        ? `Outdated spreadsheet template detected. Please download ${TEAM_IMPORT_FILE_NAME}.`
+        : res.fatalError,
       rawRows: [],
       analysis: null,
     };
   }
-
-  const analysis = groupAndValidateRawRows(rawRows, existing);
-  return { fatalError: null, rawRows, analysis };
+  const analysis = groupAndValidateRawRows(res.rawRows as RawSheetImportRow[], existing);
+  return { fatalError: null, rawRows: res.rawRows as RawSheetImportRow[], analysis };
 }
 
 export async function parseTeamsExcel(
@@ -429,6 +554,82 @@ export async function parseTeamsExcel(
   await yieldPaint();
   const buffer = await file.arrayBuffer();
   return parseTeamsExcelBuffer(buffer, onStage, existing);
+}
+
+export async function parseVolunteersExcelBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: VolunteerImportContext,
+): Promise<ParsedVolunteerWorkbookResult> {
+  const res = await readGenericSheetBuffer<VolunteerImportHeader>(
+    buffer,
+    VOLUNTEER_IMPORT_WORKSHEET_NAME,
+    VOLUNTEER_IMPORT_FILE_NAME,
+    VOLUNTEER_IMPORT_HEADERS,
+    'volunteer',
+    onStage,
+  );
+  if (res.fatalError) {
+    return { fatalError: res.fatalError, rawRows: [], analysis: null };
+  }
+  const analysis = validateVolunteerRows(res.rawRows, existing);
+  return { fatalError: null, rawRows: res.rawRows, analysis };
+}
+
+export async function parseVolunteersExcel(
+  file: File,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: VolunteerImportContext,
+): Promise<ParsedVolunteerWorkbookResult> {
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    return {
+      fatalError: 'Only .xlsx Excel workbooks are accepted. Use the official volunteer template.',
+      rawRows: [],
+      analysis: null,
+    };
+  }
+  onStage?.('reading');
+  await yieldPaint();
+  const buffer = await file.arrayBuffer();
+  return parseVolunteersExcelBuffer(buffer, onStage, existing);
+}
+
+export async function parseJudgesExcelBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: JudgeImportContext,
+): Promise<ParsedJudgeWorkbookResult> {
+  const res = await readGenericSheetBuffer<JudgeImportHeader>(
+    buffer,
+    JUDGE_IMPORT_WORKSHEET_NAME,
+    JUDGE_IMPORT_FILE_NAME,
+    JUDGE_IMPORT_HEADERS,
+    'judge',
+    onStage,
+  );
+  if (res.fatalError) {
+    return { fatalError: res.fatalError, rawRows: [], analysis: null };
+  }
+  const analysis = validateJudgeRows(res.rawRows, existing);
+  return { fatalError: null, rawRows: res.rawRows, analysis };
+}
+
+export async function parseJudgesExcel(
+  file: File,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: JudgeImportContext,
+): Promise<ParsedJudgeWorkbookResult> {
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    return {
+      fatalError: 'Only .xlsx Excel workbooks are accepted. Use the official judge template.',
+      rawRows: [],
+      analysis: null,
+    };
+  }
+  onStage?.('reading');
+  await yieldPaint();
+  const buffer = await file.arrayBuffer();
+  return parseJudgesExcelBuffer(buffer, onStage, existing);
 }
 
 export function formatIssuesForDisplay(issues: ImportIssue[]): ImportIssue[] {

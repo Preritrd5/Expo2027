@@ -16,13 +16,17 @@ export function getCurrentPathname(): string {
 
 export function navigate(to: string, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return;
-  const target = normalizePathname(to);
-  const current = getCurrentPathname();
-  if (target !== current) {
+  const qIndex = to.indexOf('?');
+  const rawPath = qIndex >= 0 ? to.slice(0, qIndex) : to;
+  const rawSearch = qIndex >= 0 ? to.slice(qIndex) : '';
+  const targetPath = normalizePathname(rawPath);
+  const targetFull = `${targetPath}${rawSearch}`;
+  const currentFull = `${getCurrentPathname()}${window.location.search}`;
+  if (targetFull !== currentFull) {
     if (options?.replace) {
-      window.history.replaceState(null, '', target);
+      window.history.replaceState(null, '', targetFull);
     } else {
-      window.history.pushState(null, '', target);
+      window.history.pushState(null, '', targetFull);
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
   }

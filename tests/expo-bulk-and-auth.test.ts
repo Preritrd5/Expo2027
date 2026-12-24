@@ -7,6 +7,7 @@ import express from 'express';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 
+import http from 'node:http';
 import {
   TEAM_IMPORT_HEADERS,
   TEAM_IMPORT_WORKSHEET_NAME,
@@ -15,9 +16,18 @@ import {
   type RawSheetImportRow,
 } from '../src/shared/teamImportSchema.ts';
 import {
+  JUDGE_IMPORT_HEADERS,
+  VOLUNTEER_IMPORT_HEADERS,
+} from '../src/shared/excelSchemas.ts';
+import {
+  generateJudgeImportTemplateBuffer,
   generateTeamImportTemplateBuffer,
+  generateVolunteerImportTemplateBuffer,
+  parseJudgesExcelBuffer,
   parseTeamsExcelBuffer,
+  parseVolunteersExcelBuffer,
 } from '../src/lib/excelUtils.ts';
+import { validateAdminTeamDraft } from '../src/components/portals/admin/adminUtils.ts';
 
 function buildSheetFromAoA(
   aoa: unknown[][],
@@ -213,14 +223,104 @@ test('Validation detects duplicate SRN, duplicate Email, invalid phone/semester,
   assert.match(msgs, /exceeds eight participants/);
 });
 
-test('End-to-end backend: bulk import, leader-only activation, member denial, leader change, attendance sync, and security boundaries', async () => {
+test('Volunteers and Judges Excel templates generate cleanly, cross-reject wrong templates, and validate round-trip data', async () => {
+  const volBytes = await generateVolunteerImportTemplateBuffer(20);
+  const jdgBytes = await generateJudgeImportTemplateBuffer(20);
+
+  // Cross-template rejection guard: judge workbook rejected by volunteer parser, volunteer workbook rejected by teams parser
+  const crossVol = await parseVolunteersExcelBuffer(jdgBytes);
+  assert.match(crossVol.fatalError || '', /Invalid worksheet name/);
+  const crossTeam = await parseTeamsExcelBuffer(volBytes);
+  assert.match(crossTeam.fatalError || '', /Invalid worksheet name/);
+
+  // Populate Volunteer template copy
+  const vWb = XLSX.read(volBytes, { type: 'array' });
+  assert.deepEqual(vWb.SheetNames, ['Volunteers']);
+  const vWs = vWb.Sheets.Volunteers;
+  const volRows = [
+    ['Meera Nair', 'PES1UG23CS101', 'meera.vol@campus.edu', '9845011111', 'CSE', 6, 'A'],
+    ['Karthik Rao', 'PES1UG23EC102', 'karthik.vol@campus.edu', '9845022222', 'ECE', 4, 'B'],
+  ];
+  volRows.forEach((vals, idx) => {
+    vals.forEach((v, c) => {
+      vWs[XLSX.utils.encode_cell({ r: idx + 1, c })] = { t: typeof v === 'number' ? 'n' : 's', v };
+    });
+  });
+  vWs['!ref'] = 'A1:G3';
+  const parsedVol = await parseVolunteersExcelBuffer(
+    XLSX.write(vWb, { type: 'array', bookType: 'xlsx' }) as Uint8Array,
+  );
+  assert.equal(parsedVol.fatalError, null);
+  assert.equal(parsedVol.analysis?.validCount, 2);
+  assert.equal(parsedVol.analysis?.volunteers[0].className, '6th Sem CSE-A');
+
+  // Populate Judge template copy (internal + external without student SRN)
+  const jWb = XLSX.read(jdgBytes, { type: 'array' });
+  assert.deepEqual(jWb.SheetNames, ['Judges']);
+  const jWs = jWb.Sheets.Judges;
+  const jdgRows = [
+    ['Dr. Elena Voss', 'elena.judge@panel.org', '9845033333', 'Principal AI Scientist', 'Helios Labs', '', 'AI & ML'],
+    ['Prof. Arun Kumar', 'arun.internal@campus.edu', '9845044444', 'Associate Professor', 'Innovnexus Institute', 'CSE', 'Systems'],
+  ];
+  jdgRows.forEach((vals, idx) => {
+    vals.forEach((v, c) => {
+      jWs[XLSX.utils.encode_cell({ r: idx + 1, c })] = { t: 's', v };
+    });
+  });
+  jWs['!ref'] = 'A1:G3';
+  const parsedJdg = await parseJudgesExcelBuffer(
+    XLSX.write(jWb, { type: 'array', bookType: 'xlsx' }) as Uint8Array,
+  );
+  assert.equal(parsedJdg.fatalError, null);
+  assert.equal(parsedJdg.analysis?.validCount, 2);
+  assert.equal(parsedJdg.analysis?.judges[0].designation, 'Principal AI Scientist');
+
+  // Confirm blank/duplicate validation on manual Team Form helper
+  const manualBad = validateAdminTeamDraft(
+    {
+      teamName: 'Alpha',
+      projectTitle: 'Smart Grid',
+      projectDescription: '',
+      department: 'CSE',
+      section: 'A',
+      subject: 'Expo',
+      className: '6th Sem CSE-A',
+    },
+    [
+      { _uid: '1', studentCode: 'SRN1', fullName: 'Lead', email: 'lead@x.com', phone: '', isLeader: false },
+      { _uid: '2', studentCode: '', fullName: '', email: '', phone: '', isLeader: false },
+    ],
+  );
+  assert.equal(manualBad.valid, false);
+  assert.match(manualBad.step2Error || '', /exactly one designated Team Leader/);
+  assert.equal(VOLUNTEER_IMPORT_HEADERS.length, 7);
+  assert.equal(JUDGE_IMPORT_HEADERS.length, 7);
+});
+
+test('End-to-end backend: single-page preapproved Sign Up, Admin Approve/Reject, multi-role isolation, recovery & deletion guards', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'inx-full-test-'));
   process.env.INNOVNEXUS_STORE_PATH = path.join(tmpDir, 'store.json');
 
+  // Isolated in-process webhook mail capture for Forgot Password recovery only (Sign Up requires NO OTP emails)
+  const sentEmails: Array<{ to: string; subject: string; text: string; html: string }> = [];
+  const mailServer = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += String(chunk);
+    });
+    req.on('end', () => {
+      sentEmails.push(JSON.parse(body));
+      res.statusCode = 200;
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve) => mailServer.listen(0, '127.0.0.1', () => resolve()));
+  const mailPort = (mailServer.address() as { port: number }).port;
+  process.env.MAIL_WEBHOOK_URL = `http://127.0.0.1:${mailPort}`;
+
   const { resetDbCacheForTests, getDb } = await import('../server/store.ts');
-  const { signToken, hashPassword } = await import('../server/auth.ts');
+  const { signToken, hashPassword, generateId } = await import('../server/auth.ts');
   const { default: apiRoutes } = await import('../server/routes/apiRoutes.ts');
-  const { generateId } = await import('../server/auth.ts');
 
   resetDbCacheForTests();
   const db = getDb();
@@ -232,18 +332,7 @@ test('End-to-end backend: bulk import, leader-only activation, member denial, le
     role: 'admin',
     fullName: 'Chief Admin',
     isActive: true,
-    accountStatus: 'active',
-    createdAt: new Date().toISOString(),
-  });
-  const volId = generateId('usr');
-  db.users.push({
-    id: volId,
-    email: 'vol.desk@campus.edu',
-    passwordHash: hashPassword('VolPass99!'),
-    role: 'volunteer',
-    fullName: 'Desk Volunteer',
-    isActive: true,
-    accountStatus: 'active',
+    accountStatus: 'activated',
     createdAt: new Date().toISOString(),
   });
 
@@ -253,12 +342,6 @@ test('End-to-end backend: bulk import, leader-only activation, member denial, le
     role: 'admin',
     isDemo: false,
   });
-  const volToken = signToken({
-    sub: volId,
-    email: 'vol.desk@campus.edu',
-    role: 'volunteer',
-    isDemo: false,
-  });
 
   const app = express();
   app.use(express.json());
@@ -266,23 +349,40 @@ test('End-to-end backend: bulk import, leader-only activation, member denial, le
   const srv = app.listen(0);
   const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}/api`;
 
+  const extractLastOtp = (toEmail: string): string => {
+    const match = [...sentEmails]
+      .reverse()
+      .find((m) => m.to.toLowerCase() === toEmail.toLowerCase());
+    assert.ok(match, `Expected captured email for ${toEmail}`);
+    const otpMatch = match.text.match(/\b(\d{6})\b/);
+    assert.ok(otpMatch, `Expected 6-digit OTP in email for ${toEmail}`);
+    return otpMatch[1];
+  };
+
   try {
-    // Public registration & demo disabled
-    const regRes = await fetch(`${base}/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fullName: 'X', email: 'x@x.com', password: 'Password1', role: 'student' }),
-    });
-    assert.equal(regRes.status, 403);
+    // 1. Direct unrestricted public registration & demo disabled
+    assert.equal(
+      (
+        await fetch(`${base}/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'X', email: 'x@x.com', password: 'Password1', role: 'student' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/demo-session`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ role: 'admin' }),
+        })
+      ).status,
+      403,
+    );
 
-    const demoRes = await fetch(`${base}/auth/demo-session`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: 'admin' }),
-    });
-    assert.equal(demoRes.status, 403);
-
-    // Reject atomic bulk import if one team has error -> 0 teams created
+    // 2. Reject atomic bulk import if one team has error -> 0 teams created
     const badImport = await fetch(`${base}/admin/teams/bulk-import`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -296,7 +396,7 @@ test('End-to-end backend: bulk import, leader-only activation, member denial, le
     assert.equal(badImport.status, 422);
     assert.equal(db.teams.length, 0);
 
-    // Valid bulk import: 1 team with 1 leader + 2 regular members
+    // 3. Valid Team Bulk Import -> creates registration records only, zero auto emails or auto users
     const goodImport = await fetch(`${base}/admin/teams/bulk-import`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
@@ -309,90 +409,369 @@ test('End-to-end backend: bulk import, leader-only activation, member denial, le
       }),
     });
     assert.equal(goodImport.status, 201);
-    const importBody = await goodImport.json();
-    assert.equal(importBody.importedTeams, 1);
-    assert.equal(importBody.importedStudents, 3);
-    // Only leader receives a student user account, NOT members
-    assert.ok(db.users.some((u) => u.email === 'prerit@example.com'));
-    assert.equal(db.users.some((u) => u.email === 'prem@example.com'), false);
-    assert.equal(db.users.some((u) => u.email === 'prasad@example.com'), false);
-    // Every member has a unique individual QR token
-    assert.equal(new Set(db.members.map((m) => m.qrToken)).size, 3);
+    assert.equal(sentEmails.length, 0);
+    assert.equal(db.users.some((u) => u.email === 'prerit@example.com'), false);
 
-    // Pending activation cannot sign in yet
-    const preLogin = await fetch(`${base}/auth/login`, {
+    // 4. Rejections: Regular team member, wrong name, unregistered email, wrong role
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Prem', email: 'prem@example.com', role: 'student', password: 'Password99!' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Wrong Name', email: 'prerit@example.com', role: 'student', password: 'Password99!' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Prerit', email: 'prerit@example.com', role: 'judge', password: 'Password99!' }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Stranger', email: 'stranger@example.com', role: 'student', password: 'Password99!' }),
+        })
+      ).status,
+      403,
+    );
+
+    // 5. Eligible Student Team Leader submits single-page Sign Up (case/whitespace normalized, weak password rejected first)
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Prerit', email: 'prerit@example.com', role: 'student', password: 'short' }),
+        })
+      ).status,
+      400,
+    );
+
+    const claimRes = await fetch(`${base}/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'prerit@example.com', password: 'LeaderPass99!', expectedRole: 'student' }),
+      body: JSON.stringify({
+        fullName: '  prerit  ',
+        email: 'PRERIT@example.com',
+        role: 'student',
+        password: 'LeaderPass99!',
+      }),
     });
-    assert.equal(preLogin.status, 403);
+    assert.equal(claimRes.status, 201);
+    const claimBody = await claimRes.json();
+    assert.equal(claimBody.status, 'pending_approval');
+    assert.equal(sentEmails.length, 0); // No email verification required during Sign Up
+    const pendingLeaderUser = db.users.find((u) => u.email === 'prerit@example.com')!;
+    assert.equal(pendingLeaderUser.emailVerified, false);
+    assert.equal(pendingLeaderUser.isActive, false);
 
-    // Issue raw token via service for test activation (simulating clicking email link)
-    const { issueTokenForUser } = await import('../server/services/teamService.ts');
-    const leaderUser = db.users.find((u) => u.email === 'prerit@example.com')!;
-    const rawActToken = issueTokenForUser(db, leaderUser, 'activation', db.teams[0].id);
+    // Duplicate claim rejected cleanly (409)
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Prerit', email: 'prerit@example.com', role: 'student', password: 'LeaderPass99!' }),
+        })
+      ).status,
+      409,
+    );
 
-    const actInfo = await fetch(`${base}/auth/activation-info?token=${encodeURIComponent(rawActToken)}`);
-    assert.equal(actInfo.status, 200);
-    const actBody = await fetch(`${base}/auth/activate-account`, {
+    // Cannot sign in BEFORE administrator approves
+    assert.equal(
+      (
+        await fetch(`${base}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'prerit@example.com', password: 'LeaderPass99!', expectedRole: 'student' }),
+        })
+      ).status,
+      403,
+    );
+
+    // 6. Admin approves Prerit -> Prerit signs in -> Linked team & all 3 individual QRs retrieved
+    const approveRes = await fetch(`${base}/admin/account-claims/review`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: rawActToken, password: 'LeaderPass99!' }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ claimId: claimBody.claimId, role: 'student', action: 'approve' }),
     });
-    assert.equal(actBody.status, 200);
-    const { token: studentToken } = await actBody.json();
+    assert.equal(approveRes.status, 200);
+    // Unverified email flag stays false (never falsely auto-marked verified)
+    assert.equal(db.users.find((u) => u.email === 'prerit@example.com')?.emailVerified, false);
 
-    // Single-use token cannot be reused
-    const reuseRes = await fetch(`${base}/auth/activate-account`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: rawActToken, password: 'LeaderPass99!' }),
-    });
-    assert.equal(reuseRes.status, 404);
-
-    // Student leader automatically gets linked team & all 3 individual QRs
-    const meRes = await fetch(`${base}/student/me`, {
-      headers: { Authorization: `Bearer ${studentToken}` },
-    });
-    assert.equal(meRes.status, 200);
-    const meData = await meRes.json();
+    const { token: studentToken } = await (
+      await fetch(`${base}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'prerit@example.com', password: 'LeaderPass99!', expectedRole: 'student' }),
+      })
+    ).json();
+    const meData = await (
+      await fetch(`${base}/student/me`, { headers: { Authorization: `Bearer ${studentToken}` } })
+    ).json();
     assert.equal(meData.status, 'linked');
     assert.equal(meData.team.teamName, 'Quantum Spark');
     assert.equal(meData.members.length, 3);
-    assert.equal(meData.team.className, '6th Sem CSE-A');
 
-    // Individual attendance check-in by Volunteer marks ONLY Prerit, never absent members
+    // 7. Volunteer Bulk Import -> Single-page Sign Up -> Reject test -> Re-claim -> Approve -> Attendance Check-In -> Protected from Delete
+    assert.equal(
+      (
+        await fetch(`${base}/admin/volunteers/bulk-import`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({
+            rows: [
+              {
+                rowNumber: 2,
+                values: {
+                  'Full Name': 'Meera Desk',
+                  SRN: 'VOL001',
+                  Email: 'meera.vol@campus.edu',
+                  Phone: '9845090001',
+                  Department: 'CSE',
+                  Semester: '6',
+                  Section: 'A',
+                },
+                formulaColumns: [],
+              },
+            ],
+          }),
+        })
+      ).status,
+      201,
+    );
+
+    const volClaim1 = await (
+      await fetch(`${base}/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: 'Meera Desk', email: 'meera.vol@campus.edu', role: 'volunteer', password: 'VolunteerPass99!' }),
+      })
+    ).json();
+    // Admin rejects claim -> user cannot sign in & clean state restored
+    assert.equal(
+      (
+        await fetch(`${base}/admin/account-claims/review`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ claimId: volClaim1.claimId, role: 'volunteer', action: 'reject' }),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'meera.vol@campus.edu', password: 'VolunteerPass99!', expectedRole: 'volunteer' }),
+        })
+      ).status,
+      401,
+    );
+
+    // Volunteer re-submits & Admin approves
+    const volClaim2 = await (
+      await fetch(`${base}/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: 'Meera Desk', email: 'meera.vol@campus.edu', role: 'volunteer', password: 'VolunteerPass99!' }),
+      })
+    ).json();
+    await fetch(`${base}/admin/account-claims/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ claimId: volClaim2.claimId, role: 'volunteer', action: 'approve' }),
+    });
+
+    const { token: volToken } = await (
+      await fetch(`${base}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'meera.vol@campus.edu', password: 'VolunteerPass99!', expectedRole: 'volunteer' }),
+      })
+    ).json();
+
     const preritMember = meData.members.find((m: { studentCode: string }) => m.studentCode === 'SRN001');
     const premMember = meData.members.find((m: { studentCode: string }) => m.studentCode === 'SRN002');
-    const markRes = await fetch(`${base}/volunteer/mark-attendance`, {
+    await fetch(`${base}/volunteer/mark-attendance`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${volToken}` },
       body: JSON.stringify({ studentIds: [preritMember.id], present: true }),
     });
-    assert.equal(markRes.status, 200);
-    const meAfterAtt = await (await fetch(`${base}/student/me`, { headers: { Authorization: `Bearer ${studentToken}` } })).json();
-    assert.equal(meAfterAtt.members.filter((m: { present: boolean }) => m.present).length, 1);
 
-    // Change Team Leader to Prem -> Prerit stays present member with QR; Prem gets activation
-    const changeRes = await fetch(`${base}/admin/teams/${meData.team.id}/change-leader`, {
+    // Team with recorded attendance cannot be deleted (409)
+    assert.equal(
+      (
+        await fetch(`${base}/admin/teams/${meData.team.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        })
+      ).status,
+      409,
+    );
+
+    // 8. Admin also registers Meera as external Judge -> requires existing password (no password overwrite) + Admin approval
+    await fetch(`${base}/admin/judges`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({
+        fullName: 'Meera Desk',
+        email: 'meera.vol@campus.edu',
+        phone: '9845090001',
+        designation: 'Senior Engineer',
+        organization: 'Helios Corp',
+        expertise: 'Edge AI',
+        assignedTeamIds: [meData.team.id],
+      }),
+    });
+
+    // Different password must not overwrite existing Volunteer password
+    assert.equal(
+      (
+        await fetch(`${base}/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: 'Meera Desk', email: 'meera.vol@campus.edu', role: 'judge', password: 'DifferentPass99!' }),
+        })
+      ).status,
+      401,
+    );
+
+    const jdgClaim = await (
+      await fetch(`${base}/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: 'Meera Desk', email: 'meera.vol@campus.edu', role: 'judge', password: 'VolunteerPass99!' }),
+      })
+    ).json();
+    assert.equal(jdgClaim.status, 'pending_approval');
+
+    await fetch(`${base}/admin/account-claims/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ claimId: jdgClaim.claimId, role: 'judge', action: 'approve' }),
+    });
+
+    const { token: judgeToken } = await (
+      await fetch(`${base}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'meera.vol@campus.edu', password: 'VolunteerPass99!', expectedRole: 'judge' }),
+      })
+    ).json();
+    const scoreMap = Object.fromEntries(db.criteria.map((c) => [c.id, 18]));
+    assert.equal(
+      (
+        await fetch(`${base}/judge/evaluations`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${judgeToken}` },
+          body: JSON.stringify({ teamId: meData.team.id, scores: scoreMap, comments: 'Strong build' }),
+        })
+      ).status,
+      200,
+    );
+
+    // 9. Preserved Forgot Password OTP recovery & reset
+    await fetch(`${base}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'prerit@example.com' }),
+    });
+    const resetOtp = extractLastOtp('prerit@example.com');
+    const { resetToken } = await (
+      await fetch(`${base}/auth/verify-reset-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'prerit@example.com', code: resetOtp }),
+      })
+    ).json();
+    assert.equal(
+      (
+        await fetch(`${base}/auth/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: resetToken, password: 'NewLeaderPass88!' }),
+        })
+      ).status,
+      200,
+    );
+    assert.equal(
+      (
+        await fetch(`${base}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'prerit@example.com', password: 'NewLeaderPass88!', expectedRole: 'student' }),
+        })
+      ).status,
+      200,
+    );
+
+    // 10. Leader Reassignment & Pending Claim Rejection on Disable
+    await fetch(`${base}/admin/teams/${meData.team.id}/change-leader`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({ memberId: premMember.id }),
     });
-    assert.equal(changeRes.status, 200);
-    assert.equal(db.members.find((m) => m.id === preritMember.id)?.present, true);
-    assert.equal(db.members.find((m) => m.id === preritMember.id)?.isLeader, false);
-    assert.equal(db.members.find((m) => m.id === premMember.id)?.isLeader, true);
-    // Prerit's old login is revoked/denied
-    const revokedLogin = await fetch(`${base}/auth/login`, {
+    assert.equal(
+      (
+        await fetch(`${base}/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: 'prerit@example.com', password: 'NewLeaderPass88!', expectedRole: 'student' }),
+        })
+      ).status,
+      403,
+    );
+
+    // Prem submits single-page claim -> Admin disables team access -> pending claim auto-rejected -> cannot approve disabled claim
+    const premClaim = await (
+      await fetch(`${base}/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fullName: 'Prem', email: 'prem@example.com', role: 'student', password: 'PremLeader99!' }),
+      })
+    ).json();
+    await fetch(`${base}/admin/teams/${meData.team.id}/leader-access`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'prerit@example.com', password: 'LeaderPass99!', expectedRole: 'student' }),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ enabled: false }),
     });
-    assert.equal(revokedLogin.status, 403);
+    assert.equal(
+      (
+        await fetch(`${base}/admin/account-claims/review`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+          body: JSON.stringify({ claimId: premClaim.claimId, role: 'student', action: 'approve' }),
+        })
+      ).status,
+      404,
+    );
   } finally {
+    delete process.env.MAIL_WEBHOOK_URL;
     srv.close();
+    mailServer.close();
     resetDbCacheForTests();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+

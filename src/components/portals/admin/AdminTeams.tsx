@@ -108,6 +108,7 @@ export const AdminTeams: React.FC<{
       if (!controller.signal.aborted) {
         setTeams(tRes.teams);
         setRooms(rRes.rooms);
+        setDetailsTeam((prev) => (prev ? tRes.teams.find((t) => t.id === prev.id) ?? null : null));
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -394,7 +395,7 @@ export const AdminTeams: React.FC<{
       });
       onToast(
         'success',
-        `Assigned ${res.newLeader.fullName} as Team Leader (${res.invitation.status}).`,
+        `Assigned ${res.newLeader.fullName} as designated Team Leader (${res.invitation.status === 'activated' ? 'activated' : 'ready for /student/signup'}).`,
       );
       await load();
     } catch (err) {
@@ -409,12 +410,12 @@ export const AdminTeams: React.FC<{
       }>(`/api/admin/teams/${team.id}/resend-invite`, {
         method: 'POST',
       });
-      if (res.invitation.status === 'sent' || res.invitation.status === 'activated') {
-        onToast('success', `Invitation delivered for ${team.teamName}.`);
+      if (res.invitation.status === 'sent') {
+        onToast('success', `Password recovery assistance sent for ${team.teamName}.`);
       } else {
         onToast(
           'error',
-          res.invitation.error || `Invitation status: ${res.invitation.status}`,
+          res.invitation.error || `Recovery status: ${res.invitation.status}`,
         );
       }
       await load();
@@ -438,6 +439,30 @@ export const AdminTeams: React.FC<{
       await load();
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Could not update portal access');
+    }
+  };
+
+  const handleReviewClaim = async (team: AdminTeam, action: 'approve' | 'reject') => {
+    try {
+      const leader = team.members.find((m) => m.isLeader);
+      await apiFetch('/api/admin/account-claims/review', {
+        method: 'POST',
+        body: JSON.stringify({
+          claimId: team.pendingClaimId,
+          registrationId: leader?.id,
+          role: 'student',
+          action,
+        }),
+      });
+      onToast(
+        'success',
+        action === 'approve'
+          ? `Approved Student Portal account for ${team.leaderName || team.teamName}.`
+          : `Rejected account claim for ${team.leaderName || team.teamName}.`,
+      );
+      await load();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not review account claim');
     }
   };
 
@@ -594,6 +619,28 @@ export const AdminTeams: React.FC<{
       </div>
 
       {/* Search & Filters */}
+      {teams.some((t) => Boolean(t.pendingClaimId)) && (
+        <Alert variant="warning">
+          <div className="flex flex-wrap items-center justify-between gap-2 w-full">
+            <span>
+              <strong>{teams.filter((t) => Boolean(t.pendingClaimId)).length}</strong> team leader
+              account claim(s) awaiting administrator approval. Open a team drawer below to approve
+              or reject.
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                const first = teams.find((t) => Boolean(t.pendingClaimId));
+                if (first) setDetailsTeam(first);
+              }}
+            >
+              Review Next Claim
+            </Button>
+          </div>
+        </Alert>
+      )}
+
       <AdminFilterBar
         search={query}
         onSearchChange={setQuery}
@@ -901,6 +948,7 @@ export const AdminTeams: React.FC<{
         onChangeLeader={handleChangeLeader}
         onResendInvite={handleResendInvite}
         onToggleLeaderAccess={handleToggleLeaderAccess}
+        onReviewClaim={handleReviewClaim}
         togglingCert={Boolean(detailsTeam && togglingCertId === detailsTeam.id)}
       />
 

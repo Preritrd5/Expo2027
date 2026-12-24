@@ -6,14 +6,14 @@ const PUBLIC_ROLES = [
   {
     id: 'student',
     title: 'Student',
-    description: 'Team leader access to projects, members and QR passes.',
+    description: 'Team leader access to projects, members and participation details.',
     icon: GraduationCap,
     destination: '/student/login',
   },
   {
     id: 'volunteer',
     title: 'Volunteer',
-    description: 'Manage attendance and participant verification.',
+    description: 'Manage attendance, check-ins and participant verification.',
     icon: ScanLine,
     destination: '/volunteer/login',
   },

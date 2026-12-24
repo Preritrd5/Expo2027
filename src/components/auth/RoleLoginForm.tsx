@@ -16,6 +16,7 @@ export interface RoleLoginConfig {
   description: string;
   backHref?: string;
   backLabel?: string;
+  signupHref?: string;
   showForgotPassword?: boolean;
 }
 
@@ -24,6 +25,19 @@ export default function RoleLoginForm({ config }: { config: RoleLoginConfig }) {
 
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const searchNotice = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('activated') === '1') {
+      return 'Account activated successfully. Sign in with your new credentials.';
+    }
+    if (params.get('pending') === '1') {
+      return 'Account request submitted. Once approved by the administrator, sign in here with your password.';
+    }
+    if (params.get('reset') === '1') {
+      return 'Password updated successfully. Sign in with your new password.';
+    }
+    return null;
+  }, []);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -132,6 +146,12 @@ export default function RoleLoginForm({ config }: { config: RoleLoginConfig }) {
       onBack={config.backHref ? () => navigate(config.backHref!) : undefined}
       backLabel={config.backLabel}
     >
+      {searchNotice && !formError && (
+        <div className="auth-alert auth-alert-info" role="status">
+          <span>{searchNotice}</span>
+        </div>
+      )}
+
       {formError && (
         <div className="auth-alert auth-alert-error" role="alert">
           <span>{formError}</span>
@@ -167,7 +187,7 @@ export default function RoleLoginForm({ config }: { config: RoleLoginConfig }) {
           placeholder="Enter your password"
           action={
             config.showForgotPassword !== false ? (
-              <RouterLink to="/forgot-password" className="auth-link">
+              <RouterLink to={`/forgot-password?role=${config.role}`} className="auth-link">
                 Forgot password?
               </RouterLink>
             ) : undefined
@@ -184,6 +204,15 @@ export default function RoleLoginForm({ config }: { config: RoleLoginConfig }) {
         <AuthSubmitButton loading={busy} disabled={busy} loadingText="Signing in...">
           Sign In
         </AuthSubmitButton>
+
+        {config.signupHref && (
+          <p className="auth-footer-text">
+            Don&apos;t have an account?{' '}
+            <RouterLink to={config.signupHref} className="auth-link">
+              Create Account
+            </RouterLink>
+          </p>
+        )}
       </form>
     </AuthLayout>
   );

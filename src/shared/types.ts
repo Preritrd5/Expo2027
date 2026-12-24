@@ -7,7 +7,14 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   judge: 'Judge',
 };
 
-export type UserAccountStatus = 'pending_activation' | 'active' | 'disabled';
+export type UserAccountStatus =
+  | 'not_activated'
+  | 'pending_approval'
+  | 'verification_pending'
+  | 'activated'
+  | 'disabled'
+  | 'pending_activation'
+  | 'active';
 export type InvitationDeliveryStatus =
   | 'pending'
   | 'sent'
@@ -20,8 +27,11 @@ export interface User {
   email: string;
   passwordHash: string;
   role: UserRole;
+  authorizedRoles?: UserRole[];
+  disabledRoles?: UserRole[];
   fullName: string;
   phone?: string;
+  emailVerified?: boolean;
   isDemo?: boolean;
   isActive: boolean;
   accountStatus?: UserAccountStatus;
@@ -29,6 +39,23 @@ export interface User {
   invitedAt?: string;
   invitationError?: string;
   createdAt: string;
+}
+
+export interface AccountClaim {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'student' | 'volunteer' | 'judge';
+  registrationId: string;
+  teamId?: string;
+  userId?: string;
+  passwordHash: string;
+  usesExistingAccount?: boolean;
+  status: 'pending' | 'approved' | 'rejected';
+  rejectionReason?: string;
+  submittedAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
 }
 
 export interface ActivationToken {
@@ -43,15 +70,36 @@ export interface ActivationToken {
   createdAt: string;
 }
 
+export interface VerificationChallenge {
+  id: string;
+  email: string;
+  role: UserRole | 'password_reset';
+  purpose: 'signup' | 'password_reset';
+  registrationId?: string;
+  teamId?: string;
+  codeHash: string;
+  verifiedTokenHash?: string;
+  attempts: number;
+  resendCount: number;
+  lastSentAt: string;
+  expiresAt: string;
+  verifiedAt?: string;
+  usedAt?: string;
+  revokedReason?: string;
+  createdAt: string;
+}
+
 export interface PublicUserSession {
   id: string;
   email: string;
   role: UserRole;
+  authorizedRoles?: UserRole[];
   fullName: string;
   phone?: string;
   isDemo: boolean;
   teamId?: string;
   studentId?: string;
+  volunteerId?: string;
   judgeId?: string;
   assignedRooms?: string[];
 }
@@ -102,8 +150,26 @@ export interface Team {
   qrToken: string;
   certificateApproved: boolean; // Admin ticks this to produce student certificates
   certificateApprovedAt?: string;
+  studentAccessDisabled?: boolean;
+  isActive?: boolean;
   isSampleData: boolean;
   createdAt: string;
+}
+
+export interface Volunteer {
+  id: string;
+  userId?: string;
+  fullName: string;
+  studentCode: string; // SRN
+  email: string;
+  phone: string;
+  department: string;
+  semester?: number;
+  section: string;
+  className: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Room {
@@ -119,11 +185,18 @@ export interface Judge {
   userId?: string;
   fullName: string;
   email: string;
+  phone?: string;
+  designation?: string;
   organization: string;
+  department?: string;
+  expertise?: string;
   specialization: string;
   assignedRooms: string[]; // Room numbers under this judge
   assignedTeamIds: string[]; // Specific teams under this judge
+  isActive?: boolean;
   avatarUrl?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface EvaluationCriterion {
@@ -168,7 +241,10 @@ export interface CertificateTemplateSettings {
 export interface ExpoDatabase {
   config: ExpoConfig;
   users: User[];
+  volunteers?: Volunteer[];
+  accountClaims?: AccountClaim[];
   activationTokens?: ActivationToken[];
+  verificationChallenges?: VerificationChallenge[];
   teams: Team[];
   members: TeamMember[];
   rooms: Room[];

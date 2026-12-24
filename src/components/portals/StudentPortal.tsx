@@ -319,8 +319,11 @@ export const StudentPortal: React.FC<{
       setPwMessage({ type: 'error', text: 'Enter your current password.' });
       return;
     }
-    if (newPassword.length < 6) {
-      setPwMessage({ type: 'error', text: 'New password must be at least 6 characters.' });
+    if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      setPwMessage({
+        type: 'error',
+        text: 'New password must be at least 8 characters and include a letter and a number.',
+      });
       return;
     }
     if (newPassword !== confirmNewPassword) {

@@ -12,29 +12,56 @@ import {
   verifyPassword,
   type AuthedRequest,
 } from '../auth.ts';
-import { buildPublicSession, getDb, saveDb } from '../store.ts';
+import { buildPublicSession, getDb, saveDb, userHasRole } from '../store.ts';
 import { dispatchTransactionalEmail } from '../mailer.ts';
 import {
+  AuthWorkflowError,
+  requestPasswordRecovery,
+  reviewAccountClaim,
+  submitDirectSignupClaim,
+  validateNewPasswordPolicy,
+  verifyPasswordRecoveryOtp,
+} from '../services/signupService.ts';
+import {
+  createJudgesAtomic,
+  createVolunteersAtomic,
+  importedJudgesToDrafts,
+  importedVolunteersToDrafts,
+  setJudgeAccess,
+  setVolunteerAccess,
+} from '../services/registrationService.ts';
+import {
   TeamCreationError,
+  computeRoleAccountStatus,
   createTeamsWithParticipants,
   dispatchLeaderInvitation,
   ensureDatabaseShape,
   hashActivationToken,
   importedTeamsToDrafts,
-  issueTokenForUser,
   replaceTeamLeader,
   setTeamLeaderPortalAccess,
 } from '../services/teamService.ts';
 import {
+  JUDGE_IMPORT_HEADERS,
+  VOLUNTEER_IMPORT_HEADERS,
+  validateJudgeRows,
+  validateVolunteerRows,
+  type JudgeImportHeader,
+  type RawGenericSheetRow,
+  type VolunteerImportHeader,
+} from '../../src/shared/excelSchemas.ts';
+import {
   MAX_IMPORT_ROWS,
   TEAM_IMPORT_HEADERS,
+  generateClassName,
   groupAndValidateRawRows,
   normalizeEmail,
+  normalizePhone,
   normalizeSrn,
+  normalizeText,
   type RawSheetImportRow,
   type TeamImportHeader,
 } from '../../src/shared/teamImportSchema.ts';
-import type { UserRole } from '../../src/shared/types.ts';
 
 const router = Router();
 
@@ -78,10 +105,29 @@ router.get('/auth/status', (_req, res) => {
 });
 
 router.get('/auth/me', requireAuth, (req: AuthedRequest, res) => {
-  const session = buildPublicSession(req.auth!.sub);
+  const session = buildPublicSession(req.auth!.sub, req.auth!.role);
   if (!session) {
     res.status(401).json({ error: 'Account unavailable' });
     return;
+  }
+  const db = getDb();
+  if (session.role === 'volunteer') {
+    const vol = (db.volunteers ?? []).find(
+      (v) => v.userId === session.id || v.email.toLowerCase() === session.email.toLowerCase(),
+    );
+    if (!vol || !vol.isActive) {
+      res.status(403).json({ error: 'Volunteer portal access has been disabled.' });
+      return;
+    }
+  }
+  if (session.role === 'judge') {
+    const judge = db.judges.find(
+      (j) => j.userId === session.id || j.email.toLowerCase() === session.email.toLowerCase(),
+    );
+    if (!judge || judge.isActive === false) {
+      res.status(403).json({ error: 'Judge portal access has been disabled.' });
+      return;
+    }
   }
   res.json({ user: session });
 });
@@ -100,43 +146,62 @@ router.post('/auth/login', (req, res) => {
   }
   const db = getDb();
   const email = parsed.data.email.trim().toLowerCase();
-  const user = db.users.find((u) => u.email.toLowerCase() === email);
+  const user = db.users.find((u) => !u.isDemo && u.email.toLowerCase() === email);
   if (!user) {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
-  if (parsed.data.expectedRole && user.role !== parsed.data.expectedRole) {
-    res.status(401).json({ error: 'Invalid credentials for this portal.' });
-    return;
-  }
-  if (user.role === 'admin' && user.isDemo) {
-    res.status(403).json({ error: 'Administrator access requires a provisioned admin account.' });
-    return;
-  }
-  if (user.accountStatus === 'disabled') {
-    res.status(403).json({ error: 'Portal access for this account has been disabled.' });
-    return;
-  }
-  if (user.accountStatus === 'pending_activation') {
+  const targetRole = parsed.data.expectedRole ?? user.role;
+  if (user.accountStatus === 'pending_approval' && user.role === targetRole) {
     res.status(403).json({
-      error: 'Your account is pending activation. Open your activation link to set a password.',
+      error: 'Your account request is awaiting administrator approval before you can sign in.',
     });
     return;
   }
-  if (!user.isActive || !verifyPassword(parsed.data.password, user.passwordHash)) {
+  if (!user.isActive || user.accountStatus === 'disabled' || user.disabledRoles?.includes(targetRole)) {
+    res.status(403).json({ error: 'Portal access for this account has been disabled.' });
+    return;
+  }
+  if (user.accountStatus === 'pending_activation' || user.accountStatus === 'not_activated') {
+    res.status(403).json({
+      error: 'Your account is not yet activated. Complete Sign Up to create your password.',
+    });
+    return;
+  }
+  if (!verifyPassword(parsed.data.password, user.passwordHash)) {
     res.status(401).json({ error: 'Invalid email or password.' });
     return;
   }
+  const hasPendingRoleClaim = (db.accountClaims ?? []).some(
+    (c) => c.role === targetRole && c.email.toLowerCase() === email && c.status === 'pending',
+  );
+  if (!userHasRole(user, targetRole)) {
+    if (hasPendingRoleClaim) {
+      res.status(403).json({
+        error: 'Your access claim for this portal is awaiting administrator approval.',
+      });
+      return;
+    }
+    res.status(401).json({ error: 'Invalid credentials for this portal.' });
+    return;
+  }
 
-  if (user.role === 'student') {
+  if (targetRole === 'student') {
     const leaderMember = db.members.find(
       (m) =>
         m.isLeader &&
         (m.userId === user.id || m.email.toLowerCase() === user.email.toLowerCase()),
     );
-    if (!leaderMember) {
+    const team = leaderMember ? db.teams.find((t) => t.id === leaderMember.teamId) : undefined;
+    if (!leaderMember || !team || team.isActive === false) {
       res.status(403).json({
-        error: 'Student portal access is restricted to designated team leaders.',
+        error: 'Student portal access is restricted to active designated team leaders.',
+      });
+      return;
+    }
+    if (team.studentAccessDisabled) {
+      res.status(403).json({
+        error: 'Student portal access for this team has been disabled by the administrator.',
       });
       return;
     }
@@ -144,10 +209,34 @@ router.post('/auth/login', (req, res) => {
       leaderMember.userId = user.id;
       saveDb();
     }
+  } else if (targetRole === 'volunteer') {
+    const vol = (db.volunteers ?? []).find(
+      (v) => v.userId === user.id || v.email.toLowerCase() === email,
+    );
+    if (!vol || !vol.isActive) {
+      res.status(403).json({ error: 'Volunteer portal access is disabled or unregistered.' });
+      return;
+    }
+    if (!vol.userId) {
+      vol.userId = user.id;
+      saveDb();
+    }
+  } else if (targetRole === 'judge') {
+    const judge = db.judges.find(
+      (j) => j.userId === user.id || j.email.toLowerCase() === email,
+    );
+    if (!judge || judge.isActive === false) {
+      res.status(403).json({ error: 'Judge portal access is disabled or unregistered.' });
+      return;
+    }
+    if (!judge.userId) {
+      judge.userId = user.id;
+      saveDb();
+    }
   }
 
-  const session = buildPublicSession(user.id)!;
-  const token = signToken({ sub: user.id, email: user.email, role: user.role, isDemo: false });
+  const session = buildPublicSession(user.id, targetRole)!;
+  const token = signToken({ sub: user.id, email: user.email, role: targetRole, isDemo: false });
   setSessionCookie(res, token, req);
   res.json({ token, user: session });
 });
@@ -159,8 +248,35 @@ router.post('/auth/logout', (req, res) => {
 
 router.post('/auth/register', (_req, res) => {
   res.status(403).json({
-    error: 'Public registration is disabled. Accounts are provisioned by team leadership or administrators.',
+    error: 'Direct public registration is disabled. Use your pre-approved role Sign Up page after administrator registration.',
   });
+});
+
+// Single-page administrator-preapproved Sign Up claim
+router.post('/auth/signup', (req, res) => {
+  const parsed = z
+    .object({
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      role: z.enum(['student', 'volunteer', 'judge']),
+      password: z.string().min(1).max(128),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Complete all registration fields with valid details.' });
+    return;
+  }
+  const db = getDb();
+  try {
+    const out = submitDirectSignupClaim(db, parsed.data);
+    res.status(201).json(out);
+  } catch (err) {
+    if (err instanceof AuthWorkflowError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not submit account registration.' });
+  }
 });
 
 router.get('/auth/activation-info', (req, res) => {
@@ -259,45 +375,65 @@ router.post('/auth/forgot-password', async (req, res) => {
     return;
   }
   const db = ensureDatabaseShape(getDb());
-  const email = parsed.data.email.trim().toLowerCase();
-  const user = db.users.find(
-    (u) => u.email.toLowerCase() === email && u.isActive && u.accountStatus !== 'disabled' && !u.isDemo,
-  );
-  let delivered = false;
-  let configured = false;
-
-  if (user) {
-    const rawToken = issueTokenForUser(db, user, 'password_reset');
-    saveDb();
-    const resetUrl = `${resolveAppOrigin(req)}/reset-password?token=${encodeURIComponent(rawToken)}`;
-    const mail = await dispatchTransactionalEmail({
-      to: user.email,
-      subject: 'Innovnexus password reset',
-      text: `Hello ${user.fullName},\n\nReset your Innovnexus password using this single-use link (expires in 2 hours):\n${resetUrl}`,
-      html: `<p>Hello ${user.fullName},</p><p>Reset your Innovnexus password using the link below (valid for 2 hours, single-use):</p><p><a href="${resetUrl}">Reset Password</a></p>`,
+  try {
+    const out = await requestPasswordRecovery(db, {
+      email: parsed.data.email,
+      appOrigin: resolveAppOrigin(req),
     });
-    delivered = mail.sent;
-    configured = mail.configured;
+    res.json(out);
+  } catch (err) {
+    if (err instanceof AuthWorkflowError) {
+      res.status(err.status).json({
+        error: err.message,
+        deliveryFailed: err.deliveryFailed,
+        retryAfterSeconds: err.retryAfterSeconds,
+      });
+      return;
+    }
+    res.status(500).json({ error: 'Could not process password recovery request.' });
   }
+});
 
-  res.json({
-    ok: true,
-    delivered,
-    configured,
-    message:
-      'If an active account matches that email address, password reset instructions have been processed.',
-  });
+router.post('/auth/verify-reset-otp', (req, res) => {
+  const parsed = z
+    .object({
+      email: z.string().trim().email().max(160),
+      code: z.string().trim().regex(/^\d{6}$/),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter a valid email and 6-digit recovery code.' });
+    return;
+  }
+  const db = ensureDatabaseShape(getDb());
+  try {
+    const result = verifyPasswordRecoveryOtp(db, parsed.data);
+    res.json(result);
+  } catch (err) {
+    if (err instanceof AuthWorkflowError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not verify recovery code.' });
+  }
 });
 
 router.post('/auth/reset-password', (req, res) => {
   const parsed = z
     .object({
       token: z.string().trim().min(10).max(256),
-      password: z.string().min(6).max(128),
+      password: z.string().min(8).max(128),
     })
     .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Provide a valid reset token and password (min 6 characters).' });
+    res.status(400).json({
+      error: 'Provide a valid reset token and a strong password (min 8 chars, letters & numbers).',
+    });
+    return;
+  }
+  const pwErr = validateNewPasswordPolicy(parsed.data.password);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
     return;
   }
   const db = ensureDatabaseShape(getDb());
@@ -314,14 +450,12 @@ router.post('/auth/reset-password', (req, res) => {
     return;
   }
   const user = db.users.find((u) => u.id === record.userId);
-  if (!user || user.accountStatus === 'disabled') {
-    res.status(403).json({ error: 'Account unavailable.' });
+  if (!user || user.isDemo || !user.isActive || user.accountStatus === 'disabled') {
+    res.status(403).json({ error: 'Account unavailable or disabled.' });
     return;
   }
 
   user.passwordHash = hashPassword(parsed.data.password);
-  user.isActive = true;
-  user.accountStatus = 'active';
   record.usedAt = new Date().toISOString();
   saveDb();
   clearSessionCookie(res, req);
@@ -332,11 +466,18 @@ router.post('/auth/change-password', requireAuth, (req: AuthedRequest, res) => {
   const parsed = z
     .object({
       currentPassword: z.string().min(1).max(128),
-      newPassword: z.string().min(6).max(128),
+      newPassword: z.string().min(8).max(128),
     })
     .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Enter your current password and a new password (min 6 chars).' });
+    res.status(400).json({
+      error: 'Enter your current password and a new password (min 8 chars, letters & numbers).',
+    });
+    return;
+  }
+  const pwErr = validateNewPasswordPolicy(parsed.data.newPassword);
+  if (pwErr) {
+    res.status(400).json({ error: pwErr });
     return;
   }
   const db = getDb();
@@ -453,9 +594,19 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), (req: Au
     saveDb();
   }
   const team = db.teams.find((t) => t.id === member.teamId);
-  if (!team) {
+  if (!team || team.isActive === false) {
     res.json({
       status: 'missing_team',
+      team: null,
+      student: null,
+      members: [],
+      certificateSettings: null,
+    });
+    return;
+  }
+  if (team.studentAccessDisabled || user?.disabledRoles?.includes('student')) {
+    res.json({
+      status: 'revoked',
       team: null,
       student: null,
       members: [],
@@ -503,8 +654,8 @@ router.patch('/student/team', requireAuth, requireRole('student'), (req: AuthedR
     return;
   }
   const team = db.teams.find((t) => t.id === member.teamId);
-  if (!team) {
-    res.status(404).json({ error: 'Team not found.' });
+  if (!team || team.studentAccessDisabled) {
+    res.status(403).json({ error: 'Team editing is unavailable.' });
     return;
   }
   team.teamName = parsed.data.teamName.trim();
@@ -516,10 +667,24 @@ router.patch('/student/team', requireAuth, requireRole('student'), (req: AuthedR
   res.json({ team });
 });
 
+function ensureVolunteerOperationalAccess(req: AuthedRequest, res: import('express').Response): boolean {
+  if (req.auth?.role === 'admin') return true;
+  const db = getDb();
+  const vol = (db.volunteers ?? []).find(
+    (v) => v.userId === req.auth!.sub || v.email.toLowerCase() === req.auth!.email.toLowerCase(),
+  );
+  if (!vol || !vol.isActive) {
+    res.status(403).json({ error: 'Volunteer portal access has been disabled or revoked.' });
+    return false;
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // VOLUNTEER PORTAL (scan/photo Team QR or Student QR -> mark teammates present)
 // ---------------------------------------------------------------------------
-router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'admin'), (req, res) => {
+router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
+  if (!ensureVolunteerOperationalAccess(req, res)) return;
   const parsed = z.object({ code: z.string().min(2).max(160) }).safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Provide a QR code token or Team ID.' });
@@ -555,6 +720,7 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
 });
 
 router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
+  if (!ensureVolunteerOperationalAccess(req, res)) return;
   const schema = z.object({
     studentIds: z.array(z.string()).min(1).max(20),
     present: z.boolean().default(true),
@@ -586,7 +752,8 @@ router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 
   res.json({ updated, members: db.members.filter((m) => ids.has(m.id)) });
 });
 
-router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', 'admin'), (_req, res) => {
+router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
+  if (!ensureVolunteerOperationalAccess(req, res)) return;
   const db = getDb();
   const teamById = new Map(db.teams.map((t) => [t.id, t]));
   const rows = db.members
@@ -629,7 +796,7 @@ router.get('/judge/teams', requireAuth, requireRole('judge'), (req: AuthedReques
   const judge = db.judges.find(
     (j) => j.userId === req.auth!.sub || j.email.toLowerCase() === req.auth!.email.toLowerCase(),
   );
-  if (!judge) {
+  if (!judge || judge.isActive === false) {
     res.json({ judge: null, teams: [], criteria: db.criteria });
     return;
   }
@@ -678,8 +845,8 @@ router.post('/judge/evaluations', requireAuth, requireRole('judge'), (req: Authe
   const judge = db.judges.find(
     (j) => j.userId === req.auth!.sub || j.email.toLowerCase() === req.auth!.email.toLowerCase(),
   );
-  if (!judge) {
-    res.status(403).json({ error: 'Judge profile not configured.' });
+  if (!judge || judge.isActive === false) {
+    res.status(403).json({ error: 'Judge profile unavailable or access disabled.' });
     return;
   }
   const team = db.teams.find((t) => t.id === parsed.data.teamId);
@@ -784,10 +951,7 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
     capacity: r.capacity,
   }));
 
-  let totalVolunteers = 0;
-  for (const u of db.users) {
-    if (u.role === 'volunteer') totalVolunteers += 1;
-  }
+  const totalVolunteers = (db.volunteers ?? []).length;
 
   res.json({
     config: db.config,
@@ -836,20 +1000,31 @@ router.get('/admin/teams', requireAuth, requireRole('admin'), (_req, res) => {
     for (const m of members) {
       if (m.present) presentCount += 1;
     }
-    const leaderUser =
-      (leader?.userId ? db.users.find((u) => u.id === leader.userId) : undefined) ??
-      (leader
-        ? db.users.find(
-            (u) => u.role === 'student' && u.email.toLowerCase() === leader.email.toLowerCase(),
-          )
-        : undefined);
+    const leaderStatus = leader
+      ? computeRoleAccountStatus(db, 'student', leader.email, Boolean(t.studentAccessDisabled))
+      : 'not_activated';
+    const pendingClaim = leader
+      ? (db.accountClaims ?? []).find(
+          (c) =>
+            c.role === 'student' &&
+            c.status === 'pending' &&
+            c.registrationId === leader.id,
+        )
+      : undefined;
+    const invStatus =
+      leaderStatus === 'disabled'
+        ? 'disabled'
+        : leaderStatus === 'activated'
+          ? 'activated'
+          : 'pending';
     return {
       ...t,
       leaderName: leader?.fullName ?? '',
       leaderEmail: leader?.email ?? '',
-      leaderAccountStatus: leaderUser?.accountStatus ?? 'pending_activation',
-      leaderInvitationStatus: leaderUser?.invitationStatus ?? 'pending',
-      leaderInvitationError: leaderUser?.invitationError,
+      leaderAccountStatus: leaderStatus,
+      pendingClaimId: pendingClaim?.id,
+      leaderInvitationStatus: invStatus,
+      leaderInvitationError: undefined,
       members,
       presentCount,
       avgScore,
@@ -1000,9 +1175,19 @@ router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), (req, res) 
     res.status(404).json({ error: 'Team not found.' });
     return;
   }
-  const [removed] = db.teams.splice(idx, 1);
-  db.members = db.members.filter((m) => m.teamId !== removed.id);
-  db.evaluations = db.evaluations.filter((e) => e.teamId !== removed.id);
+  const team = db.teams[idx];
+  const teamMembers = db.members.filter((m) => m.teamId === team.id);
+  const hasAttendance = teamMembers.some((m) => m.present);
+  const hasEvaluations = db.evaluations.some((e) => e.teamId === team.id);
+  if (hasAttendance || hasEvaluations || team.certificateApproved) {
+    res.status(409).json({
+      error:
+        'Cannot delete team with recorded attendance, submitted evaluations, or released certificates.',
+    });
+    return;
+  }
+  db.teams.splice(idx, 1);
+  db.members = db.members.filter((m) => m.teamId !== team.id);
   saveDb();
   res.json({ ok: true });
 });
@@ -1269,12 +1454,85 @@ router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), (re
   res.json({ assigned, remaining: queue.length - assigned });
 });
 
+// Admin Account Claims Review (Approve / Reject pending student leader, volunteer, or judge claims)
+router.get('/admin/account-claims', requireAuth, requireRole('admin'), (req, res) => {
+  const db = ensureDatabaseShape(getDb());
+  const roleFilter = typeof req.query.role === 'string' ? req.query.role : '';
+  const claims = (db.accountClaims ?? [])
+    .filter((c) => c.status === 'pending' && (!roleFilter || c.role === roleFilter))
+    .map((c) => ({
+      id: c.id,
+      email: c.email,
+      fullName: c.fullName,
+      role: c.role,
+      registrationId: c.registrationId,
+      teamId: c.teamId,
+      status: c.status,
+      submittedAt: c.submittedAt,
+    }));
+  res.json({ claims });
+});
+
+router.post('/admin/account-claims/review', requireAuth, requireRole('admin'), (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      claimId: z.string().trim().min(1).optional(),
+      registrationId: z.string().trim().min(1).optional(),
+      role: z.enum(['student', 'volunteer', 'judge']),
+      action: z.enum(['approve', 'reject']),
+      reason: z.string().trim().max(240).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success || (!parsed.data.claimId && !parsed.data.registrationId)) {
+    res.status(400).json({ error: 'Specify claim or registration ID, role, and approve/reject action.' });
+    return;
+  }
+  const db = ensureDatabaseShape(getDb());
+  try {
+    const out = reviewAccountClaim(db, {
+      ...parsed.data,
+      reviewerEmail: req.auth!.email,
+    });
+    res.json({
+      ok: true,
+      status: out.status,
+      claim: {
+        id: out.claim.id,
+        role: out.claim.role,
+        email: out.claim.email,
+        fullName: out.claim.fullName,
+        status: out.claim.status,
+      },
+    });
+  } catch (err) {
+    if (err instanceof AuthWorkflowError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not review account claim.' });
+  }
+});
+
 // Admin Judges, Criteria, Evaluations & Volunteers
 router.get('/admin/judges', requireAuth, requireRole('admin'), (_req, res) => {
   const db = getDb();
   const judges = db.judges.map((j) => {
     const evals = db.evaluations.filter((e) => e.judgeId === j.id);
-    return { ...j, evalCount: evals.length };
+    const accountStatus = computeRoleAccountStatus(db, 'judge', j.email, j.isActive === false);
+    const pendingClaim = (db.accountClaims ?? []).find(
+      (c) => c.role === 'judge' && c.status === 'pending' && c.registrationId === j.id,
+    );
+    return {
+      ...j,
+      isActive: j.isActive !== false,
+      designation: j.designation ?? '',
+      phone: j.phone ?? '',
+      department: j.department ?? '',
+      expertise: j.expertise ?? j.specialization,
+      accountStatus,
+      pendingClaimId: pendingClaim?.id,
+      evalCount: evals.length,
+    };
   });
   res.json({ judges, criteria: [...db.criteria].sort((a, b) => a.sortOrder - b.sortOrder) });
 });
@@ -1283,11 +1541,14 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
   const schema = z.object({
     fullName: z.string().trim().min(2).max(120),
     email: z.string().trim().email().max(160),
+    phone: z.string().trim().max(40).optional().default(''),
+    designation: z.string().trim().max(120).optional().default(''),
     organization: z.string().trim().min(2).max(120),
-    specialization: z.string().trim().max(120).default('Project Evaluation'),
+    department: z.string().trim().max(80).optional().default(''),
+    expertise: z.string().trim().max(120).optional(),
+    specialization: z.string().trim().max(120).optional(),
     assignedRooms: z.array(z.string()).default([]),
     assignedTeamIds: z.array(z.string()).default([]),
-    password: z.string().min(6).max(128).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1295,55 +1556,47 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), (req, res) => {
     return;
   }
   const db = getDb();
-  const email = parsed.data.email.trim().toLowerCase();
-  if (db.judges.some((j) => j.email.toLowerCase() === email)) {
-    res.status(409).json({ error: 'Judge already exists.' });
-    return;
+  try {
+    const [judge] = createJudgesAtomic(db, [
+      {
+        fullName: parsed.data.fullName,
+        email: parsed.data.email,
+        phone: parsed.data.phone,
+        designation: parsed.data.designation,
+        organization: parsed.data.organization,
+        department: parsed.data.department,
+        expertise: parsed.data.expertise || parsed.data.specialization || 'Project Evaluation',
+        assignedRooms: parsed.data.assignedRooms,
+        assignedTeamIds: parsed.data.assignedTeamIds,
+      },
+    ]);
+    res.status(201).json({ judge });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not register judge.' });
   }
-  let user = db.users.find((u) => u.email.toLowerCase() === email);
-  if (user && user.role !== 'judge') {
-    res.status(409).json({
-      error: `This email belongs to a ${user.role} account and cannot be registered as a judge.`,
-    });
-    return;
-  }
-  if (!user && parsed.data.password) {
-    user = {
-      id: generateId('usr'),
-      email,
-      passwordHash: hashPassword(parsed.data.password),
-      role: 'judge',
-      fullName: parsed.data.fullName.trim(),
-      isDemo: false,
-      isActive: true,
-      createdAt: new Date().toISOString(),
-    };
-    db.users.push(user);
-  }
-  const judge = {
-    id: generateId('jdg'),
-    userId: user?.id,
-    fullName: parsed.data.fullName.trim(),
-    email,
-    organization: parsed.data.organization.trim(),
-    specialization: parsed.data.specialization.trim(),
-    assignedRooms: parsed.data.assignedRooms.map((r) => r.trim().toUpperCase()).filter(Boolean),
-    assignedTeamIds: parsed.data.assignedTeamIds,
-  };
-  db.judges.push(judge);
-  saveDb();
-  res.status(201).json({ judge });
 });
 
 router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) => {
   const parsed = z
     .object({
+      fullName: z.string().trim().min(2).max(120).optional(),
+      email: z.string().trim().email().max(160).optional(),
+      phone: z.string().trim().max(40).optional(),
+      designation: z.string().trim().max(120).optional(),
+      organization: z.string().trim().min(2).max(120).optional(),
+      department: z.string().trim().max(80).optional(),
+      expertise: z.string().trim().max(120).optional(),
+      specialization: z.string().trim().max(120).optional(),
       assignedRooms: z.array(z.string()).optional(),
       assignedTeamIds: z.array(z.string()).optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid assignment update.' });
+    res.status(400).json({ error: 'Invalid judge update.' });
     return;
   }
   const db = getDb();
@@ -1352,14 +1605,106 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) 
     res.status(404).json({ error: 'Judge not found.' });
     return;
   }
+  if (parsed.data.email !== undefined) {
+    const cleanEmail = normalizeEmail(parsed.data.email);
+    if (db.judges.some((j) => j.id !== judge.id && normalizeEmail(j.email) === cleanEmail)) {
+      res.status(409).json({ error: `Another judge already uses email "${cleanEmail}".` });
+      return;
+    }
+    judge.email = cleanEmail;
+  }
+  if (parsed.data.fullName !== undefined) judge.fullName = normalizeText(parsed.data.fullName);
+  if (parsed.data.phone !== undefined) judge.phone = normalizePhone(parsed.data.phone);
+  if (parsed.data.designation !== undefined) judge.designation = normalizeText(parsed.data.designation);
+  if (parsed.data.organization !== undefined) judge.organization = normalizeText(parsed.data.organization);
+  if (parsed.data.department !== undefined) judge.department = normalizeText(parsed.data.department);
+  if (parsed.data.expertise !== undefined || parsed.data.specialization !== undefined) {
+    const exp = normalizeText(parsed.data.expertise ?? parsed.data.specialization ?? 'Project Evaluation');
+    judge.expertise = exp;
+    judge.specialization = exp;
+  }
   if (parsed.data.assignedRooms) {
     judge.assignedRooms = parsed.data.assignedRooms.map((r) => r.trim().toUpperCase()).filter(Boolean);
   }
   if (parsed.data.assignedTeamIds) {
     judge.assignedTeamIds = parsed.data.assignedTeamIds;
   }
+  judge.updatedAt = new Date().toISOString();
   saveDb();
   res.json({ judge });
+});
+
+router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), (req, res) => {
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Specify enabled boolean.' });
+    return;
+  }
+  const db = getDb();
+  try {
+    const judge = setJudgeAccess(db, req.params.id, parsed.data.enabled);
+    res.json({
+      judge,
+      accountStatus: computeRoleAccountStatus(db, 'judge', judge.email, judge.isActive === false),
+    });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update judge access.' });
+  }
+});
+
+router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), (req, res) => {
+  const rowSchema = z.object({
+    rowNumber: z.number().int().min(2).max(MAX_IMPORT_ROWS + 5),
+    values: z.object({
+      'Full Name': z.string().max(160),
+      Email: z.string().max(180),
+      Phone: z.string().max(40),
+      Designation: z.string().max(160),
+      Organization: z.string().max(160),
+      Department: z.string().max(100),
+      Expertise: z.string().max(160),
+    }),
+    formulaColumns: z.array(z.string()).optional().default([]),
+  });
+  const parsed = z
+    .object({ rows: z.array(rowSchema).min(1).max(MAX_IMPORT_ROWS) })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid standardized Judge Excel import payload.' });
+    return;
+  }
+  const db = getDb();
+  const rawRows: RawGenericSheetRow<JudgeImportHeader>[] = parsed.data.rows.map((r) => ({
+    rowNumber: r.rowNumber,
+    values: r.values as Record<JudgeImportHeader, string>,
+    formulaColumns: r.formulaColumns.filter((c): c is JudgeImportHeader =>
+      (JUDGE_IMPORT_HEADERS as readonly string[]).includes(c),
+    ),
+  }));
+  const analysis = validateJudgeRows(rawRows, {
+    existingEmails: new Set(db.judges.map((j) => normalizeEmail(j.email))),
+  });
+  if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
+    res.status(422).json({
+      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
+      issues: analysis.issues,
+    });
+    return;
+  }
+  try {
+    const judges = createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
+    res.status(201).json({ importedJudges: judges.length, judges });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to commit imported judges.' });
+  }
 });
 
 router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res) => {
@@ -1367,6 +1712,13 @@ router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), (req, res)
   const idx = db.judges.findIndex((j) => j.id === req.params.id);
   if (idx === -1) {
     res.status(404).json({ error: 'Judge not found.' });
+    return;
+  }
+  const judge = db.judges[idx];
+  if (db.evaluations.some((e) => e.judgeId === judge.id)) {
+    res.status(409).json({
+      error: 'Cannot delete a judge who has submitted project evaluations. Disable judge access instead.',
+    });
     return;
   }
   db.judges.splice(idx, 1);
@@ -1416,10 +1768,17 @@ router.get('/admin/evaluations', requireAuth, requireRole('admin'), (_req, res) 
 });
 
 router.get('/admin/volunteers', requireAuth, requireRole('admin'), (_req, res) => {
-  const db = getDb();
-  const volunteers = db.users
-    .filter((u) => u.role === 'volunteer')
-    .map((u) => ({ id: u.id, fullName: u.fullName, email: u.email, phone: u.phone ?? '', isDemo: Boolean(u.isDemo) }));
+  const db = ensureDatabaseShape(getDb());
+  const volunteers = (db.volunteers ?? []).map((v) => {
+    const pendingClaim = (db.accountClaims ?? []).find(
+      (c) => c.role === 'volunteer' && c.status === 'pending' && c.registrationId === v.id,
+    );
+    return {
+      ...v,
+      accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
+      pendingClaimId: pendingClaim?.id,
+    };
+  });
   res.json({ volunteers });
 });
 
@@ -1427,35 +1786,188 @@ router.post('/admin/volunteers', requireAuth, requireRole('admin'), (req, res) =
   const parsed = z
     .object({
       fullName: z.string().trim().min(2).max(120),
+      srn: z.string().trim().min(2).max(40),
       email: z.string().trim().email().max(160),
-      phone: z.string().trim().max(40).optional().default(''),
-      password: z.string().min(6).max(128),
+      phone: z.string().trim().min(7).max(40),
+      department: z.string().trim().min(2).max(40),
+      semester: z.number().int().min(1).max(10).optional(),
+      section: z.string().trim().min(1).max(20),
     })
     .safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Provide name, email, and password (min 6 chars).' });
+    res.status(400).json({
+      error: 'Provide full name, SRN, valid email, phone, department, and section.',
+    });
     return;
   }
   const db = getDb();
-  const email = parsed.data.email.trim().toLowerCase();
-  if (db.users.some((u) => u.email.toLowerCase() === email)) {
-    res.status(409).json({ error: 'Email already exists.' });
+  try {
+    const [volunteer] = createVolunteersAtomic(db, [parsed.data]);
+    res.status(201).json({
+      volunteer: {
+        ...volunteer,
+        accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
+      },
+    });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not register volunteer.' });
+  }
+});
+
+router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, res) => {
+  const parsed = z
+    .object({
+      fullName: z.string().trim().min(2).max(120).optional(),
+      srn: z.string().trim().min(2).max(40).optional(),
+      email: z.string().trim().email().max(160).optional(),
+      phone: z.string().trim().min(7).max(40).optional(),
+      department: z.string().trim().min(2).max(40).optional(),
+      semester: z.number().int().min(1).max(10).optional(),
+      section: z.string().trim().min(1).max(20).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid volunteer update payload.' });
     return;
   }
-  const user = {
-    id: generateId('usr'),
-    email,
-    passwordHash: hashPassword(parsed.data.password),
-    role: 'volunteer' as const,
-    fullName: parsed.data.fullName.trim(),
-    phone: parsed.data.phone.trim(),
-    isDemo: false,
-    isActive: true,
-    createdAt: new Date().toISOString(),
-  };
-  db.users.push(user);
+  const db = ensureDatabaseShape(getDb());
+  const vol = db.volunteers!.find((v) => v.id === req.params.id);
+  if (!vol) {
+    res.status(404).json({ error: 'Volunteer not found.' });
+    return;
+  }
+  if (parsed.data.email !== undefined) {
+    const cleanEmail = normalizeEmail(parsed.data.email);
+    if (db.volunteers!.some((v) => v.id !== vol.id && normalizeEmail(v.email) === cleanEmail)) {
+      res.status(409).json({ error: `Email "${cleanEmail}" is already registered.` });
+      return;
+    }
+    vol.email = cleanEmail;
+  }
+  if (parsed.data.srn !== undefined) {
+    const cleanSrn = normalizeSrn(parsed.data.srn);
+    if (db.volunteers!.some((v) => v.id !== vol.id && normalizeSrn(v.studentCode) === cleanSrn)) {
+      res.status(409).json({ error: `SRN "${cleanSrn}" is already registered.` });
+      return;
+    }
+    vol.studentCode = cleanSrn;
+  }
+  if (parsed.data.fullName !== undefined) vol.fullName = normalizeText(parsed.data.fullName);
+  if (parsed.data.phone !== undefined) vol.phone = normalizePhone(parsed.data.phone);
+  if (parsed.data.department !== undefined) vol.department = normalizeText(parsed.data.department).toUpperCase();
+  if (parsed.data.semester !== undefined) vol.semester = parsed.data.semester;
+  if (parsed.data.section !== undefined) vol.section = normalizeText(parsed.data.section).toUpperCase();
+  vol.className = vol.semester
+    ? generateClassName(vol.semester, vol.department, vol.section)
+    : `${vol.department}-${vol.section}`;
+  vol.updatedAt = new Date().toISOString();
   saveDb();
-  res.status(201).json({ volunteer: { id: user.id, fullName: user.fullName, email: user.email, phone: user.phone } });
+  res.json({ volunteer: vol });
+});
+
+router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), (req, res) => {
+  const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Specify enabled boolean.' });
+    return;
+  }
+  const db = getDb();
+  try {
+    const volunteer = setVolunteerAccess(db, req.params.id, parsed.data.enabled);
+    res.json({
+      volunteer,
+      accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
+    });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update volunteer access.' });
+  }
+});
+
+router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), (req, res) => {
+  const rowSchema = z.object({
+    rowNumber: z.number().int().min(2).max(MAX_IMPORT_ROWS + 5),
+    values: z.object({
+      'Full Name': z.string().max(160),
+      SRN: z.string().max(60),
+      Email: z.string().max(180),
+      Phone: z.string().max(40),
+      Department: z.string().max(60),
+      Semester: z.string().max(20),
+      Section: z.string().max(30),
+    }),
+    formulaColumns: z.array(z.string()).optional().default([]),
+  });
+  const parsed = z
+    .object({ rows: z.array(rowSchema).min(1).max(MAX_IMPORT_ROWS) })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid standardized Volunteer Excel import payload.' });
+    return;
+  }
+  const db = ensureDatabaseShape(getDb());
+  const rawRows: RawGenericSheetRow<VolunteerImportHeader>[] = parsed.data.rows.map((r) => ({
+    rowNumber: r.rowNumber,
+    values: r.values as Record<VolunteerImportHeader, string>,
+    formulaColumns: r.formulaColumns.filter((c): c is VolunteerImportHeader =>
+      (VOLUNTEER_IMPORT_HEADERS as readonly string[]).includes(c),
+    ),
+  }));
+  const analysis = validateVolunteerRows(rawRows, {
+    existingEmails: new Set(db.volunteers!.map((v) => normalizeEmail(v.email))),
+    existingSrns: new Set(db.volunteers!.map((v) => normalizeSrn(v.studentCode))),
+  });
+  if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
+    res.status(422).json({
+      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
+      issues: analysis.issues,
+    });
+    return;
+  }
+  try {
+    const volunteers = createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
+    res.status(201).json({ importedVolunteers: volunteers.length, volunteers });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Failed to commit imported volunteers.' });
+  }
+});
+
+router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), (req, res) => {
+  const db = ensureDatabaseShape(getDb());
+  const idx = db.volunteers!.findIndex((v) => v.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Volunteer not found.' });
+    return;
+  }
+  const vol = db.volunteers![idx];
+  const hasHistory = db.members.some(
+    (m) =>
+      m.present &&
+      m.markedBy &&
+      (m.markedBy.trim().toLowerCase() === vol.fullName.trim().toLowerCase() ||
+        m.markedBy.trim().toLowerCase() === vol.email.trim().toLowerCase()),
+  );
+  if (hasHistory) {
+    res.status(409).json({
+      error:
+        'Cannot remove a volunteer with recorded attendance check-ins. Disable volunteer access instead.',
+    });
+    return;
+  }
+  db.volunteers!.splice(idx, 1);
+  saveDb();
+  res.json({ ok: true });
 });
 
 // Admin Certificate Settings

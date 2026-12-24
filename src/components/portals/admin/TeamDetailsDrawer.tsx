@@ -14,20 +14,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Badge, Button, Modal } from '../../ui/Primitives.tsx';
-import type { AdminTeam } from './adminUtils.ts';
-
-function invitationBadge(team: AdminTeam): { label: string; variant: 'success' | 'warning' | 'danger' | 'neutral' } {
-  const s = team.leaderInvitationStatus ?? 'pending';
-  if (s === 'activated' || team.leaderAccountStatus === 'active') {
-    return { label: 'Activated', variant: 'success' };
-  }
-  if (s === 'sent') return { label: 'Invitation Sent', variant: 'success' };
-  if (s === 'failed') return { label: 'Delivery Failed', variant: 'danger' };
-  if (s === 'disabled' || team.leaderAccountStatus === 'disabled') {
-    return { label: 'Access Disabled', variant: 'danger' };
-  }
-  return { label: 'Invitation Pending', variant: 'warning' };
-}
+import { getAccountStatusDisplay, type AdminTeam } from './adminUtils.ts';
 
 export const TeamDetailsDrawer: React.FC<{
   team: AdminTeam | null;
@@ -39,6 +26,7 @@ export const TeamDetailsDrawer: React.FC<{
   onChangeLeader: (team: AdminTeam, memberId: string) => Promise<void>;
   onResendInvite: (team: AdminTeam) => Promise<void>;
   onToggleLeaderAccess: (team: AdminTeam, enabled: boolean) => Promise<void>;
+  onReviewClaim?: (team: AdminTeam, action: 'approve' | 'reject') => Promise<void>;
   togglingCert: boolean;
 }> = ({
   team,
@@ -50,10 +38,13 @@ export const TeamDetailsDrawer: React.FC<{
   onChangeLeader,
   onResendInvite,
   onToggleLeaderAccess,
+  onReviewClaim,
   togglingCert,
 }) => {
   const [selectedLeaderId, setSelectedLeaderId] = useState('');
-  const [leaderActionBusy, setLeaderActionBusy] = useState<'change' | 'invite' | 'access' | null>(null);
+  const [leaderActionBusy, setLeaderActionBusy] = useState<
+    'change' | 'invite' | 'access' | 'approve' | 'reject' | null
+  >(null);
 
   useEffect(() => {
     if (team) {
@@ -64,8 +55,11 @@ export const TeamDetailsDrawer: React.FC<{
   }, [team]);
 
   const currentLeader = team?.members.find((m) => m.isLeader);
-  const invBadge = team ? invitationBadge(team) : null;
-  const isDisabled = team?.leaderAccountStatus === 'disabled';
+  const invBadge = team
+    ? getAccountStatusDisplay(team.leaderAccountStatus, team.studentAccessDisabled)
+    : null;
+  const isDisabled =
+    Boolean(team?.studentAccessDisabled) || team?.leaderAccountStatus === 'disabled';
 
   return (
     <Modal
@@ -151,15 +145,48 @@ export const TeamDetailsDrawer: React.FC<{
 
             <p className="text-xs text-[var(--text-muted)]">
               Designated Leader: <strong className="text-[var(--text-primary)]">{currentLeader?.fullName ?? '—'}</strong>{' '}
-              ({currentLeader?.email ?? '—'}). Only the designated leader can sign into the Student Portal.
+              ({currentLeader?.email ?? '—'}). Only the designated leader can sign up and access the
+              Student Portal at <span className="font-mono">/student/signup</span>.
             </p>
 
-            {team.leaderInvitationError && (
-              <p className="text-xs text-[#F5CF78]">{team.leaderInvitationError}</p>
-            )}
-
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              {invBadge?.label !== 'Activated' && !isDisabled && (
+              {(team.pendingClaimId || team.leaderAccountStatus === 'pending_approval') &&
+                onReviewClaim && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      loading={leaderActionBusy === 'approve'}
+                      disabled={leaderActionBusy !== null}
+                      onClick={() => {
+                        setLeaderActionBusy('approve');
+                        void onReviewClaim(team, 'approve').finally(() =>
+                          setLeaderActionBusy(null),
+                        );
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Approve Account
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      loading={leaderActionBusy === 'reject'}
+                      disabled={leaderActionBusy !== null}
+                      onClick={() => {
+                        setLeaderActionBusy('reject');
+                        void onReviewClaim(team, 'reject').finally(() =>
+                          setLeaderActionBusy(null),
+                        );
+                      }}
+                    >
+                      <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                      Reject Claim
+                    </Button>
+                  </>
+                )}
+
+              {invBadge?.label === 'Activated' && !isDisabled && (
                 <Button
                   size="sm"
                   variant="secondary"
@@ -171,7 +198,7 @@ export const TeamDetailsDrawer: React.FC<{
                   }}
                 >
                   <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                  {invBadge?.label === 'Delivery Failed' ? 'Retry Invitation' : 'Resend Invitation'}
+                  Send Recovery Assistance
                 </Button>
               )}
 

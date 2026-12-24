@@ -184,6 +184,7 @@ export const WorkspaceShell: React.FC = () => {
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useNoIndexMeta(user?.role === 'admin');
 
@@ -285,6 +286,7 @@ export const WorkspaceShell: React.FC = () => {
     setNavigationHint(hint ?? null);
     setDrawerOpen(false);
     setCommandOpen(false);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const handleNavSelect = (id: string) => {
@@ -298,7 +300,10 @@ export const WorkspaceShell: React.FC = () => {
     if (el) {
       el.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
     } else {
-      window.scrollTo({ top: 0, behavior: reducedMotion ? 'auto' : 'smooth' });
+      scrollContainerRef.current?.scrollTo({
+        top: 0,
+        behavior: reducedMotion ? 'auto' : 'smooth',
+      });
     }
   };
 
@@ -338,7 +343,7 @@ export const WorkspaceShell: React.FC = () => {
       </div>
 
       {/* Navigation Group */}
-      <div className="flex-1 overflow-y-auto py-4 px-3.5 sm:px-4">
+      <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3.5 sm:px-4">
         {!collapsed && (
           <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#BDB6AA]">
             Navigation
@@ -416,8 +421,8 @@ export const WorkspaceShell: React.FC = () => {
 
   return (
     <div className="portal-layout" data-collapsed={sidebarCollapsed ? 'true' : 'false'}>
-      {/* Desktop Floating Curved Charcoal Sidebar */}
-      <div className="hidden lg:block min-w-0">
+      {/* Desktop Floating Curved Charcoal Sidebar (Stationary inside 100dvh shell) */}
+      <div className="hidden lg:block min-w-0 h-full min-h-0">
         <aside className="app-sidebar dark-surface">
           {renderSidebarContent('desktop', sidebarCollapsed)}
         </aside>
@@ -460,9 +465,9 @@ export const WorkspaceShell: React.FC = () => {
 
       {/* Main Content Column */}
       <div className="portal-main">
-        {/* Floating Horizontal Capsule Portal Navbar */}
+        {/* Floating Horizontal Capsule Portal Navbar (Stationary top flex-shrink: 0) */}
         <header
-          className="sticky top-3 sm:top-4 lg:top-6"
+          className="shrink-0 relative"
           style={{ zIndex: 'var(--z-sticky)' }}
         >
           <div className="app-navbar dark-surface">
@@ -508,23 +513,6 @@ export const WorkspaceShell: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-              {user.role === 'admin' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCommandQuery('');
-                    setCommandOpen(true);
-                  }}
-                  aria-label="Open quick navigation menu"
-                  className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-2 px-2.5 sm:px-4 py-2 rounded-full border border-[#48443E] bg-[#353330] hover:bg-[#403D38] hover:border-[#D4A64E] text-sm font-semibold text-[#FFF8ED] transition-colors cursor-pointer"
-                >
-                  <Command className="w-4 h-4 text-[#E9C77C] shrink-0" aria-hidden="true" />
-                  <span className="hidden sm:inline">Quick Jump</span>
-                  <kbd className="hidden md:inline-block px-2 py-0.5 text-xs font-mono rounded-md bg-[#201F1D] border border-[#48443E] text-[#D6D0C5]">
-                    Ctrl K
-                  </kbd>
-                </button>
-              )}
 
               <div className="relative" ref={accountMenuRef}>
                 <button
@@ -594,61 +582,63 @@ export const WorkspaceShell: React.FC = () => {
           </div>
         </header>
 
-        <main className="portal-content max-w-[1600px] w-full mx-auto admin-container px-1 sm:px-2 lg:px-4 pt-2">
-          {user.isDemo && user.role !== 'admin' && (
-            <Alert variant="warning">
-              Demo session active ({ROLE_LABELS[user.role]}) — showing shared workspace preview.
-            </Alert>
-          )}
+        <div ref={scrollContainerRef} className="portal-scroll-area">
+          <main className="portal-content max-w-[1600px] w-full mx-auto admin-container px-1 sm:px-2 lg:px-4 pt-1 pb-2">
+            {user.isDemo && user.role !== 'admin' && (
+              <Alert variant="warning">
+                Demo session active ({ROLE_LABELS[user.role]}) — showing shared workspace preview.
+              </Alert>
+            )}
 
-          {user.role === 'admin' ? (
-            <motion.div
-              key={adminTab}
-              initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: DURATION.button, ease: EASE_STANDARD }}
-            >
+            {user.role === 'admin' ? (
+              <motion.div
+                key={adminTab}
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: DURATION.button, ease: EASE_STANDARD }}
+              >
+                <ErrorBoundary>
+                  <Suspense
+                    fallback={
+                      <SuspenseProgressBridge
+                        fallback={<WorkspaceInitFallback label="Loading admin module..." />}
+                      />
+                    }
+                  >
+                    <AdminPortal
+                      activeTab={adminTab}
+                      navigationHint={navigationHint}
+                      onClearHint={() => setNavigationHint(null)}
+                      onNavigate={navigateAdmin}
+                      onToast={notify}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
+              </motion.div>
+            ) : (
               <ErrorBoundary>
                 <Suspense
                   fallback={
                     <SuspenseProgressBridge
-                      fallback={<WorkspaceInitFallback label="Loading admin module..." />}
+                      fallback={<WorkspaceInitFallback label="Loading your workspace..." />}
                     />
                   }
                 >
-                  <AdminPortal
-                    activeTab={adminTab}
-                    navigationHint={navigationHint}
-                    onClearHint={() => setNavigationHint(null)}
-                    onNavigate={navigateAdmin}
-                    onToast={notify}
-                  />
+                  {user.role === 'student' && <StudentPortal onToast={notify} />}
+                  {user.role === 'volunteer' && <VolunteerPortal onToast={notify} />}
+                  {user.role === 'judge' && <JudgePortal onToast={notify} />}
                 </Suspense>
               </ErrorBoundary>
-            </motion.div>
-          ) : (
-            <ErrorBoundary>
-              <Suspense
-                fallback={
-                  <SuspenseProgressBridge
-                    fallback={<WorkspaceInitFallback label="Loading your workspace..." />}
-                  />
-                }
-              >
-                {user.role === 'student' && <StudentPortal onToast={notify} />}
-                {user.role === 'volunteer' && <VolunteerPortal onToast={notify} />}
-                {user.role === 'judge' && <JudgePortal onToast={notify} />}
-              </Suspense>
-            </ErrorBoundary>
-          )}
-        </main>
+            )}
+          </main>
 
-        {/* Dark Charcoal Curved Portal Footer */}
-        <footer className="portal-footer dark-surface">
-          <span>
-            Innovnexus · Innovedge Club Project Expo · Dr Denny Andrews &amp; Dr Bhavya
-          </span>
-        </footer>
+          {/* Dark Charcoal Curved Portal Footer (scrolls cleanly with main content) */}
+          <footer className="portal-footer dark-surface shrink-0">
+            <span>
+              Innovnexus · Innovedge Club Project Expo · Dr Denny Andrews &amp; Dr Bhavya
+            </span>
+          </footer>
+        </div>
       </div>
 
       {/* Admin Quick Jump Command Palette */}

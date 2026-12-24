@@ -124,6 +124,10 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     res.status(401).json({ error: 'Session expired or invalid' });
     return;
   }
+  if (payload.isDemo) {
+    res.status(403).json({ error: 'Demo sessions are disabled.' });
+    return;
+  }
   req.auth = payload;
   next();
 }
@@ -134,8 +138,8 @@ export function requireRole(...allowed: UserRole[]) {
       res.status(401).json({ error: 'Authentication required' });
       return;
     }
-    if (req.auth.role === 'admin' && req.auth.isDemo) {
-      res.status(403).json({ error: 'Administrator access is disabled for demo sessions' });
+    if (req.auth.isDemo) {
+      res.status(403).json({ error: 'Demo sessions are disabled.' });
       return;
     }
     if (!allowed.includes(req.auth.role)) {

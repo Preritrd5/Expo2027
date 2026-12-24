@@ -5,16 +5,26 @@ import {
   ClipboardCheck,
   ClipboardList,
   Download,
+  Edit2,
   Eye,
-  EyeOff,
+  FileSpreadsheet,
   MapPin,
   MessageSquare,
+  Phone,
   RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
   Trash2,
+  Upload,
   UserPlus,
+  XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
-import { exportToExcel } from '../../../lib/excelUtils.ts';
+import {
+  downloadJudgeImportTemplate,
+  exportToExcel,
+} from '../../../lib/excelUtils.ts';
+import type { JudgeImportHeader, RawGenericSheetRow } from '../../../shared/excelSchemas.ts';
 import type { EvaluationCriterion } from '../../../shared/types.ts';
 import {
   Alert,
@@ -36,10 +46,12 @@ import {
   SkeletonTable,
 } from '../../ui/loaders/index.ts';
 import { AdminFilterBar, AdminPageHeader, AdminPagination, AdminStatCard } from './AdminShared.tsx';
+import { DirectoryImportModal } from './DirectoryImportModal.tsx';
 import {
   attachOfficialRanks,
   calcRate,
   formatCriteriaSummary,
+  getAccountStatusDisplay,
   type AdminJudge,
   type AdminNavigationHint,
   type AdminRoom,
@@ -50,6 +62,12 @@ import {
 
 type JudgesSubTab = 'judges' | 'coverage' | 'marks';
 type EvalStatusFilter = 'ALL' | 'EVALUATED' | 'PENDING';
+type JudgeAccountFilter =
+  | 'ALL'
+  | 'pending_approval'
+  | 'activated'
+  | 'not_activated'
+  | 'disabled';
 
 export const AdminJudges: React.FC<{
   navigationHint?: AdminNavigationHint | null;
@@ -66,6 +84,7 @@ export const AdminJudges: React.FC<{
 
   const [subTab, setSubTab] = useState<JudgesSubTab>('judges');
   const [judgeQuery, setJudgeQuery] = useState('');
+  const [judgeStatusFilter, setJudgeStatusFilter] = useState<JudgeAccountFilter>('ALL');
 
   // Marks & Rankings filters + pagination
   const [marksQuery, setMarksQuery] = useState('');
@@ -77,7 +96,12 @@ export const AdminJudges: React.FC<{
 
   // Dialog states
   const [addOpen, setAddOpen] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
+  const [editJudgeTarget, setEditJudgeTarget] = useState<AdminJudge | null>(null);
+  const [viewJudgeTarget, setViewJudgeTarget] = useState<AdminJudge | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [templateBusy, setTemplateBusy] = useState(false);
+  const [exportJudgesBusy, setExportJudgesBusy] = useState(false);
+  const [accessBusyId, setAccessBusyId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [busyAdd, setBusyAdd] = useState(false);
 
@@ -94,9 +118,11 @@ export const AdminJudges: React.FC<{
   const [jForm, setJForm] = useState({
     fullName: '',
     email: '',
+    phone: '',
+    designation: '',
     organization: '',
-    specialization: 'Project Evaluation',
-    password: '',
+    department: '',
+    expertise: 'Project Evaluation',
     assignedRooms: '',
   });
 
@@ -193,16 +219,21 @@ export const AdminJudges: React.FC<{
 
   const filteredJudges = useMemo(() => {
     const q = judgeQuery.trim().toLowerCase();
-    if (!q) return judges;
-    return judges.filter(
-      (j) =>
+    return judges.filter((j) => {
+      const st = j.isActive === false ? 'disabled' : j.accountStatus ?? 'not_activated';
+      if (judgeStatusFilter !== 'ALL' && st !== judgeStatusFilter) return false;
+      if (!q) return true;
+      return (
         j.fullName.toLowerCase().includes(q) ||
         j.organization.toLowerCase().includes(q) ||
-        j.specialization.toLowerCase().includes(q) ||
+        (j.designation ?? '').toLowerCase().includes(q) ||
+        (j.department ?? '').toLowerCase().includes(q) ||
+        (j.expertise ?? j.specialization).toLowerCase().includes(q) ||
         j.email.toLowerCase().includes(q) ||
-        j.assignedRooms.some((r) => r.toLowerCase().includes(q)),
-    );
-  }, [judges, judgeQuery]);
+        j.assignedRooms.some((r) => r.toLowerCase().includes(q))
+      );
+    });
+  }, [judges, judgeQuery, judgeStatusFilter]);
 
   const marksDepartments = useMemo(
     () => Array.from(new Set(rankedRows.map((r) => r.department).filter(Boolean))).sort(),
@@ -246,6 +277,38 @@ export const AdminJudges: React.FC<{
     marksRoom !== 'ALL' ||
     marksStatus !== 'ALL';
 
+  const openAddJudge = () => {
+    setEditJudgeTarget(null);
+    setAddError(null);
+    setJForm({
+      fullName: '',
+      email: '',
+      phone: '',
+      designation: '',
+      organization: '',
+      department: '',
+      expertise: 'Project Evaluation',
+      assignedRooms: '',
+    });
+    setAddOpen(true);
+  };
+
+  const openEditJudge = (j: AdminJudge) => {
+    setEditJudgeTarget(j);
+    setAddError(null);
+    setJForm({
+      fullName: j.fullName,
+      email: j.email,
+      phone: j.phone ?? '',
+      designation: j.designation ?? '',
+      organization: j.organization,
+      department: j.department ?? '',
+      expertise: j.expertise ?? j.specialization,
+      assignedRooms: j.assignedRooms.join(', '),
+    });
+    setAddOpen(true);
+  };
+
   const handleAddJudge = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busyAdd) return;
@@ -254,7 +317,7 @@ export const AdminJudges: React.FC<{
       setAddError('Enter judge full name (min 2 characters).');
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       setAddError('Enter a valid email address.');
       return;
     }
@@ -262,12 +325,10 @@ export const AdminJudges: React.FC<{
       setAddError('Enter judge organization.');
       return;
     }
-    if (judges.some((j) => j.email.toLowerCase() === email)) {
+    if (
+      judges.some((j) => j.id !== editJudgeTarget?.id && j.email.toLowerCase() === email)
+    ) {
       setAddError('A judge with this email already exists.');
-      return;
-    }
-    if (jForm.password && jForm.password.length < 6) {
-      setAddError('Optional password must be at least 6 characters.');
       return;
     }
 
@@ -278,36 +339,129 @@ export const AdminJudges: React.FC<{
         .split(',')
         .map((x) => x.trim().toUpperCase())
         .filter(Boolean);
-      await apiFetch('/api/admin/judges', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: jForm.fullName.trim(),
-          email,
-          organization: jForm.organization.trim(),
-          specialization: jForm.specialization.trim() || 'Project Evaluation',
-          password: jForm.password || undefined,
-          assignedRooms: roomList,
-          assignedTeamIds: [],
-        }),
-      });
-      onToast('success', `Judge ${jForm.fullName.trim()} added.`);
+      const payload = {
+        fullName: jForm.fullName.trim(),
+        email,
+        phone: jForm.phone.trim(),
+        designation: jForm.designation.trim(),
+        organization: jForm.organization.trim(),
+        department: jForm.department.trim(),
+        expertise: jForm.expertise.trim() || 'Project Evaluation',
+        assignedRooms: roomList,
+      };
+      if (editJudgeTarget) {
+        await apiFetch(`/api/admin/judges/${editJudgeTarget.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        });
+        onToast('success', `Updated judge ${jForm.fullName.trim()}.`);
+      } else {
+        await apiFetch('/api/admin/judges', {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, assignedTeamIds: [] }),
+        });
+        onToast(
+          'success',
+          `Registered judge ${jForm.fullName.trim()}. They can verify their email via /judge/signup.`,
+        );
+      }
       setAddOpen(false);
-      setShowPassword(false);
-      setJForm({
-        fullName: '',
-        email: '',
-        organization: '',
-        specialization: 'Project Evaluation',
-        password: '',
-        assignedRooms: '',
-      });
       await load();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not add judge';
+      const msg = err instanceof Error ? err.message : 'Could not save judge';
       setAddError(msg);
       onToast('error', msg);
     } finally {
       setBusyAdd(false);
+    }
+  };
+
+  const handleToggleJudgeAccess = async (j: AdminJudge, enabled: boolean) => {
+    setAccessBusyId(j.id);
+    try {
+      await apiFetch(`/api/admin/judges/${j.id}/access`, {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
+      });
+      onToast(
+        'success',
+        enabled
+          ? `Enabled Judge Portal access for ${j.fullName}.`
+          : `Disabled Judge Portal access for ${j.fullName}.`,
+      );
+      await load();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not update judge access');
+    } finally {
+      setAccessBusyId(null);
+    }
+  };
+
+  const handleReviewJudgeClaim = async (j: AdminJudge, action: 'approve' | 'reject') => {
+    setAccessBusyId(j.id);
+    try {
+      await apiFetch('/api/admin/account-claims/review', {
+        method: 'POST',
+        body: JSON.stringify({
+          claimId: j.pendingClaimId,
+          registrationId: j.id,
+          role: 'judge',
+          action,
+        }),
+      });
+      onToast(
+        'success',
+        action === 'approve'
+          ? `Approved Judge Portal account for ${j.fullName}.`
+          : `Rejected account claim for ${j.fullName}.`,
+      );
+      await load();
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not review judge claim.');
+    } finally {
+      setAccessBusyId(null);
+    }
+  };
+
+  const handleCommitBulkJudges = async (rows: RawGenericSheetRow<JudgeImportHeader>[]) => {
+    try {
+      const res = await apiFetch<{ importedJudges: number }>('/api/admin/judges/bulk-import', {
+        method: 'POST',
+        body: JSON.stringify({ rows }),
+      });
+      onToast('success', `Imported ${res.importedJudges} judge(s).`);
+      await load();
+      return { ok: true, count: res.importedJudges };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Import failed.' };
+    }
+  };
+
+  const handleExportJudges = async () => {
+    if (exportJudgesBusy) return;
+    setExportJudgesBusy(true);
+    try {
+      await exportToExcel(
+        filteredJudges.map((j) => ({
+          FullName: j.fullName,
+          Email: j.email,
+          Phone: j.phone ?? '',
+          Designation: j.designation ?? '',
+          Organization: j.organization,
+          Department: j.department ?? '',
+          Expertise: j.expertise ?? j.specialization,
+          AssignedRooms: j.assignedRooms.join(', '),
+          Evaluations: j.evalCount,
+          AccountStatus: getAccountStatusDisplay(j.accountStatus, j.isActive === false).label,
+        })),
+        'Judges',
+        'Innovnexus_Judges_Registered.xlsx',
+      );
+      onToast('success', `Exported ${filteredJudges.length} judge record(s).`);
+    } catch {
+      onToast('error', 'Failed to export judges workbook.');
+    } finally {
+      setExportJudgesBusy(false);
     }
   };
 
@@ -428,6 +582,36 @@ export const AdminJudges: React.FC<{
             <Button
               size="sm"
               variant="secondary"
+              loading={templateBusy}
+              loadingIcon={<FileSpreadsheetLoader />}
+              disabled={templateBusy}
+              onClick={() => {
+                setTemplateBusy(true);
+                void downloadJudgeImportTemplate()
+                  .catch(() => onToast('error', 'Failed to download judge template.'))
+                  .finally(() => setTemplateBusy(false));
+              }}
+            >
+              {!templateBusy && <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />}
+              Template
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setImportOpen(true)}>
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              Import Excel
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={exportJudgesBusy}
+              disabled={filteredJudges.length === 0 || exportJudgesBusy}
+              onClick={() => void handleExportJudges()}
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              Export Judges
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
               loading={exportingMarks}
               loadingIcon={<FileSpreadsheetLoader />}
               disabled={rankedRows.length === 0 || exportingMarks}
@@ -436,14 +620,7 @@ export const AdminJudges: React.FC<{
               {!exportingMarks && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
               {exportingMarks ? 'Preparing Excel...' : 'Export Marks'}
             </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                setAddError(null);
-                setAddOpen(true);
-              }}
-            >
+            <Button size="sm" variant="primary" onClick={openAddJudge}>
               <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
               Add Judge
             </Button>
@@ -506,13 +683,30 @@ export const AdminJudges: React.FC<{
           <AdminFilterBar
             search={judgeQuery}
             onSearchChange={setJudgeQuery}
-            searchPlaceholder="Search judge, organization, specialization, or room..."
+            searchPlaceholder="Search judge, designation, organization, expertise, or room..."
             searchAriaLabel="Search judges"
             resultCount={filteredJudges.length}
             totalCount={judges.length}
             unitLabel="judges"
-            hasActiveFilters={judgeQuery.trim() !== ''}
-            onResetFilters={() => setJudgeQuery('')}
+            hasActiveFilters={judgeQuery.trim() !== '' || judgeStatusFilter !== 'ALL'}
+            onResetFilters={() => {
+              setJudgeQuery('');
+              setJudgeStatusFilter('ALL');
+            }}
+            filters={
+              <select
+                aria-label="Filter judges by account status"
+                value={judgeStatusFilter}
+                onChange={(e) => setJudgeStatusFilter(e.target.value as JudgeAccountFilter)}
+                className={selectClass}
+              >
+                <option value="ALL">All Account Statuses</option>
+                <option value="pending_approval">Approval Pending</option>
+                <option value="activated">Activated</option>
+                <option value="not_activated">Not Activated</option>
+                <option value="disabled">Disabled</option>
+              </select>
+            }
           />
 
           {filteredJudges.length === 0 ? (
@@ -520,58 +714,139 @@ export const AdminJudges: React.FC<{
               title={judges.length === 0 ? 'No judges added yet' : 'No matching judges'}
               description={
                 judges.length === 0
-                  ? 'Add judge panel members and assign them to rooms or specific teams.'
-                  : 'Clear the search query to view all judges.'
+                  ? 'Register internal or external judges manually or via Excel.'
+                  : 'Clear filters to view all judges.'
               }
-              actionLabel={judges.length === 0 ? 'Add First Judge' : 'Reset Search'}
-              onAction={() => (judges.length === 0 ? setAddOpen(true) : setJudgeQuery(''))}
+              actionLabel={judges.length === 0 ? 'Add First Judge' : 'Reset Filters'}
+              onAction={() =>
+                judges.length === 0
+                  ? openAddJudge()
+                  : (() => {
+                      setJudgeQuery('');
+                      setJudgeStatusFilter('ALL');
+                    })()
+              }
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredJudges.map((j) => (
-                <Card key={j.id} padding="md" className="flex flex-col justify-between gap-4">
-                  <div className="space-y-2.5">
-                    <div>
-                      <h4 className="type-card-title">{j.fullName}</h4>
-                      <p className="type-caption mt-0.5">
-                        {j.organization} · {j.specialization}
+              {filteredJudges.map((j) => {
+                const statusInfo = getAccountStatusDisplay(j.accountStatus, j.isActive === false);
+                const enabled = j.isActive !== false;
+                const busyAccess = accessBusyId === j.id;
+                return (
+                  <Card key={j.id} padding="md" className="flex flex-col justify-between gap-4">
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h4 className="type-card-title truncate">{j.fullName}</h4>
+                          <p className="type-caption mt-0.5 truncate">
+                            {j.designation ? `${j.designation} · ` : ''}
+                            {j.organization}
+                          </p>
+                          <p className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
+                            {j.expertise || j.specialization}
+                            {j.department ? ` · ${j.department}` : ''}
+                          </p>
+                        </div>
+                        <Badge variant={statusInfo.variant}>{statusInfo.label}</Badge>
+                      </div>
+
+                      <div className="text-xs text-[var(--text-subtle)] space-y-0.5">
+                        <p className="truncate">{j.email}</p>
+                        {j.phone && (
+                          <p className="inline-flex items-center gap-1 font-mono">
+                            <Phone className="w-3 h-3" aria-hidden="true" />
+                            {j.phone}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {j.assignedRooms.length === 0 ? (
+                          <Badge variant="warning">No rooms assigned</Badge>
+                        ) : (
+                          j.assignedRooms.map((rm) => (
+                            <Badge key={rm} variant="accent" className="font-mono">
+                              {rm}
+                            </Badge>
+                          ))
+                        )}
+                      </div>
+
+                      <p className="text-xs text-[var(--text-muted)] tabular-nums">
+                        Specific teams: {j.assignedTeamIds.length} · Submitted evaluations: {j.evalCount}
                       </p>
-                      <p className="text-xs text-[var(--text-subtle)] mt-0.5 truncate">{j.email}</p>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {j.assignedRooms.length === 0 ? (
-                        <Badge variant="warning">No rooms assigned</Badge>
-                      ) : (
-                        j.assignedRooms.map((rm) => (
-                          <Badge key={rm} variant="accent" className="font-mono">
-                            {rm}
-                          </Badge>
-                        ))
-                      )}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+                      <div className="flex items-center gap-1.5">
+                        <Button size="sm" variant="secondary" onClick={() => openAssign(j)}>
+                          Assign
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setViewJudgeTarget(j)}>
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => openEditJudge(j)}>
+                          <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {(j.pendingClaimId || j.accountStatus === 'pending_approval') && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              loading={busyAccess}
+                              disabled={busyAccess}
+                              onClick={() => void handleReviewJudgeClaim(j, 'approve')}
+                            >
+                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              Approve
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              disabled={busyAccess}
+                              onClick={() => void handleReviewJudgeClaim(j, 'reject')}
+                            >
+                              <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
+                              Reject
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          size="sm"
+                          variant={enabled ? 'outline' : 'primary'}
+                          loading={busyAccess}
+                          disabled={busyAccess}
+                          onClick={() => void handleToggleJudgeAccess(j, !enabled)}
+                        >
+                          {enabled ? (
+                            <>
+                              <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+                              Disable
+                            </>
+                          ) : (
+                            <>
+                              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                              Enable
+                            </>
+                          )}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmJudge(j)}
+                          aria-label={`Remove judge ${j.fullName}`}
+                          title="Remove judge"
+                          className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
-
-                    <p className="text-xs text-[var(--text-muted)] tabular-nums">
-                      Specific teams: {j.assignedTeamIds.length} · Submitted evaluations: {j.evalCount}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
-                    <Button size="sm" variant="secondary" onClick={() => openAssign(j)}>
-                      Assign Rooms / Teams
-                    </Button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmJudge(j)}
-                      aria-label={`Remove judge ${j.fullName}`}
-                      title="Remove judge"
-                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                </Card>
-              ))}
+                  </Card>
+                );
+              })}
             </div>
           )}
         </div>
@@ -870,37 +1145,55 @@ export const AdminJudges: React.FC<{
         </div>
       )}
 
-      {/* Add Judge Modal */}
+      {/* Add / Edit Judge Modal (NO password field — self-service /judge/signup) */}
       <Modal
         open={addOpen}
         onClose={() => !busyAdd && setAddOpen(false)}
-        title="Add Judge Account"
-        subtitle="Register a panel evaluator and optionally set initial room coverage."
-        maxWidth="max-w-md"
+        title={editJudgeTarget ? `Edit Judge — ${editJudgeTarget.fullName}` : 'Register Judge'}
+        subtitle="Registered judges verify their email and create credentials via /judge/signup."
+        maxWidth="max-w-lg"
       >
         <form onSubmit={handleAddJudge} className="space-y-4">
           {addError && <Alert variant="error">{addError}</Alert>}
-          <Field label="Full Name">
-            <input
-              type="text"
-              required
-              value={jForm.fullName}
-              onChange={(e) => setJForm({ ...jForm, fullName: e.target.value })}
-              className={inputClass}
-              placeholder="e.g. Dr. Elena Voss"
-            />
-          </Field>
-          <Field label="Email Address">
-            <input
-              type="email"
-              required
-              value={jForm.email}
-              onChange={(e) => setJForm({ ...jForm, email: e.target.value })}
-              className={inputClass}
-              placeholder="judge@organization.org"
-            />
-          </Field>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Full Name">
+              <input
+                type="text"
+                required
+                value={jForm.fullName}
+                onChange={(e) => setJForm({ ...jForm, fullName: e.target.value })}
+                className={inputClass}
+                placeholder="Dr. Elena Voss"
+              />
+            </Field>
+            <Field label="Email Address">
+              <input
+                type="email"
+                required
+                value={jForm.email}
+                onChange={(e) => setJForm({ ...jForm, email: e.target.value })}
+                className={inputClass}
+                placeholder="judge@organization.org"
+              />
+            </Field>
+            <Field label="Phone Number" hint="Optional">
+              <input
+                type="text"
+                value={jForm.phone}
+                onChange={(e) => setJForm({ ...jForm, phone: e.target.value })}
+                className={inputClass}
+                placeholder="9845099887"
+              />
+            </Field>
+            <Field label="Designation" hint="Role or Title">
+              <input
+                type="text"
+                value={jForm.designation}
+                onChange={(e) => setJForm({ ...jForm, designation: e.target.value })}
+                className={inputClass}
+                placeholder="Principal Architect / Assoc. Prof"
+              />
+            </Field>
             <Field label="Organization">
               <input
                 type="text"
@@ -908,19 +1201,28 @@ export const AdminJudges: React.FC<{
                 value={jForm.organization}
                 onChange={(e) => setJForm({ ...jForm, organization: e.target.value })}
                 className={inputClass}
-                placeholder="Company or Dept"
+                placeholder="Company or Institution"
               />
             </Field>
-            <Field label="Specialization">
+            <Field label="Department" hint="Optional">
               <input
                 type="text"
-                value={jForm.specialization}
-                onChange={(e) => setJForm({ ...jForm, specialization: e.target.value })}
+                value={jForm.department}
+                onChange={(e) => setJForm({ ...jForm, department: e.target.value })}
                 className={inputClass}
-                placeholder="AI & Embedded"
+                placeholder="CSE / Research Lab"
               />
             </Field>
           </div>
+          <Field label="Expertise">
+            <input
+              type="text"
+              value={jForm.expertise}
+              onChange={(e) => setJForm({ ...jForm, expertise: e.target.value })}
+              className={inputClass}
+              placeholder="AI & Embedded Systems"
+            />
+          </Field>
           <Field label="Assigned Room Numbers" hint="Comma-separated">
             <input
               type="text"
@@ -930,40 +1232,90 @@ export const AdminJudges: React.FC<{
               placeholder="C-101, C-102"
             />
           </Field>
-          <Field label="Login Password" hint="Optional · min 6 chars">
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                minLength={6}
-                value={jForm.password}
-                onChange={(e) => setJForm({ ...jForm, password: e.target.value })}
-                className={`${inputClass} pr-10`}
-                placeholder="Leave blank to link later"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-              >
-                {showPassword ? (
-                  <EyeOff className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Eye className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
-            </div>
-          </Field>
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
             <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={busyAdd}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={busyAdd}>
-              {busyAdd ? 'Adding...' : 'Add Judge'}
+              {busyAdd ? 'Saving...' : editJudgeTarget ? 'Save Changes' : 'Register Judge'}
             </Button>
           </div>
         </form>
       </Modal>
+
+      {/* View Judge Details Modal */}
+      <Modal
+        open={Boolean(viewJudgeTarget)}
+        onClose={() => setViewJudgeTarget(null)}
+        title={viewJudgeTarget?.fullName ?? 'Judge Details'}
+        subtitle={
+          viewJudgeTarget
+            ? `${viewJudgeTarget.designation ? `${viewJudgeTarget.designation} · ` : ''}${viewJudgeTarget.organization}`
+            : undefined
+        }
+        maxWidth="max-w-md"
+      >
+        {viewJudgeTarget && (
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-[var(--text-muted)]">Account Activation</span>
+              <Badge
+                variant={
+                  getAccountStatusDisplay(
+                    viewJudgeTarget.accountStatus,
+                    viewJudgeTarget.isActive === false,
+                  ).variant
+                }
+              >
+                {
+                  getAccountStatusDisplay(
+                    viewJudgeTarget.accountStatus,
+                    viewJudgeTarget.isActive === false,
+                  ).label
+                }
+              </Badge>
+            </div>
+            <div className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] space-y-2">
+              <p>
+                <span className="text-[var(--text-muted)]">Email:</span>{' '}
+                <strong className="text-[var(--text-primary)]">{viewJudgeTarget.email}</strong>
+              </p>
+              <p>
+                <span className="text-[var(--text-muted)]">Phone:</span>{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {viewJudgeTarget.phone || 'Not provided'}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[var(--text-muted)]">Department:</span>{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {viewJudgeTarget.department || 'External / Panel'}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[var(--text-muted)]">Expertise:</span>{' '}
+                <strong className="text-[var(--text-primary)]">
+                  {viewJudgeTarget.expertise || viewJudgeTarget.specialization}
+                </strong>
+              </p>
+              <p>
+                <span className="text-[var(--text-muted)]">Evaluations Submitted:</span>{' '}
+                <strong className="text-[var(--text-primary)] font-mono">
+                  {viewJudgeTarget.evalCount}
+                </strong>
+              </p>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <DirectoryImportModal
+        open={importOpen}
+        kind="judges"
+        onClose={() => setImportOpen(false)}
+        existingEmails={judges.map((j) => j.email)}
+        onCommitJudges={handleCommitBulkJudges}
+      />
 
       {/* Assign Judge Modal */}
       <Modal

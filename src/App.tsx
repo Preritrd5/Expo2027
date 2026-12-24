@@ -22,9 +22,13 @@ import {
 
 const AuthSelectionPage = lazy(() => import('./pages/auth/AuthSelectionPage.tsx'));
 const StudentLoginPage = lazy(() => import('./pages/auth/StudentLoginPage.tsx'));
+const StudentSignupPage = lazy(() => import('./pages/auth/StudentSignupPage.tsx'));
 const VolunteerLoginPage = lazy(() => import('./pages/auth/VolunteerLoginPage.tsx'));
+const VolunteerSignupPage = lazy(() => import('./pages/auth/VolunteerSignupPage.tsx'));
 const JudgeLoginPage = lazy(() => import('./pages/auth/JudgeLoginPage.tsx'));
+const JudgeSignupPage = lazy(() => import('./pages/auth/JudgeSignupPage.tsx'));
 const AdminLoginPage = lazy(() => import('./pages/auth/AdminLoginPage.tsx'));
+const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage.tsx'));
 const ActivateAccountPage = lazy(() => import('./pages/auth/ActivateAccountPage.tsx'));
 const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage.tsx'));
 const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage.tsx'));
@@ -35,9 +39,13 @@ const WorkspaceShell = lazy(() =>
 const AUTH_ROUTES = new Set([
   '/auth',
   '/student/login',
+  '/student/signup',
   '/volunteer/login',
+  '/volunteer/signup',
   '/judge/login',
+  '/judge/signup',
   '/admin/login',
+  '/verify-email',
   '/activate-account',
   '/forgot-password',
   '/reset-password',
@@ -119,17 +127,25 @@ function InnovnexusApp() {
         ? AuthSelectionPage
         : pathname === '/student/login'
           ? StudentLoginPage
-          : pathname === '/volunteer/login'
-            ? VolunteerLoginPage
-            : pathname === '/judge/login'
-              ? JudgeLoginPage
-              : pathname === '/activate-account'
-                ? ActivateAccountPage
-                : pathname === '/forgot-password'
-                  ? ForgotPasswordPage
-                  : pathname === '/reset-password'
-                    ? ResetPasswordPage
-                    : AdminLoginPage;
+          : pathname === '/student/signup'
+            ? StudentSignupPage
+            : pathname === '/volunteer/login'
+              ? VolunteerLoginPage
+              : pathname === '/volunteer/signup'
+                ? VolunteerSignupPage
+                : pathname === '/judge/login'
+                  ? JudgeLoginPage
+                  : pathname === '/judge/signup'
+                    ? JudgeSignupPage
+                    : pathname === '/verify-email'
+                      ? VerifyEmailPage
+                      : pathname === '/activate-account'
+                        ? ActivateAccountPage
+                        : pathname === '/forgot-password'
+                          ? ForgotPasswordPage
+                          : pathname === '/reset-password'
+                            ? ResetPasswordPage
+                            : AdminLoginPage;
 
     content = (
       <ErrorBoundary
