@@ -186,23 +186,23 @@ export const ExcelImportModal: React.FC<{
     >
       <div className="space-y-6">
         {/* Step 1 — Template Guidance & Download */}
-        <div className="rounded-[var(--radius-md)] bg-[#353330] border border-[#48443E] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="rounded-[var(--radius-md)] bg-[#172544] border border-[rgba(147,197,253,0.2)] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="accent" className="font-mono">
                 Step 1 · Template
               </Badge>
-              <span className="text-sm font-semibold text-[#FFF8ED]">
+              <span className="text-sm font-semibold text-[#FFFFFF]">
                 {TEAM_IMPORT_FILE_NAME}
               </span>
               <Badge variant="neutral" className="font-mono">
                 Worksheet: {TEAM_IMPORT_WORKSHEET_NAME}
               </Badge>
             </div>
-            <p className="text-sm text-[#D6D0C5] leading-relaxed">
+            <p className="text-sm text-[#CBD5E1] leading-relaxed">
               Uses {TEAM_IMPORT_HEADERS.length} required columns starting in Row 1. Repeat the same{' '}
-              <strong className="text-[#FFF8ED]">Team ID</strong> for members of one team (up to{' '}
-              {MAX_TEAM_SIZE} participants, strictly 1 <strong className="text-[#FFF8ED]">Leader</strong>).
+              <strong className="text-[#FFFFFF]">Team ID</strong> for members of one team (up to{' '}
+              {MAX_TEAM_SIZE} participants, strictly 1 <strong className="text-[#FFFFFF]">Leader</strong>).
               Only the designated leader receives student portal login activation.
             </p>
           </div>
@@ -234,22 +234,22 @@ export const ExcelImportModal: React.FC<{
             </Alert>
 
             {importResult.invitations && importResult.invitations.length > 0 && (
-              <div className="rounded-[var(--radius-md)] bg-[#242321] border border-[#48443E] p-4 space-y-2.5">
+              <div className="rounded-[var(--radius-md)] bg-[#0D1930] border border-[rgba(147,197,253,0.2)] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-semibold text-[#FFF8ED]">
+                  <p className="text-sm font-semibold text-[#FFFFFF]">
                     Designated Team Leader Sign-Up Eligibility ({importResult.invitations.length})
                   </p>
                   <Badge variant="neutral">Leader Self-Service Sign Up</Badge>
                 </div>
-                <div className="max-h-48 overflow-y-auto divide-y divide-[#45413B] text-sm">
+                <div className="max-h-48 overflow-y-auto divide-y divide-[rgba(255,255,255,0.12)] text-sm">
                   {importResult.invitations.map((inv) => (
                     <div
                       key={inv.teamId}
                       className="py-2 flex flex-wrap items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <span className="font-semibold text-[#FFF8ED]">{inv.teamName}</span>
-                        <span className="text-[#BDB6AA] ml-2 font-mono text-xs">
+                        <span className="font-semibold text-[#FFFFFF]">{inv.teamName}</span>
+                        <span className="text-[#94A3B8] ml-2 font-mono text-xs">
                           {inv.leaderEmail}
                         </span>
                       </div>
@@ -259,9 +259,9 @@ export const ExcelImportModal: React.FC<{
                     </div>
                   ))}
                 </div>
-                <p className="text-xs text-[#BEB7AC]">
+                <p className="text-xs text-[#94A3B8]">
                   Designated leaders can now claim their account anytime at{' '}
-                  <strong className="text-[#E9C77C]">/student/signup</strong> for administrator
+                  <strong className="text-[#FAD038]">/student/signup</strong> for administrator
                   approval. Regular members retain individual QR passes and certificate eligibility.
                 </p>
               </div>
@@ -304,20 +304,20 @@ export const ExcelImportModal: React.FC<{
               }}
               className={`rounded-[var(--radius-md)] border-2 border-dashed p-6 sm:p-8 text-center transition-colors ${
                 dragging
-                  ? 'border-[#E9C77C] bg-[rgba(233,199,124,0.12)]'
-                  : 'border-[rgba(233,199,124,0.34)] bg-[#353330]/75 hover:border-[#E9C77C]'
+                  ? 'border-[#FAD038] bg-[rgba(250,208,56,0.14)]'
+                  : 'border-[rgba(250,208,56,0.38)] bg-[#172544]/75 hover:border-[#FAD038]'
               }`}
             >
               <FileSpreadsheet
-                className="w-10 h-10 text-[#E9C77C] mx-auto mb-3"
+                className="w-10 h-10 text-[#FAD038] mx-auto mb-3"
                 aria-hidden="true"
               />
-              <p className="text-base font-semibold text-[#FFF8ED]">
+              <p className="text-base font-semibold text-[#FFFFFF]">
                 {selectedFile
                   ? `${selectedFile.name} (${formatBytes(selectedFile.size)})`
                   : 'Drop your completed .xlsx workbook here'}
               </p>
-              <p className="text-sm text-[#D6D0C5] mt-1">
+              <p className="text-sm text-[#CBD5E1] mt-1">
                 Accepts standardized .xlsx files matching the "{TEAM_IMPORT_WORKSHEET_NAME}" worksheet
                 format
               </p>
@@ -382,20 +382,20 @@ export const ExcelImportModal: React.FC<{
               <div className="space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
                   {[
-                    { label: 'Rows', value: analysis.totalRows, tone: 'text-[#FFF8ED]' },
-                    { label: 'Teams', value: analysis.totalTeams, tone: 'text-[#FFF8ED]' },
-                    { label: 'Participants', value: analysis.totalParticipants, tone: 'text-[#E9C77C]' },
-                    { label: 'Leaders', value: analysis.totalLeaders, tone: 'text-[#E9C77C]' },
-                    { label: 'Members', value: analysis.totalMembers, tone: 'text-[#D6D0C5]' },
-                    { label: 'Valid Teams', value: analysis.validTeamsCount, tone: 'text-[#80D6A5]' },
-                    { label: 'Invalid Teams', value: analysis.invalidTeamsCount, tone: 'text-[#FF9A9A]' },
-                    { label: 'Errors', value: sortedIssues.length, tone: sortedIssues.length > 0 ? 'text-[#FF9A9A]' : 'text-[#80D6A5]' },
+                    { label: 'Rows', value: analysis.totalRows, tone: 'text-[#FFFFFF]' },
+                    { label: 'Teams', value: analysis.totalTeams, tone: 'text-[#FFFFFF]' },
+                    { label: 'Participants', value: analysis.totalParticipants, tone: 'text-[#FAD038]' },
+                    { label: 'Leaders', value: analysis.totalLeaders, tone: 'text-[#FAD038]' },
+                    { label: 'Members', value: analysis.totalMembers, tone: 'text-[#CBD5E1]' },
+                    { label: 'Valid Teams', value: analysis.validTeamsCount, tone: 'text-[#6EE7B7]' },
+                    { label: 'Invalid Teams', value: analysis.invalidTeamsCount, tone: 'text-[#FCA5A5]' },
+                    { label: 'Errors', value: sortedIssues.length, tone: sortedIssues.length > 0 ? 'text-[#FCA5A5]' : 'text-[#6EE7B7]' },
                   ].map((stat) => (
                     <div
                       key={stat.label}
-                      className="rounded-[var(--radius-sm)] bg-[#353330] border border-[#48443E] p-3"
+                      className="rounded-[var(--radius-sm)] bg-[#172544] border border-[rgba(147,197,253,0.2)] p-3"
                     >
-                      <p className="text-[11px] uppercase tracking-wider text-[#BDB6AA]">
+                      <p className="text-[11px] uppercase tracking-wider text-[#94A3B8]">
                         {stat.label}
                       </p>
                       <p className={`font-mono text-xl font-bold tabular-nums mt-0.5 ${stat.tone}`}>
@@ -407,9 +407,9 @@ export const ExcelImportModal: React.FC<{
 
                 {/* Row-Level Validation Errors */}
                 {sortedIssues.length > 0 && (
-                  <div className="rounded-[var(--radius-md)] bg-[#421F23] border border-[rgba(255,154,154,0.35)] p-4 space-y-2.5">
+                  <div className="rounded-[var(--radius-md)] bg-[rgba(239,68,68,0.16)] border border-[rgba(252,165,165,0.35)] p-4 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#FF9A9A]">
+                      <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#FCA5A5]">
                         <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                         {sortedIssues.length} validation error(s) — fix the spreadsheet and re-upload before importing
                       </span>
@@ -419,17 +419,17 @@ export const ExcelImportModal: React.FC<{
                         </Badge>
                       )}
                     </div>
-                    <ul className="max-h-44 overflow-y-auto divide-y divide-[rgba(255,154,154,0.16)] text-sm">
+                    <ul className="max-h-44 overflow-y-auto divide-y divide-[rgba(252,165,165,0.16)] text-sm">
                       {sortedIssues.map((issue, idx) => (
                         <li
                           key={`${issue.rowNumber}-${issue.column}-${idx}`}
-                          className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[#FFF8ED]"
+                          className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[#FFFFFF]"
                         >
-                          <span className="font-mono text-xs text-[#FF9A9A] shrink-0">
+                          <span className="font-mono text-xs text-[#FCA5A5] shrink-0">
                             Row {issue.rowNumber} — {issue.column}
                             {issue.teamId ? ` (${issue.teamId})` : ''}
                           </span>
-                          <span className="text-[#F8F5EF]">{issue.message}</span>
+                          <span className="text-[#F1F5F9]">{issue.message}</span>
                         </li>
                       ))}
                     </ul>
@@ -437,7 +437,7 @@ export const ExcelImportModal: React.FC<{
                 )}
 
                 {sortedIssues.length === 0 && analysis.validTeamsCount > 0 && (
-                  <div className="rounded-[var(--radius-sm)] bg-[#193C2B] border border-[rgba(128,214,165,0.35)] px-4 py-3 flex items-center gap-2.5 text-sm text-[#80D6A5]">
+                  <div className="rounded-[var(--radius-sm)] bg-[rgba(16,185,129,0.16)] border border-[rgba(110,231,183,0.35)] px-4 py-3 flex items-center gap-2.5 text-sm text-[#6EE7B7]">
                     <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
                       All {analysis.validTeamsCount} team(s) and {analysis.totalParticipants}{' '}
@@ -448,10 +448,10 @@ export const ExcelImportModal: React.FC<{
 
                 {/* Step 4 — Expandable Team & Member Preview Table */}
                 {analysis.teams.length > 0 && (
-                  <div className="rounded-[var(--radius-md)] border border-[#48443E] bg-[#242321] overflow-hidden">
+                  <div className="rounded-[var(--radius-md)] border border-[rgba(147,197,253,0.2)] bg-[#0D1930] overflow-hidden">
                     <div className="max-h-[340px] overflow-auto">
                       <table className="w-full text-[14.5px] text-left min-w-[920px] border-collapse">
-                        <thead className="sticky top-0 z-10 bg-[#353330] border-b border-[#48443E] text-[#E9C77C]">
+                        <thead className="sticky top-0 z-10 bg-[#172544] border-b border-[rgba(147,197,253,0.2)] text-[#FAD038]">
                           <tr>
                             <th className="px-4 py-3 font-semibold">Team ID</th>
                             <th className="px-4 py-3 font-semibold">Team Name</th>
@@ -464,7 +464,7 @@ export const ExcelImportModal: React.FC<{
                             <th className="px-4 py-3 font-semibold text-right">Status</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-[#45413B]">
+                        <tbody className="divide-y divide-[rgba(255,255,255,0.12)]">
                           {analysis.teams.map((team) => {
                             const isInvalid = analysis.invalidTeamIds.has(team.externalTeamId);
                             const expanded = expandedTeamIds.has(team.externalTeamId);
@@ -473,9 +473,9 @@ export const ExcelImportModal: React.FC<{
                               <React.Fragment key={team.externalTeamId}>
                                 <tr
                                   onClick={() => toggleExpandTeam(team.externalTeamId)}
-                                  className="cursor-pointer hover:bg-[#302E2B] transition-colors"
+                                  className="cursor-pointer hover:bg-[#1B2D52] transition-colors"
                                 >
-                                  <td className="px-4 py-3 font-mono font-semibold text-[#E9C77C] whitespace-nowrap">
+                                  <td className="px-4 py-3 font-mono font-semibold text-[#FAD038] whitespace-nowrap">
                                     <span className="inline-flex items-center gap-1.5">
                                       {expanded ? (
                                         <ChevronDown className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -485,25 +485,25 @@ export const ExcelImportModal: React.FC<{
                                       {team.externalTeamId}
                                     </span>
                                   </td>
-                                  <td className="px-4 py-3 font-semibold text-[#FFF8ED]">
+                                  <td className="px-4 py-3 font-semibold text-[#FFFFFF]">
                                     {team.teamName}
                                   </td>
-                                  <td className="px-4 py-3 text-[#D6D0C5] max-w-[240px] truncate">
+                                  <td className="px-4 py-3 text-[#CBD5E1] max-w-[240px] truncate">
                                     {team.projectTitle}
                                   </td>
-                                  <td className="px-4 py-3 font-mono text-[#D6D0C5]">
+                                  <td className="px-4 py-3 font-mono text-[#CBD5E1]">
                                     {team.department}
                                   </td>
-                                  <td className="px-4 py-3 font-mono text-[#D6D0C5]">
+                                  <td className="px-4 py-3 font-mono text-[#CBD5E1]">
                                     {team.semester}
                                   </td>
-                                  <td className="px-4 py-3 font-mono text-[#D6D0C5]">
+                                  <td className="px-4 py-3 font-mono text-[#CBD5E1]">
                                     {team.section}
                                   </td>
-                                  <td className="px-4 py-3 text-[#FFF8ED] whitespace-nowrap">
+                                  <td className="px-4 py-3 text-[#FFFFFF] whitespace-nowrap">
                                     {leader?.fullName || 'Missing'}
                                   </td>
-                                  <td className="px-4 py-3 text-center font-mono text-[#FFF8ED] tabular-nums">
+                                  <td className="px-4 py-3 text-center font-mono text-[#FFFFFF] tabular-nums">
                                     {team.members.length}
                                   </td>
                                   <td className="px-4 py-3 text-right whitespace-nowrap">
@@ -514,19 +514,19 @@ export const ExcelImportModal: React.FC<{
                                 </tr>
 
                                 {expanded && (
-                                  <tr className="bg-[#191816]/70">
+                                  <tr className="bg-[#071633]/70">
                                     <td colSpan={9} className="px-6 py-3">
                                       <div className="space-y-1.5">
-                                        <p className="text-xs text-[#BDB6AA]">
+                                        <p className="text-xs text-[#94A3B8]">
                                           Generated Class:{' '}
-                                          <strong className="text-[#E9C77C]">
+                                          <strong className="text-[#FAD038]">
                                             {team.className}
                                           </strong>{' '}
                                           · Subject: {team.subject} · Room: Unassigned
                                         </p>
                                         <div className="overflow-x-auto">
                                           <table className="w-full text-xs text-left">
-                                            <thead className="text-[#BDB6AA] border-b border-[#45413B]">
+                                            <thead className="text-[#94A3B8] border-b border-[rgba(255,255,255,0.12)]">
                                               <tr>
                                                 <th className="py-1.5 pr-3">SRN</th>
                                                 <th className="py-1.5 pr-3">Full Name</th>
@@ -536,21 +536,21 @@ export const ExcelImportModal: React.FC<{
                                                 <th className="py-1.5 text-right">Row Status</th>
                                               </tr>
                                             </thead>
-                                            <tbody className="divide-y divide-[#353330]">
+                                            <tbody className="divide-y divide-[#172544]">
                                               {team.members.map((m) => {
                                                 const rowErrs = analysis.rowErrorsByRow.get(m.sourceRow);
                                                 return (
                                                   <tr key={`${m.sourceRow}-${m.srn}`}>
-                                                    <td className="py-1.5 pr-3 font-mono text-[#E9C77C]">
+                                                    <td className="py-1.5 pr-3 font-mono text-[#FAD038]">
                                                       {m.srn}
                                                     </td>
-                                                    <td className="py-1.5 pr-3 font-medium text-[#FFF8ED]">
+                                                    <td className="py-1.5 pr-3 font-medium text-[#FFFFFF]">
                                                       {m.fullName}
                                                     </td>
-                                                    <td className="py-1.5 pr-3 text-[#D6D0C5]">
+                                                    <td className="py-1.5 pr-3 text-[#CBD5E1]">
                                                       {m.email}
                                                     </td>
-                                                    <td className="py-1.5 pr-3 font-mono text-[#D6D0C5]">
+                                                    <td className="py-1.5 pr-3 font-mono text-[#CBD5E1]">
                                                       {m.phone}
                                                     </td>
                                                     <td className="py-1.5 pr-3">
@@ -560,11 +560,11 @@ export const ExcelImportModal: React.FC<{
                                                     </td>
                                                     <td className="py-1.5 text-right">
                                                       {rowErrs && rowErrs.length > 0 ? (
-                                                        <span className="text-[#FF9A9A]">
+                                                        <span className="text-[#FCA5A5]">
                                                           {rowErrs[0].message}
                                                         </span>
                                                       ) : (
-                                                        <span className="text-[#80D6A5]">Valid</span>
+                                                        <span className="text-[#6EE7B7]">Valid</span>
                                                       )}
                                                     </td>
                                                   </tr>
@@ -589,7 +589,7 @@ export const ExcelImportModal: React.FC<{
             )}
 
             {/* Step 5 — Confirm Import */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#45413B]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[rgba(255,255,255,0.12)]">
               <Button variant="secondary" onClick={handleClose} disabled={submitting}>
                 Cancel
               </Button>

@@ -37,8 +37,8 @@ export default function VerifyEmailPage() {
     >
       <div className="auth-alert auth-alert-info">
         <div className="flex items-start gap-2.5">
-          <MailCheck className="w-5 h-5 text-[#85500e] shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="text-sm text-[#201c17] m-0">
+          <MailCheck className="w-5 h-5 text-[#003080] shrink-0 mt-0.5" aria-hidden="true" />
+          <p className="text-sm text-[#001d4d] m-0">
             Email ownership is verified directly during role Sign Up using a single-use 6-digit
             verification code sent to your registered email.
           </p>

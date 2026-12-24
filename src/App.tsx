@@ -185,14 +185,14 @@ function InnovnexusApp() {
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="px-5 py-2.5 rounded-xl bg-[#241F19] text-[#FFFDF8] text-sm font-medium cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl bg-[#003080] hover:bg-[#0044B3] text-white text-sm font-medium cursor-pointer transition-colors"
                 >
                   Try Again
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate(user ? getLoginPath(user.role) : '/', { replace: true })}
-                  className="px-5 py-2.5 rounded-xl border border-[#CEBFA5] bg-[#FFFDF8] text-[#201C17] text-sm font-medium cursor-pointer"
+                  className="px-5 py-2.5 rounded-xl border border-[rgba(0,48,128,0.22)] bg-white hover:bg-[#EEF2F8] text-[#001D4D] text-sm font-medium cursor-pointer transition-colors"
                 >
                   Return to Home
                 </button>

@@ -6,7 +6,6 @@ const JUDGE_CONFIG: RoleLoginConfig = {
   description: 'Access assigned projects and submit evaluations.',
   backHref: '/auth',
   backLabel: 'Back to Role Selection',
-  signupHref: '/judge/signup',
 };
 
 export default function JudgeLoginPage() {

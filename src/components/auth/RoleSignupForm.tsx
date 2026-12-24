@@ -150,10 +150,10 @@ export default function RoleSignupForm({ config }: { config: RoleSignupConfig })
         <div className="space-y-5">
           <div className="auth-alert auth-alert-info" role="status">
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-[#187449] shrink-0 mt-0.5" aria-hidden="true" />
-              <div className="text-sm leading-relaxed text-[#201c17]">
+              <CheckCircle2 className="w-5 h-5 text-[#156b45] shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="text-sm leading-relaxed text-[#001d4d]">
                 <p className="font-semibold m-0">Account Request Submitted</p>
-                <p className="text-[#665e54] m-0 mt-1">{submittedSuccess}</p>
+                <p className="text-[#3d5070] m-0 mt-1">{submittedSuccess}</p>
               </div>
             </div>
           </div>

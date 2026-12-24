@@ -78,8 +78,8 @@ export default function GoldenParticles() {
 
         context.beginPath();
         context.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
-        context.fillStyle = `rgba(233, 199, 124, ${opacity})`;
-        context.shadowColor = 'rgba(212, 166, 78, 0.55)';
+        context.fillStyle = `rgba(250, 208, 56, ${opacity})`;
+        context.shadowColor = 'rgba(96, 165, 250, 0.65)';
         context.shadowBlur = 6;
         context.fill();
       }

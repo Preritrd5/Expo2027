@@ -361,7 +361,7 @@ export const TabGroup: React.FC<{
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center gap-1 p-1.5 rounded-[var(--radius-md)] bg-[#201F1D] border border-[#48443E] ${
+      className={`inline-flex items-center gap-1 p-1.5 rounded-[var(--radius-md)] bg-[rgba(15,23,42,0.88)] backdrop-blur-md border border-[rgba(147,197,253,0.18)] ${
         fullWidth ? 'w-full' : ''
       }`}
     >
@@ -378,15 +378,15 @@ export const TabGroup: React.FC<{
               fullWidth ? 'flex-1' : ''
             } min-h-[42px] px-4 py-2 text-[15px] rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
               active
-                ? 'text-[#191816] font-bold'
-                : 'text-[#D6D0C5] font-medium hover:text-[#FFF8ED]'
+                ? 'text-[#001D4D] font-bold'
+                : 'text-[#CBD5E1] font-medium hover:text-white'
             }`}
           >
             {active && (
               <motion.span
                 layoutId={`tab-pill-${groupId}`}
                 transition={reducedMotion ? { duration: 0 } : SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[var(--radius-sm)] bg-[#E9C77C] shadow-xs"
+                className="absolute inset-0 rounded-[var(--radius-sm)] bg-[#FAD038] shadow-xs"
                 aria-hidden="true"
               />
             )}
@@ -725,10 +725,12 @@ export const Toast: React.FC<{
           style={{
             zIndex: 'var(--z-toast)',
             boxShadow: 'var(--shadow-lg)',
-            backgroundColor: '#292826',
+            backgroundColor: 'rgba(15, 25, 48, 0.94)',
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)',
             borderColor:
-              toast.type === 'success' ? 'rgba(128, 214, 165, 0.35)' : 'rgba(255, 154, 154, 0.35)',
-            color: '#FFF8ED',
+              toast.type === 'success' ? 'rgba(110, 231, 183, 0.36)' : 'rgba(252, 165, 165, 0.36)',
+            color: '#F8FAFC',
             bottom: 'max(1.25rem, env(safe-area-inset-bottom))',
           }}
           className="dark-surface fixed left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md flex items-center gap-3 px-4 py-3.5 rounded-[var(--radius-md)] border text-[15px]"
@@ -778,17 +780,17 @@ export const EmptyState: React.FC<{
       className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-36 opacity-20"
       fill="none"
     >
-      <path d="M0 160 Q 220 90 460 155 T 800 120" stroke="#E9C77C" strokeWidth="1.2" />
-      <path d="M0 190 Q 300 130 560 185 T 800 155" stroke="#D4A64E" strokeWidth="1" />
+      <path d="M0 160 Q 220 90 460 155 T 800 120" stroke="#60A5FA" strokeWidth="1.2" />
+      <path d="M0 190 Q 300 130 560 185 T 800 155" stroke="#FAD038" strokeWidth="1" />
     </svg>
     <div className="relative z-10 empty-state-icon" aria-hidden="true">
       {icon ?? <Info className="w-8 h-8" />}
     </div>
     <div className="relative z-10 space-y-2 max-w-2xl">
-      <h4 className="text-[22px] sm:text-[28px] font-bold text-[#FFF8ED] leading-tight">
+      <h4 className="text-[22px] sm:text-[28px] font-bold text-white leading-tight">
         {title}
       </h4>
-      <p className="text-[16px] sm:text-[17px] leading-relaxed text-[#D6D0C5]">{description}</p>
+      <p className="text-[16px] sm:text-[17px] leading-relaxed text-[#CBD5E1]">{description}</p>
     </div>
     {actionLabel && onAction && (
       <div className="relative z-10 pt-2">

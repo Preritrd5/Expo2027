@@ -95,8 +95,8 @@ export default function ResetPasswordPage() {
       backLabel="Back to Sign In"
     >
       {checking ? (
-        <div className="py-10 flex flex-col items-center justify-center gap-3 text-[#665e54]">
-          <CircularLoader size={24} className="text-[#85500e]" />
+        <div className="py-10 flex flex-col items-center justify-center gap-3 text-[#3d5070]">
+          <CircularLoader size={24} className="text-[#003080]" />
           <p className="text-sm font-medium m-0">Verifying reset link…</p>
         </div>
       ) : done ? (

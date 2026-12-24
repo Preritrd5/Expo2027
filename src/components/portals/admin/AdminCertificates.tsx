@@ -648,7 +648,7 @@ export const AdminCertificates: React.FC<{
                       key={t.id}
                       className={`dark-surface p-4 rounded-[var(--radius-md)] border transition-colors flex flex-col justify-between gap-3 ${
                         t.certificateApproved
-                          ? 'bg-[#2E2A22] border-[#D4A64E]/60 shadow-[var(--shadow-card)]'
+                          ? 'bg-[rgba(23,37,68,0.92)] border-[#FAD038]/65 shadow-[var(--shadow-card)]'
                           : 'theme-surface border-[var(--border-dark)]'
                       }`}
                     >

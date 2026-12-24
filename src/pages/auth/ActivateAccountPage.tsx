@@ -106,8 +106,8 @@ export default function ActivateAccountPage() {
       backLabel="Back to Role Selection"
     >
       {checking ? (
-        <div className="py-10 flex flex-col items-center justify-center gap-3 text-[#665e54]">
-          <CircularLoader size={24} className="text-[#85500e]" />
+        <div className="py-10 flex flex-col items-center justify-center gap-3 text-[#3d5070]">
+          <CircularLoader size={24} className="text-[#003080]" />
           <p className="text-sm font-medium m-0">Verifying your activation link…</p>
         </div>
       ) : tokenError || !info ? (
@@ -127,13 +127,13 @@ export default function ActivateAccountPage() {
         <form onSubmit={handleSubmit} noValidate className="auth-form">
           <div className="auth-alert auth-alert-info">
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-[#85500e] shrink-0 mt-0.5" aria-hidden="true" />
+              <CheckCircle2 className="w-5 h-5 text-[#003080] shrink-0 mt-0.5" aria-hidden="true" />
               <div className="text-sm leading-relaxed">
-                <p className="font-semibold text-[#201c17] m-0">
+                <p className="font-semibold text-[#001d4d] m-0">
                   {info.fullName} ({info.email})
                 </p>
                 {info.teamName && (
-                  <p className="text-[#665e54] m-0 mt-0.5">
+                  <p className="text-[#3d5070] m-0 mt-0.5">
                     Team: {info.teamName} {info.teamCode ? `(${info.teamCode})` : ''}
                   </p>
                 )}

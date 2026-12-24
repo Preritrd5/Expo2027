@@ -6,7 +6,6 @@ const VOLUNTEER_CONFIG: RoleLoginConfig = {
   description: 'Manage attendance, check-ins and participant verification.',
   backHref: '/auth',
   backLabel: 'Back to Role Selection',
-  signupHref: '/volunteer/signup',
 };
 
 export default function VolunteerLoginPage() {

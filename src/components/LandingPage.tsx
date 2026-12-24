@@ -19,7 +19,6 @@ import { apiFetch } from '../lib/api.ts';
 import { RouterLink, navigate } from '../lib/router.tsx';
 import { AnimatedNumber, BrandLogo, Button } from './ui/Primitives.tsx';
 import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
-import { HeroFallbackVisual } from './landing/HeroFallbackVisual.tsx';
 import { ImagePlaceholder, Skeleton } from './ui/loaders/index.ts';
 import {
   EASE_REFINED,
@@ -37,9 +36,7 @@ import {
 import expoHallImg from '../assets/images/hero_tech_expo_1797915112185.jpg';
 import expoLabImg from '../assets/images/venue_auditorium_1797915111151.jpg';
 
-const HeroScene3D = lazy(() =>
-  import('./HeroScene3D.tsx').then((m) => ({ default: m.HeroScene3D })),
-);
+const CompanionRobot = lazy(() => import('./motionuikit/ui/companion-robot.tsx'));
 
 interface OverviewData {
   config: {
@@ -123,14 +120,14 @@ const StatCell: React.FC<{
     ) : (
       <p
         className={`type-stat text-[34px] sm:text-[42px] leading-none ${
-          accent ? 'text-[#E9C77C]' : 'text-[#FFF8ED]'
+          accent ? 'text-[#FAD038]' : 'text-white'
         }`}
         aria-label={`${target ?? 0} ${label}`}
       >
         <AnimatedNumber value={target ?? 0} active={active} durationMs={650} />
       </p>
     )}
-    <p className="text-[15px] font-medium text-[#D6D0C5] mt-2.5">{label}</p>
+    <p className="text-[15px] font-medium text-[#CBD5E1] mt-2.5">{label}</p>
   </div>
 );
 
@@ -144,7 +141,6 @@ export const LandingPage: React.FC = () => {
   const [scrolled, setScrolled] = useState(false);
   const [activeSection, setActiveSection] = useState<string>('top');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [webglUnsupported, setWebglUnsupported] = useState(false);
 
   const statsRef = useRef<HTMLDivElement | null>(null);
   const [statsInView, setStatsInView] = useState(false);
@@ -242,10 +238,6 @@ export const LandingPage: React.FC = () => {
     };
   }, [mobileMenuOpen]);
 
-  const handleWebglUnsupported = useCallback(() => {
-    setWebglUnsupported(true);
-  }, []);
-
   const scrollToSection = (id: string) => {
     setMobileMenuOpen(false);
     const target = document.getElementById(id);
@@ -275,7 +267,7 @@ export const LandingPage: React.FC = () => {
       >
         <div
           className={`app-navbar dark-surface max-w-[1480px] mx-auto pointer-events-auto transition-shadow duration-200 ${
-            scrolled ? 'shadow-[0_16px_40px_rgba(24,20,14,0.22)]' : ''
+            scrolled ? 'shadow-[0_16px_44px_rgba(7,22,51,0.34)]' : ''
           }`}
         >
           <a
@@ -331,7 +323,7 @@ export const LandingPage: React.FC = () => {
               aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-drawer"
-              className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full border border-[#48443E] bg-[#353330] text-[#FFF8ED] hover:bg-[#403D38] transition-colors cursor-pointer"
+              className="md:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full border border-white/15 bg-white/10 text-white hover:bg-white/20 transition-colors cursor-pointer"
             >
               {mobileMenuOpen ? (
                 <X className="w-5 h-5" aria-hidden="true" />
@@ -369,20 +361,20 @@ export const LandingPage: React.FC = () => {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="relative z-10 w-80 max-w-[86vw] h-[100dvh] dark-surface bg-[#201F1D] rounded-l-[28px] border-l border-[#48443E] flex flex-col justify-between p-6 overflow-y-auto"
+              className="relative z-10 w-80 max-w-[86vw] h-[100dvh] dark-surface bg-[rgba(12,20,38,0.92)] backdrop-blur-xl rounded-l-[28px] border-l border-white/15 flex flex-col justify-between p-6 overflow-y-auto"
               style={{
                 boxShadow: 'var(--shadow-lg)',
                 paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))',
               }}
             >
               <div className="space-y-6">
-                <div className="flex items-center justify-between pb-4 border-b border-[#48443E]">
+                <div className="flex items-center justify-between pb-4 border-b border-white/15">
                   <BrandLogo size="portal" priority alt="INNOVEDGE Club Logo" />
                   <button
                     type="button"
                     onClick={() => setMobileMenuOpen(false)}
                     aria-label="Close navigation menu"
-                    className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#D6D0C5] hover:text-[#FFF8ED] hover:bg-[#353330] cursor-pointer"
+                    className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#CBD5E1] hover:text-white hover:bg-white/10 cursor-pointer"
                   >
                     <X className="w-5 h-5" aria-hidden="true" />
                   </button>
@@ -401,8 +393,8 @@ export const LandingPage: React.FC = () => {
                         }}
                         className={`flex items-center justify-between min-h-[50px] px-4 rounded-[14px] text-base transition-colors ${
                           active
-                            ? 'bg-[#E9C77C] text-[#191816] font-bold'
-                            : 'text-[#FFF8ED] font-medium hover:bg-[#353330] hover:text-[#E9C77C]'
+                            ? 'bg-blue-600/90 text-white font-bold border border-blue-400/40 shadow-[0_0_15px_rgba(37,99,235,0.4)]'
+                            : 'text-[#F1F5F9] font-medium hover:bg-white/10 hover:text-[#FAD038]'
                         }`}
                       >
                         <span>{link.label}</span>
@@ -413,7 +405,7 @@ export const LandingPage: React.FC = () => {
                 </nav>
               </div>
 
-              <div className="pt-5 border-t border-[#48443E] text-xs text-[#BDB6AA]">
+              <div className="pt-5 border-t border-white/15 text-xs text-[#94A3B8]">
                 {clubName} · Project Expo
               </div>
             </motion.div>
@@ -435,7 +427,7 @@ export const LandingPage: React.FC = () => {
             className="absolute inset-0 pointer-events-none"
             style={{
               background:
-                'radial-gradient(ellipse 62% 58% at 74% 46%, rgba(233, 199, 124, 0.22), transparent 72%)',
+                'radial-gradient(ellipse 62% 58% at 74% 46%, rgba(37, 99, 235, 0.14), transparent 72%), radial-gradient(ellipse 40% 40% at 15% 20%, rgba(250, 208, 56, 0.1), transparent 70%)',
             }}
           />
 
@@ -500,22 +492,20 @@ export const LandingPage: React.FC = () => {
                 </motion.div>
               </motion.div>
 
-              {/* Right 3D Metallic Gold Engineering Gyroscope */}
+              {/* Right 3D Companion Robot */}
               <motion.div
                 variants={scaleIn}
                 initial={reducedMotion ? false : 'hidden'}
                 animate="visible"
-                className="lg:col-span-6 relative flex items-center justify-center min-h-[260px] sm:min-h-[360px] lg:min-h-[460px]"
+                className="lg:col-span-6 relative flex items-center justify-center min-h-[340px] sm:min-h-[440px] lg:min-h-[520px]"
               >
-                {webglUnsupported ? (
-                  <HeroFallbackVisual />
-                ) : (
-                  <ErrorBoundary fallback={<HeroFallbackVisual />}>
-                    <Suspense fallback={<HeroFallbackVisual />}>
-                      <HeroScene3D onUnsupported={handleWebglUnsupported} />
+                <div className="w-full max-w-[440px] h-[340px] sm:h-[440px] lg:h-[520px] flex items-center justify-center">
+                  <ErrorBoundary>
+                    <Suspense fallback={<div className="w-full h-full" aria-hidden="true" />}>
+                      <CompanionRobot screenTitle="NEXUS" />
                     </Suspense>
                   </ErrorBoundary>
-                )}
+                </div>
               </motion.div>
             </div>
           </div>
@@ -529,20 +519,20 @@ export const LandingPage: React.FC = () => {
           className="border-b border-[var(--border-default)] theme-canvas-secondary"
         >
           <div className="max-w-[1480px] mx-auto px-4 sm:px-6 lg:px-12 xl:px-16 py-8 sm:py-12 space-y-6">
-            {/* Dark Charcoal Event Info Bar */}
-            <dl className="dark-surface dark-card px-6 py-6 sm:px-8 sm:py-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-0 lg:divide-x lg:divide-[#45413B]">
+            {/* Frosted Deep-Navy Glass Event Info Bar */}
+            <dl className="dark-surface dark-card px-6 py-6 sm:px-8 sm:py-7 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-0 lg:divide-x lg:divide-white/15">
               <div className="flex items-start gap-4 lg:pr-6">
                 <span
                   aria-hidden="true"
-                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.34)] text-[#FAD038] flex items-center justify-center shrink-0"
                 >
                   <Calendar className="w-5 h-5" />
                 </span>
                 <div>
-                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Event Date
                   </dt>
-                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5">
                     {overviewLoading
                       ? 'Loading schedule…'
                       : overview?.config.eventDate
@@ -555,15 +545,15 @@ export const LandingPage: React.FC = () => {
               <div className="flex items-start gap-4 lg:px-6">
                 <span
                   aria-hidden="true"
-                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.34)] text-[#FAD038] flex items-center justify-center shrink-0"
                 >
                   <MapPin className="w-5 h-5" />
                 </span>
                 <div>
-                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Venue
                   </dt>
-                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5">
                     {overview?.config.venue || (overviewLoading ? 'Loading venue…' : 'Campus Expo Venue')}
                   </dd>
                 </div>
@@ -572,15 +562,15 @@ export const LandingPage: React.FC = () => {
               <div className="flex items-start gap-4 lg:px-6">
                 <span
                   aria-hidden="true"
-                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.34)] text-[#FAD038] flex items-center justify-center shrink-0"
                 >
                   <Compass className="w-5 h-5" />
                 </span>
                 <div>
-                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Organizer
                   </dt>
-                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5">
                     {clubName}
                   </dd>
                 </div>
@@ -589,30 +579,30 @@ export const LandingPage: React.FC = () => {
               <div className="flex items-start gap-4 lg:pl-6">
                 <span
                   aria-hidden="true"
-                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(233,199,124,0.12)] border border-[rgba(233,199,124,0.3)] text-[#E9C77C] flex items-center justify-center shrink-0"
+                  className="w-11 h-11 rounded-[var(--radius-sm)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.34)] text-[#FAD038] flex items-center justify-center shrink-0"
                 >
                   <Award className="w-5 h-5" />
                 </span>
                 <div>
-                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#BDB6AA]">
+                  <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Faculty Coordinators
                   </dt>
-                  <dd className="text-[17px] font-semibold text-[#FFF8ED] mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5">
                     {coordinators.join(' & ')}
                   </dd>
                 </div>
               </div>
             </dl>
 
-            {/* Dark Charcoal Live Metrics Container */}
-            <div ref={statsRef} className="dark-surface dark-card bg-[#201F1D] px-6 py-6 sm:px-8 sm:py-7">
+            {/* Frosted Deep-Navy Live Metrics Container */}
+            <div ref={statsRef} className="dark-surface dark-card px-6 py-6 sm:px-8 sm:py-7">
               {overviewError ? (
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 py-1">
                   <div>
-                    <p className="text-base font-semibold text-[#FFF8ED]">
+                    <p className="text-base font-semibold text-white">
                       Expo metrics are temporarily unavailable.
                     </p>
-                    <p className="text-sm text-[#BDB6AA] mt-0.5">
+                    <p className="text-sm text-[#94A3B8] mt-0.5">
                       Could not retrieve current registration and room totals from the server.
                     </p>
                   </div>
@@ -622,7 +612,7 @@ export const LandingPage: React.FC = () => {
                   </Button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 sm:gap-8 lg:divide-x lg:divide-[#45413B]">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-6 sm:gap-8 lg:divide-x lg:divide-white/15">
                   <div className="lg:pr-6">
                     <StatCell
                       label="Registered Teams"
@@ -738,7 +728,7 @@ export const LandingPage: React.FC = () => {
               viewport={VIEWPORT_ONCE}
               className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-5 items-stretch"
             >
-              <div className="sm:col-span-7 rounded-[var(--radius-card)] overflow-hidden border border-[#48443E] bg-[#292826] shadow-[var(--shadow-card)]">
+              <div className="sm:col-span-7 rounded-[var(--radius-card)] overflow-hidden border border-[rgba(0,48,128,0.16)] bg-[#0F1930] shadow-[var(--shadow-card)]">
                 <div className="aspect-[16/11] sm:h-full w-full overflow-hidden">
                   <ImagePlaceholder
                     src={expoHallImg}
@@ -747,7 +737,7 @@ export const LandingPage: React.FC = () => {
                 </div>
               </div>
               <div className="sm:col-span-5 flex flex-col gap-5">
-                <div className="rounded-[var(--radius-card)] overflow-hidden border border-[#48443E] bg-[#292826] shadow-[var(--shadow-card)] flex-1">
+                <div className="rounded-[var(--radius-card)] overflow-hidden border border-[rgba(0,48,128,0.16)] bg-[#0F1930] shadow-[var(--shadow-card)] flex-1">
                   <div className="aspect-[16/10] sm:h-full w-full overflow-hidden">
                     <ImagePlaceholder
                       src={expoLabImg}
@@ -756,13 +746,13 @@ export const LandingPage: React.FC = () => {
                   </div>
                 </div>
                 <div className="dark-surface dark-card p-5 sm:p-6 space-y-1.5">
-                  <p className="text-[13px] uppercase tracking-[0.08em] text-[#E9C77C] font-bold">
+                  <p className="text-[13px] uppercase tracking-[0.08em] text-[#FAD038] font-bold">
                     Exhibition Venue
                   </p>
-                  <p className="text-lg font-bold text-[#FFF8ED]">
+                  <p className="text-lg font-bold text-white">
                     {overview?.config.venue || 'Innovation Atrium & Block C Labs'}
                   </p>
-                  <p className="text-sm text-[#D6D0C5]">Hosted by {clubName}</p>
+                  <p className="text-sm text-[#CBD5E1]">Hosted by {clubName}</p>
                 </div>
               </div>
             </motion.div>
@@ -819,7 +809,7 @@ export const LandingPage: React.FC = () => {
                       className="relative pl-16 lg:pl-0 lg:pt-16"
                     >
                       <div
-                        className="absolute left-0 top-0 w-12 h-12 rounded-[var(--radius-md)] bg-[#292826] border border-[rgba(233,199,124,0.34)] text-[#E9C77C] flex items-center justify-center z-10 shadow-[var(--shadow-sm)]"
+                        className="absolute left-0 top-0 w-12 h-12 rounded-[var(--radius-md)] bg-gradient-to-br from-[#003080] to-[#0044B3] border border-blue-400/35 text-[#FAD038] flex items-center justify-center z-10 shadow-[0_6px_18px_rgba(0,48,128,0.28)]"
                         aria-hidden="true"
                       >
                         <Icon className="w-5 h-5" />
@@ -879,15 +869,15 @@ export const LandingPage: React.FC = () => {
                     >
                       <div
                         aria-hidden="true"
-                        className="w-12 h-12 rounded-[var(--radius-md)] bg-[rgba(233,199,124,0.14)] border border-[rgba(233,199,124,0.32)] text-[#E9C77C] flex items-center justify-center font-mono text-base font-bold shrink-0"
+                        className="w-12 h-12 rounded-[var(--radius-md)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.34)] text-[#FAD038] flex items-center justify-center font-mono text-base font-bold shrink-0"
                       >
                         {initials}
                       </div>
                       <div className="min-w-0">
-                        <p className="text-lg font-bold text-[#FFF8ED] truncate">
+                        <p className="text-lg font-bold text-white truncate">
                           {name}
                         </p>
-                        <p className="text-sm text-[#D6D0C5] mt-0.5">Faculty Coordinator · {clubName}</p>
+                        <p className="text-sm text-[#CBD5E1] mt-0.5">Faculty Coordinator · {clubName}</p>
                       </div>
                     </div>
                   );
@@ -906,7 +896,7 @@ export const LandingPage: React.FC = () => {
             className="absolute inset-0 pointer-events-none"
             style={{
               background:
-                'radial-gradient(ellipse 65% 80% at 50% 100%, rgba(233, 199, 124, 0.24), transparent 72%)',
+                'radial-gradient(ellipse 65% 80% at 50% 100%, rgba(37, 99, 235, 0.14), transparent 72%)',
             }}
           />
           <div className="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-22 text-center relative space-y-5">
@@ -941,7 +931,7 @@ export const LandingPage: React.FC = () => {
                 <div className="min-w-0">
                   <p className="footer-brand-title">Innovnexus</p>
                   <p className="footer-organizer">Organized by INNOVEDGE Club</p>
-                  <p className="text-sm text-[#BDB6AA] mt-0.5">
+                  <p className="text-sm text-[#94A3B8] mt-0.5">
                     Innovation and Entrepreneurship Development Club
                   </p>
                 </div>
@@ -974,14 +964,14 @@ export const LandingPage: React.FC = () => {
 
             <div>
               <p className="footer-heading">Event Information</p>
-              <div className="space-y-3.5 text-[15.5px] text-[#D6D0C5]">
+              <div className="space-y-3.5 text-[15.5px] text-[#CBD5E1]">
                 <p className="flex items-start gap-2.5 m-0">
-                  <Calendar className="w-4 h-4 text-[#E9C77C] shrink-0 mt-1" aria-hidden="true" />
+                  <Calendar className="w-4 h-4 text-[#FAD038] shrink-0 mt-1" aria-hidden="true" />
                   <span>{formatEventDate(overview?.config.eventDate)}</span>
                 </p>
                 {overview?.config.venue && (
                   <p className="flex items-start gap-2.5 m-0">
-                    <MapPin className="w-4 h-4 text-[#E9C77C] shrink-0 mt-1" aria-hidden="true" />
+                    <MapPin className="w-4 h-4 text-[#FAD038] shrink-0 mt-1" aria-hidden="true" />
                     <span>{overview.config.venue}</span>
                   </p>
                 )}
