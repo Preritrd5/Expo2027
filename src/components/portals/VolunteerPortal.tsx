@@ -93,6 +93,8 @@ export const VolunteerPortal: React.FC<{
   const lookupEpochRef = useRef(0);
   const listControllerRef = useRef<AbortController | null>(null);
   const fileScannerId = 'inx-photo-scanner-tmp';
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   const cameraOpen =
     scannerState === 'requesting' ||
@@ -124,14 +126,14 @@ export const VolunteerPortal: React.FC<{
       const msg = err instanceof Error ? err.message : 'Failed to load attendance list.';
       if (!opts?.silent) {
         setListError(msg);
-        onToast('error', msg);
+        onToastRef.current('error', msg);
       }
     } finally {
       if (!controller.signal.aborted && !opts?.silent) {
         setLoadingList(false);
       }
     }
-  }, [onToast]);
+  }, []);
 
   const stopCamera = useCallback(async (nextState: ScannerState = 'idle') => {
     cameraSessionRef.current += 1;

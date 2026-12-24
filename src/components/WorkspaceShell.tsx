@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -269,10 +269,20 @@ export const WorkspaceShell: React.FC = () => {
     return ROLE_SECTION_NAV[user.role];
   }, [user]);
 
-  if (!user) return null;
-
-  const notify = (type: 'success' | 'error', message: string) =>
+  const notify = useCallback((type: 'success' | 'error', message: string) => {
     setToast({ id: toastSeq++, type, message });
+  }, []);
+  const clearNavigationHint = useCallback(() => setNavigationHint(null), []);
+  const dismissToast = useCallback(() => setToast(null), []);
+  const navigateAdmin = useCallback((tab: AdminTab, hint?: AdminNavigationHint) => {
+    setAdminTab(tab);
+    setNavigationHint(hint ?? null);
+    setDrawerOpen(false);
+    setCommandOpen(false);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  if (!user) return null;
 
   const userInitials = getInitials(user.fullName);
   const portalLabel =
@@ -280,14 +290,6 @@ export const WorkspaceShell: React.FC = () => {
   const activeNavId = user.role === 'admin' ? adminTab : activeSectionId;
   const activeNavLabel =
     roleNavItems.find((n) => n.id === activeNavId)?.label ?? portalLabel;
-
-  const navigateAdmin = (tab: AdminTab, hint?: AdminNavigationHint) => {
-    setAdminTab(tab);
-    setNavigationHint(hint ?? null);
-    setDrawerOpen(false);
-    setCommandOpen(false);
-    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-  };
 
   const handleNavSelect = (id: string) => {
     if (user.role === 'admin') {
@@ -608,7 +610,7 @@ export const WorkspaceShell: React.FC = () => {
                     <AdminPortal
                       activeTab={adminTab}
                       navigationHint={navigationHint}
-                      onClearHint={() => setNavigationHint(null)}
+                      onClearHint={clearNavigationHint}
                       onNavigate={navigateAdmin}
                       onToast={notify}
                     />
@@ -691,7 +693,7 @@ export const WorkspaceShell: React.FC = () => {
         </Modal>
       )}
 
-      <Toast toast={toast} onDismiss={() => setToast(null)} />
+      <Toast toast={toast} onDismiss={dismissToast} />
     </div>
   );
 };

@@ -20,19 +20,44 @@ import {
   usePathname,
 } from './lib/router.tsx';
 
-const AuthSelectionPage = lazy(() => import('./pages/auth/AuthSelectionPage.tsx'));
-const StudentLoginPage = lazy(() => import('./pages/auth/StudentLoginPage.tsx'));
-const StudentSignupPage = lazy(() => import('./pages/auth/StudentSignupPage.tsx'));
-const VolunteerLoginPage = lazy(() => import('./pages/auth/VolunteerLoginPage.tsx'));
-const VolunteerSignupPage = lazy(() => import('./pages/auth/VolunteerSignupPage.tsx'));
-const JudgeLoginPage = lazy(() => import('./pages/auth/JudgeLoginPage.tsx'));
-const JudgeSignupPage = lazy(() => import('./pages/auth/JudgeSignupPage.tsx'));
-const AdminLoginPage = lazy(() => import('./pages/auth/AdminLoginPage.tsx'));
-const VerifyEmailPage = lazy(() => import('./pages/auth/VerifyEmailPage.tsx'));
-const ActivateAccountPage = lazy(() => import('./pages/auth/ActivateAccountPage.tsx'));
-const ForgotPasswordPage = lazy(() => import('./pages/auth/ForgotPasswordPage.tsx'));
-const ResetPasswordPage = lazy(() => import('./pages/auth/ResetPasswordPage.tsx'));
-const WorkspaceShell = lazy(() =>
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+) {
+  return lazy(async () => {
+    try {
+      return await importer();
+    } catch (firstError) {
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return await importer();
+      } catch (retryError) {
+        if (typeof window !== 'undefined') {
+          const reloadKey = 'innovnexus_chunk_reload';
+          const alreadyReloaded = window.sessionStorage.getItem(reloadKey);
+          if (!alreadyReloaded) {
+            window.sessionStorage.setItem(reloadKey, String(Date.now()));
+            window.location.reload();
+          }
+        }
+        throw retryError ?? firstError;
+      }
+    }
+  });
+}
+
+const AuthSelectionPage = lazyWithRetry(() => import('./pages/auth/AuthSelectionPage.tsx'));
+const StudentLoginPage = lazyWithRetry(() => import('./pages/auth/StudentLoginPage.tsx'));
+const StudentSignupPage = lazyWithRetry(() => import('./pages/auth/StudentSignupPage.tsx'));
+const VolunteerLoginPage = lazyWithRetry(() => import('./pages/auth/VolunteerLoginPage.tsx'));
+const VolunteerSignupPage = lazyWithRetry(() => import('./pages/auth/VolunteerSignupPage.tsx'));
+const JudgeLoginPage = lazyWithRetry(() => import('./pages/auth/JudgeLoginPage.tsx'));
+const JudgeSignupPage = lazyWithRetry(() => import('./pages/auth/JudgeSignupPage.tsx'));
+const AdminLoginPage = lazyWithRetry(() => import('./pages/auth/AdminLoginPage.tsx'));
+const VerifyEmailPage = lazyWithRetry(() => import('./pages/auth/VerifyEmailPage.tsx'));
+const ActivateAccountPage = lazyWithRetry(() => import('./pages/auth/ActivateAccountPage.tsx'));
+const ForgotPasswordPage = lazyWithRetry(() => import('./pages/auth/ForgotPasswordPage.tsx'));
+const ResetPasswordPage = lazyWithRetry(() => import('./pages/auth/ResetPasswordPage.tsx'));
+const WorkspaceShell = lazyWithRetry(() =>
   import('./components/WorkspaceShell.tsx').then((m) => ({ default: m.WorkspaceShell })),
 );
 
@@ -108,7 +133,7 @@ function InnovnexusApp() {
   if (!loading && user) {
     viewKey = `workspace-${user.role}-${user.id}`;
     content = (
-      <ErrorBoundary>
+      <ErrorBoundary resetKey={viewKey}>
         <Suspense
           fallback={
             <SuspenseProgressBridge
@@ -149,19 +174,29 @@ function InnovnexusApp() {
 
     content = (
       <ErrorBoundary
+        resetKey={viewKey}
         fallback={
           <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-6 text-center">
             <div className="space-y-3">
               <p className="text-[var(--text-heading)] font-semibold">
                 Unable to load authentication view.
               </p>
-              <button
-                type="button"
-                onClick={() => navigate(user ? getLoginPath(user.role) : '/', { replace: true })}
-                className="px-5 py-2.5 rounded-xl bg-[#241F19] text-[#FFFDF8] text-sm font-medium cursor-pointer"
-              >
-                Return to Home
-              </button>
+              <div className="flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="px-5 py-2.5 rounded-xl bg-[#241F19] text-[#FFFDF8] text-sm font-medium cursor-pointer"
+                >
+                  Try Again
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate(user ? getLoginPath(user.role) : '/', { replace: true })}
+                  className="px-5 py-2.5 rounded-xl border border-[#CEBFA5] bg-[#FFFDF8] text-[#201C17] text-sm font-medium cursor-pointer"
+                >
+                  Return to Home
+                </button>
+              </div>
             </div>
           </div>
         }

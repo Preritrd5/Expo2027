@@ -56,6 +56,8 @@ export const JudgePortal: React.FC<{
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const loadControllerRef = useRef<AbortController | null>(null);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   const load = useCallback(async (opts?: { silent?: boolean; background?: boolean }) => {
     loadControllerRef.current?.abort();
@@ -86,7 +88,7 @@ export const JudgePortal: React.FC<{
       const msg = err instanceof Error ? err.message : 'Failed to load assigned teams.';
       if (!opts?.silent) {
         if (!opts?.background) setLoadError(msg);
-        onToast('error', msg);
+        onToastRef.current('error', msg);
       }
     } finally {
       if (!controller.signal.aborted && !opts?.silent) {
@@ -94,7 +96,7 @@ export const JudgePortal: React.FC<{
         else setLoading(false);
       }
     }
-  }, [onToast]);
+  }, []);
 
   useEffect(() => {
     void load();

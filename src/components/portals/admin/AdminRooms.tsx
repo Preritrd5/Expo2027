@@ -67,6 +67,8 @@ export const AdminRooms: React.FC<{
   const [assigningTeamId, setAssigningTeamId] = useState<string | null>(null);
 
   const controllerRef = useRef<AbortController | null>(null);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
 
   const load = useCallback(async () => {
     controllerRef.current?.abort();
@@ -92,13 +94,13 @@ export const AdminRooms: React.FC<{
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const msg = err instanceof Error ? err.message : 'Unable to load rooms';
       setLoadError(msg);
-      onToast('error', msg);
+      onToastRef.current('error', msg);
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false);
       }
     }
-  }, [onToast]);
+  }, []);
 
   useEffect(() => {
     void load();

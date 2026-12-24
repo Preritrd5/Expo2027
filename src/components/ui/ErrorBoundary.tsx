@@ -8,6 +8,7 @@ interface ErrorBoundaryProps {
   title?: string;
   description?: string;
   onRetry?: () => void;
+  resetKey?: string;
 }
 
 interface ErrorBoundaryState {
@@ -19,6 +20,16 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidCatch(error: unknown, info: React.ErrorInfo): void {
+    console.error('[ErrorBoundary]', error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
   }
 
   private handleReset = () => {

@@ -18,6 +18,8 @@ export function usePortalFocusSync(
     if (!enabled || typeof window === 'undefined') return;
     const trigger = () => {
       if (document.visibilityState === 'hidden') return;
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       const now = Date.now();
       if (now - lastSyncRef.current < minIntervalMs) return;
       lastSyncRef.current = now;

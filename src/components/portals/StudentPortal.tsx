@@ -104,43 +104,44 @@ export const StudentPortal: React.FC<{
 
   const loadControllerRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const editOpenRef = useRef(editOpen);
+  editOpenRef.current = editOpen;
 
-  const load = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      loadControllerRef.current?.abort();
-      const controller = new AbortController();
-      loadControllerRef.current = controller;
+  const load = useCallback(async (opts?: { silent?: boolean }) => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
 
+    if (!opts?.silent) {
+      setLoading(true);
+      setLoadError(null);
+    }
+    try {
+      const res = await apiFetch<StudentMeResponse>('/api/student/me', {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setData(res);
+      if (res.team && !editOpenRef.current) {
+        setTeamName(res.team.teamName);
+        setProjectTitle(res.team.projectTitle);
+        setProjectDescription(res.team.projectDescription);
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg = err instanceof Error ? err.message : 'Unable to load your team details.';
       if (!opts?.silent) {
-        setLoading(true);
-        setLoadError(null);
+        setLoadError(msg);
+        onToastRef.current('error', msg);
       }
-      try {
-        const res = await apiFetch<StudentMeResponse>('/api/student/me', {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        setData(res);
-        if (res.team && !editOpen) {
-          setTeamName(res.team.teamName);
-          setProjectTitle(res.team.projectTitle);
-          setProjectDescription(res.team.projectDescription);
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        const msg = err instanceof Error ? err.message : 'Unable to load your team details.';
-        if (!opts?.silent) {
-          setLoadError(msg);
-          onToast('error', msg);
-        }
-      } finally {
-        if (!controller.signal.aborted && !opts?.silent) {
-          setLoading(false);
-        }
+    } finally {
+      if (!controller.signal.aborted && !opts?.silent) {
+        setLoading(false);
       }
-    },
-    [onToast, editOpen],
-  );
+    }
+  }, []);
 
   useEffect(() => {
     void load();

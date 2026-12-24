@@ -524,6 +524,8 @@ export const Modal: React.FC<{
   const descId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -534,6 +536,7 @@ export const Modal: React.FC<{
     const focusTimer = window.setTimeout(() => {
       const panel = panelRef.current;
       if (!panel) return;
+      if (panel.contains(document.activeElement)) return;
       const focusable = panel.querySelector<HTMLElement>(
         'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
       );
@@ -543,7 +546,7 @@ export const Modal: React.FC<{
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (e.key === 'Tab' && panelRef.current) {
@@ -572,7 +575,7 @@ export const Modal: React.FC<{
       document.body.style.overflow = prevOverflow;
       previousFocusRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   return (
     <AnimatePresence>
@@ -699,11 +702,14 @@ export const Toast: React.FC<{
   toast: { id?: number; type: 'success' | 'error'; message: string } | null;
   onDismiss: () => void;
 }> = ({ toast, onDismiss }) => {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(onDismiss, 4200);
+    const t = setTimeout(() => onDismissRef.current(), 4200);
     return () => clearTimeout(t);
-  }, [toast, onDismiss]);
+  }, [toast]);
 
   return (
     <AnimatePresence mode="wait">
