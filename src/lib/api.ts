@@ -1,6 +1,9 @@
-// In-memory session token only (never persisted to localStorage/sessionStorage)
+// Tab-isolated runtime token manager (backed by per-tab sessionStorage via AuthContext/tabSession, never cookies or localStorage)
 let authToken: string | null = null;
+let refreshHandler: (() => Promise<string | null>) | null = null;
+let shouldProactiveRefreshHandler: (() => boolean) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
+let activeAuthEpoch = 0;
 
 export function setAuthToken(token: string | null): void {
   authToken = token;
@@ -8,6 +11,23 @@ export function setAuthToken(token: string | null): void {
 
 export function getAuthToken(): string | null {
   return authToken;
+}
+
+export function bumpApiAuthEpoch(): number {
+  activeAuthEpoch += 1;
+  return activeAuthEpoch;
+}
+
+export function getApiAuthEpoch(): number {
+  return activeAuthEpoch;
+}
+
+export function setTokenRefreshHandler(
+  handler: (() => Promise<string | null>) | null,
+  shouldRefresh?: (() => boolean) | null,
+): void {
+  refreshHandler = handler;
+  shouldProactiveRefreshHandler = shouldRefresh ?? null;
 }
 
 export function setUnauthorizedHandler(handler: (() => void) | null): void {
@@ -24,15 +44,58 @@ export class ApiError extends Error {
 
 export interface ApiFetchOptions extends RequestInit {
   timeoutMs?: number;
+  skipAuthRefresh?: boolean;
+}
+
+function isAuthLifecyclePath(path: string): boolean {
+  return (
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/signup') ||
+    path.startsWith('/api/auth/refresh') ||
+    path.startsWith('/api/auth/logout') ||
+    path.startsWith('/api/auth/forgot-password') ||
+    path.startsWith('/api/auth/verify-reset-otp') ||
+    path.startsWith('/api/auth/reset-password') ||
+    path.startsWith('/api/auth/claim-admin') ||
+    path.startsWith('/api/auth/status')
+  );
 }
 
 export async function apiFetch<T = unknown>(
   path: string,
   options: ApiFetchOptions = {},
 ): Promise<T> {
-  const { timeoutMs = 15_000, signal: callerSignal, ...rest } = options;
+  return executeApiFetch<T>(path, options, false);
+}
+
+async function executeApiFetch<T = unknown>(
+  path: string,
+  options: ApiFetchOptions,
+  hasRetriedAfterRefresh: boolean,
+): Promise<T> {
+  const { timeoutMs = 15_000, signal: callerSignal, skipAuthRefresh, ...rest } = options;
+  const requestEpoch = activeAuthEpoch;
+
+  if (
+    !hasRetriedAfterRefresh &&
+    !skipAuthRefresh &&
+    !isAuthLifecyclePath(path) &&
+    authToken &&
+    refreshHandler &&
+    shouldProactiveRefreshHandler?.()
+  ) {
+    try {
+      await refreshHandler();
+    } catch {
+      // handled below if server rejects expired token
+    }
+    if (requestEpoch !== activeAuthEpoch) {
+      throw new DOMException('Session changed while preparing request', 'AbortError');
+    }
+  }
+
   const headers = new Headers(rest.headers);
-  if (authToken) {
+  if (authToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
   if (rest.body && typeof rest.body === 'string' && !headers.has('Content-Type')) {
@@ -82,6 +145,34 @@ export async function apiFetch<T = unknown>(
   if (timer !== null) window.clearTimeout(timer);
   callerSignal?.removeEventListener('abort', onCallerAbort);
 
+  // If the current tab signed out or switched accounts mid-flight, never apply stale response side effects
+  if (requestEpoch !== activeAuthEpoch && !isAuthLifecyclePath(path)) {
+    throw new DOMException('Session changed while request was in flight', 'AbortError');
+  }
+
+  // Attempt single-flight refresh once on 401 before failing or clearing session
+  if (
+    res.status === 401 &&
+    !hasRetriedAfterRefresh &&
+    !skipAuthRefresh &&
+    !isAuthLifecyclePath(path) &&
+    refreshHandler
+  ) {
+    const newToken = await refreshHandler().catch(() => null);
+    if (requestEpoch !== activeAuthEpoch) {
+      throw new DOMException('Session changed during token refresh', 'AbortError');
+    }
+    if (newToken) {
+      const retryHeaders = new Headers(rest.headers);
+      retryHeaders.set('Authorization', `Bearer ${newToken}`);
+      return executeApiFetch<T>(
+        path,
+        { ...options, headers: retryHeaders },
+        true,
+      );
+    }
+  }
+
   const contentType = res.headers.get('content-type') || '';
   const text = await res.text();
   let data: unknown = null;
@@ -98,7 +189,11 @@ export async function apiFetch<T = unknown>(
     }
   }
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    if (
+      res.status === 401 &&
+      !isAuthLifecyclePath(path) &&
+      requestEpoch === activeAuthEpoch
+    ) {
       unauthorizedHandler?.();
     }
     const defaultByStatus: Record<number, string> = {

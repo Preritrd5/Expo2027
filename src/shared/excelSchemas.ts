@@ -41,6 +41,17 @@ export const JUDGE_IMPORT_HEADERS = [
 
 export type JudgeImportHeader = (typeof JUDGE_IMPORT_HEADERS)[number];
 
+export const ROOM_IMPORT_FILE_NAME = 'Innovnexus_Rooms_Template.xlsx';
+export const ROOM_IMPORT_WORKSHEET_NAME = 'Rooms';
+export const ROOM_IMPORT_HEADERS = [
+  'Room Number',
+  'Building',
+  'Floor',
+  'Team Capacity',
+] as const;
+
+export type RoomImportHeader = (typeof ROOM_IMPORT_HEADERS)[number];
+
 export const IMPORT_SCHEMAS = {
   teams: {
     fileName: TEAM_IMPORT_FILE_NAME,
@@ -56,6 +67,11 @@ export const IMPORT_SCHEMAS = {
     fileName: JUDGE_IMPORT_FILE_NAME,
     sheetName: JUDGE_IMPORT_WORKSHEET_NAME,
     headers: JUDGE_IMPORT_HEADERS,
+  },
+  rooms: {
+    fileName: ROOM_IMPORT_FILE_NAME,
+    sheetName: ROOM_IMPORT_WORKSHEET_NAME,
+    headers: ROOM_IMPORT_HEADERS,
   },
 } as const;
 
@@ -85,6 +101,13 @@ export const JUDGE_COLUMN_SPECS: readonly SchemaColumnSpec[] = [
   { header: 'Organization', width: 28, textFormat: false, promptTitle: 'Organization', promptBody: 'Company, university, or department.' },
   { header: 'Department', width: 20, textFormat: false, promptTitle: 'Department', promptBody: 'Optional department for internal/academic judges.' },
   { header: 'Expertise', width: 28, textFormat: false, promptTitle: 'Expertise', promptBody: 'Domain specialization (e.g. AI/ML, Embedded).' },
+];
+
+export const ROOM_COLUMN_SPECS: readonly SchemaColumnSpec[] = [
+  { header: 'Room Number', width: 22, textFormat: true, promptTitle: 'Room Number', promptBody: 'Unique room number (e.g. A-412, C-301, 007). Stored as text to preserve leading zeros.' },
+  { header: 'Building', width: 25, textFormat: false, promptTitle: 'Building', promptBody: 'Building or academic block (e.g. Block A).' },
+  { header: 'Floor', width: 20, textFormat: false, promptTitle: 'Floor', promptBody: 'Floor description (e.g. 4th Floor, Ground Floor).' },
+  { header: 'Team Capacity', width: 20, textFormat: false, promptTitle: 'Team Capacity', promptBody: 'Whole number of teams allowed (1 to 60).' },
 ];
 
 export interface RawGenericSheetRow<H extends string> {
@@ -363,6 +386,194 @@ export function validateJudgeRows(
     invalidCount,
     existingConflictsCount,
     judges,
+    issues,
+    rowErrorsByRow,
+  };
+}
+
+export function normalizeRoomNumber(raw: string): string {
+  return normalizeText(raw).toUpperCase();
+}
+
+export function parseRoomCapacity(raw: string): number | null {
+  const clean = normalizeText(raw);
+  if (!/^\d+$/.test(clean)) return null;
+  const num = Number(clean);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 60) return null;
+  return num;
+}
+
+export interface ImportedRoom {
+  roomNo: string;
+  building: string;
+  floor: string;
+  capacity: number;
+  sourceRow: number;
+}
+
+export interface RoomImportContext {
+  existingRoomNumbers?: Set<string>;
+}
+
+export interface RoomImportAnalysis {
+  totalRows: number;
+  validCount: number;
+  invalidCount: number;
+  duplicateCount: number;
+  existingConflictsCount: number;
+  totalCapacity: number;
+  rooms: ImportedRoom[];
+  issues: ImportIssue[];
+  rowErrorsByRow: Map<number, ImportIssue[]>;
+}
+
+export function validateRoomRows(
+  rawRows: RawGenericSheetRow<RoomImportHeader>[],
+  existing: RoomImportContext = {},
+): RoomImportAnalysis {
+  const issues: ImportIssue[] = [];
+  const rooms: ImportedRoom[] = [];
+  const rowErrorsByRow = new Map<number, ImportIssue[]>();
+
+  const pushIssue = (issue: ImportIssue) => {
+    issues.push(issue);
+    const list = rowErrorsByRow.get(issue.rowNumber) ?? [];
+    list.push(issue);
+    rowErrorsByRow.set(issue.rowNumber, list);
+  };
+
+  const seenRooms = new Set<string>();
+  let invalidCount = 0;
+  let duplicateCount = 0;
+  let existingConflictsCount = 0;
+  let totalCapacity = 0;
+
+  for (const raw of rawRows) {
+    let rowInvalid = false;
+    const rowNumber = raw.rowNumber;
+
+    for (const col of raw.formulaColumns) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: col,
+        message: 'Formula expressions are not allowed in import workbooks.',
+        severity: 'error',
+      });
+    }
+
+    const roomNo = normalizeRoomNumber(raw.values['Room Number'] ?? '');
+    const building = normalizeText(raw.values.Building ?? '');
+    const floor = normalizeText(raw.values.Floor ?? '');
+    const cap = parseRoomCapacity(raw.values['Team Capacity'] ?? '');
+
+    if (!roomNo) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Room Number',
+        message: 'Room Number is required.',
+        severity: 'error',
+      });
+    } else if (roomNo.length > 24 || !/^[A-Z0-9][A-Z0-9\-_/. ]*$/.test(roomNo)) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Room Number',
+        message: 'Enter a valid Room Number (1–24 alphanumeric/hyphen characters).',
+        severity: 'error',
+      });
+    } else if (seenRooms.has(roomNo)) {
+      rowInvalid = true;
+      duplicateCount += 1;
+      pushIssue({
+        rowNumber,
+        column: 'Room Number',
+        message: `Duplicate room number ${roomNo} found within the uploaded file.`,
+        severity: 'error',
+      });
+    } else if (existing.existingRoomNumbers?.has(roomNo)) {
+      rowInvalid = true;
+      duplicateCount += 1;
+      existingConflictsCount += 1;
+      pushIssue({
+        rowNumber,
+        column: 'Room Number',
+        message: `Room ${roomNo} already exists.`,
+        severity: 'error',
+      });
+    }
+
+    if (!building) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Building',
+        message: 'Building is required.',
+        severity: 'error',
+      });
+    } else if (building.length > 80) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Building',
+        message: 'Building must be 80 characters or fewer.',
+        severity: 'error',
+      });
+    }
+
+    if (!floor) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Floor',
+        message: 'Floor is required.',
+        severity: 'error',
+      });
+    } else if (floor.length > 40) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Floor',
+        message: 'Floor must be 40 characters or fewer.',
+        severity: 'error',
+      });
+    }
+
+    if (cap === null) {
+      rowInvalid = true;
+      pushIssue({
+        rowNumber,
+        column: 'Team Capacity',
+        message: 'Capacity must be a whole number between 1 and 60.',
+        severity: 'error',
+      });
+    }
+
+    if (roomNo) seenRooms.add(roomNo);
+
+    if (rowInvalid) {
+      invalidCount += 1;
+    } else {
+      totalCapacity += cap!;
+      rooms.push({
+        roomNo,
+        building,
+        floor,
+        capacity: cap!,
+        sourceRow: rowNumber,
+      });
+    }
+  }
+
+  return {
+    totalRows: rawRows.length,
+    validCount: rooms.length,
+    invalidCount,
+    duplicateCount,
+    existingConflictsCount,
+    totalCapacity,
+    rooms,
     issues,
     rowErrorsByRow,
   };

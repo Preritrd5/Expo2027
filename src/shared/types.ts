@@ -91,6 +91,7 @@ export interface VerificationChallenge {
 
 export interface PublicUserSession {
   id: string;
+  sid?: string;
   email: string;
   role: UserRole;
   authorizedRoles?: UserRole[];
@@ -178,6 +179,9 @@ export interface Room {
   building: string;
   floor: string;
   capacity: number;
+  isActive?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface Judge {
@@ -205,17 +209,68 @@ export interface EvaluationCriterion {
   description: string;
   maxMarks: number;
   sortOrder: number;
+  isActive?: boolean;
+  configVersion?: number;
+}
+
+export interface EvaluationConfig {
+  version: number;
+  published: boolean;
+  allowDecimals: boolean;
+  roundName: string;
+  publishedAt?: string;
+}
+
+export type EvaluationStatus = 'draft' | 'submitted' | 'reopened';
+
+export interface EvaluationCriterionSnapshot {
+  id: string;
+  name: string;
+  description: string;
+  maxMarks: number;
+  sortOrder: number;
+}
+
+export interface EvaluationRevision {
+  revision: number;
+  action: 'submitted' | 'reopened' | 'resubmitted';
+  actorEmail: string;
+  actorName?: string;
+  reason?: string;
+  previousScores?: Record<string, number>;
+  previousTotal?: number;
+  previousMaxTotal?: number;
+  scores: Record<string, number>;
+  totalScore: number;
+  maxTotal: number;
+  percentage: number;
+  remarks: string;
+  suggestions?: string;
+  timestamp: string;
 }
 
 export interface Evaluation {
   id: string;
   teamId: string;
   judgeId: string;
+  evaluationRound?: string;
+  criteriaVersion?: number;
+  criteriaSnapshot?: EvaluationCriterionSnapshot[];
+  status?: EvaluationStatus;
   scores: Record<string, number>;
   totalScore: number;
   maxTotal: number;
+  percentage?: number;
   comments: string;
+  suggestions?: string;
+  createdAt?: string;
   updatedAt: string;
+  submittedAt?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenedReason?: string;
+  revisionCount?: number;
+  history?: EvaluationRevision[];
 }
 
 export interface CertificateSignatory {
@@ -255,5 +310,6 @@ export interface ExpoDatabase {
   meta: {
     adminClaimed: boolean;
     version: number;
+    evaluationConfig?: EvaluationConfig;
   };
 }

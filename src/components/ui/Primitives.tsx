@@ -352,8 +352,9 @@ export const TabGroup: React.FC<{
   activeId: string;
   onChange: (id: string) => void;
   fullWidth?: boolean;
+  compact?: boolean;
   ariaLabel?: string;
-}> = ({ tabs, activeId, onChange, fullWidth = false, ariaLabel = 'Sections' }) => {
+}> = ({ tabs, activeId, onChange, fullWidth = false, compact = false, ariaLabel = 'Sections' }) => {
   const groupId = useId();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -361,8 +362,8 @@ export const TabGroup: React.FC<{
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={`inline-flex items-center gap-1 p-1.5 rounded-[var(--radius-md)] bg-[rgba(15,23,42,0.88)] backdrop-blur-md border border-[rgba(147,197,253,0.18)] ${
-        fullWidth ? 'w-full' : ''
+      className={`flex flex-wrap max-w-full items-center gap-1 p-1.5 rounded-[var(--radius-md)] bg-[rgba(15,23,42,0.88)] backdrop-blur-md border border-[rgba(147,197,253,0.18)] ${
+        fullWidth ? 'w-full' : 'w-fit'
       }`}
     >
       {tabs.map((tab) => {
@@ -374,9 +375,11 @@ export const TabGroup: React.FC<{
             role="tab"
             aria-selected={active}
             onClick={() => onChange(tab.id)}
-            className={`relative ${
-              fullWidth ? 'flex-1' : ''
-            } min-h-[42px] px-4 py-2 text-[15px] rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap ${
+            className={`relative shrink-0 ${
+              fullWidth ? 'flex-1 min-w-[76px]' : ''
+            } ${
+              compact ? 'min-h-[36px] px-2.5 py-1.5 text-xs sm:text-[13px]' : 'min-h-[42px] px-3.5 sm:px-4 py-2 text-sm sm:text-[15px]'
+            } rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap text-center ${
               active
                 ? 'text-[#001D4D] font-bold'
                 : 'text-[#CBD5E1] font-medium hover:text-white'

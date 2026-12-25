@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
 import type { UserRole } from '../src/shared/types.ts';
+import { isSessionActive } from './services/sessionService.ts';
 
 const SESSION_SECRET =
   process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
@@ -61,6 +62,9 @@ export interface TokenPayload {
   email: string;
   role: UserRole;
   isDemo?: boolean;
+  sid?: string;
+  tokenType?: 'access' | 'refresh';
+  gen?: number;
   exp: number;
 }
 
@@ -94,8 +98,12 @@ export function verifyAdminPasscode(input: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function signToken(payload: Omit<TokenPayload, 'exp'>): string {
-  const fullPayload: TokenPayload = { ...payload, exp: Date.now() + TOKEN_TTL_MS };
+export function signToken(
+  payload: Omit<TokenPayload, 'exp'>,
+  options?: { expiresInMs?: number },
+): string {
+  const ttl = options?.expiresInMs ?? TOKEN_TTL_MS;
+  const fullPayload: TokenPayload = { ...payload, exp: Date.now() + ttl };
   const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
   return `${encoded}.${sig}`;
@@ -123,14 +131,12 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
   const header = req.headers.authorization;
   const bearerToken =
     header && header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : null;
-  const cookieToken = parseSessionCookie(req.headers.cookie);
-  const rawToken = bearerToken || cookieToken;
-  if (!rawToken) {
+  if (!bearerToken) {
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const payload = verifyToken(rawToken);
-  if (!payload) {
+  const payload = verifyToken(bearerToken);
+  if (!payload || payload.tokenType === 'refresh') {
     res.status(401).json({ error: 'Session expired or invalid' });
     return;
   }
@@ -138,6 +144,21 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     res.status(403).json({ error: 'Demo sessions are disabled.' });
     return;
   }
+
+  if (payload.sid) {
+    void isSessionActive(payload.sid)
+      .then((active) => {
+        if (!active) {
+          res.status(401).json({ error: 'Session expired or signed out' });
+          return;
+        }
+        req.auth = payload;
+        next();
+      })
+      .catch(next);
+    return;
+  }
+
   req.auth = payload;
   next();
 }

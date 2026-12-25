@@ -1,5 +1,6 @@
 import type { ExpoDatabase, Judge, Volunteer } from '../../src/shared/types.ts';
 import type { ImportedJudge, ImportedVolunteer } from '../../src/shared/excelSchemas.ts';
+import { normalizeAssignedRooms } from '../../src/shared/evaluationUtils.ts';
 import {
   generateClassName,
   normalizeEmail,
@@ -194,7 +195,7 @@ export async function createJudgesAtomic(
         department: normalizeText(d.department ?? ''),
         expertise,
         specialization: expertise,
-        assignedRooms: (d.assignedRooms ?? []).map((r) => r.trim().toUpperCase()).filter(Boolean),
+        assignedRooms: normalizeAssignedRooms(d.assignedRooms ?? [], db.rooms),
         assignedTeamIds: d.assignedTeamIds ?? [],
         isActive: true,
         createdAt: nowIso,

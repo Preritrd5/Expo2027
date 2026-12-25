@@ -72,11 +72,19 @@ const AUTH_ROUTES = new Set([
   '/reset-password',
 ]);
 
+const JUDGE_ROUTES = new Set([
+  '/judge/dashboard',
+  '/judge/evaluate',
+  '/judge/drafts',
+  '/judge/completed',
+  '/judge/profile',
+]);
+
 const DASHBOARD_ROUTES = new Set([
   '/student/dashboard',
   '/volunteer/dashboard',
-  '/judge/dashboard',
   '/admin/dashboard',
+  ...JUDGE_ROUTES,
 ]);
 
 function resolveUnauthRedirect(pathname: string): string | null {
@@ -89,7 +97,7 @@ function resolveUnauthRedirect(pathname: string): string | null {
 }
 
 function InnovnexusApp() {
-  const { user, loading } = useAuth();
+  const { user, sessionEpoch, loading } = useAuth();
   const pathname = usePathname();
   const reducedMotion = usePrefersReducedMotion();
 
@@ -106,6 +114,10 @@ function InnovnexusApp() {
     if (pathname === '/admin/login' && user.role !== 'admin') {
       // Non-admin visiting private admin login is denied and returned to their own workspace
       navigate(expectedDashboard, { replace: true });
+      return;
+    }
+
+    if (user.role === 'judge' && JUDGE_ROUTES.has(pathname)) {
       return;
     }
 
@@ -127,7 +139,7 @@ function InnovnexusApp() {
   let content: React.ReactNode = <LandingPage />;
 
   if (!loading && user) {
-    viewKey = `workspace-${user.role}-${user.id}`;
+    viewKey = `workspace-${user.role}-${user.id}-${sessionEpoch}`;
     content = (
       <ErrorBoundary resetKey={viewKey}>
         <Suspense

@@ -1,18 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   ClipboardCheck,
   Download,
+  Edit2,
+  Eye,
+  FileSpreadsheet,
   MapPin,
   Plus,
   RefreshCw,
   Shuffle,
   Trash2,
+  Upload,
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
+import {
+  downloadRoomImportTemplate,
+  exportRoomAllocationExcel,
+} from '../../../lib/excelUtils.ts';
 import { downloadRoomAllocationPdf } from '../../../lib/pdfUtils.ts';
+import type { RawGenericSheetRow, RoomImportHeader } from '../../../shared/excelSchemas.ts';
 import type { Team } from '../../../shared/types.ts';
 import {
   Alert,
@@ -29,13 +39,42 @@ import {
 } from '../../ui/Primitives.tsx';
 import {
   DocumentLoader,
+  FileSpreadsheetLoader,
   SkeletonCardGrid,
   SkeletonStatGrid,
 } from '../../ui/loaders/index.ts';
 import { AdminFilterBar, AdminPageHeader, AdminStatCard } from './AdminShared.tsx';
-import type { AdminJudge, AdminNavigationHint, AdminRoom } from './adminUtils.ts';
+import { RoomImportModal } from './RoomImportModal.tsx';
+import type {
+  AdminJudge,
+  AdminNavigationHint,
+  AdminRoom,
+  AdminRoomsSummary,
+} from './adminUtils.ts';
 
 type RoomFilter = 'ALL' | 'AVAILABLE' | 'FULL' | 'EMPTY';
+
+interface AutoAllocationPreviewResponse {
+  mode: 'department_wise' | 'mixed';
+  eligibleCount: number;
+  availableRoomsCount: number;
+  availableSlots: number;
+  canAllocateCount: number;
+  remainingUnassignedCount: number;
+  insufficientCapacityWarning: string | null;
+  plan: Array<{
+    roomId: string;
+    roomNo: string;
+    building: string;
+    floor: string;
+    capacity: number;
+    currentAssigned: number;
+    addingTeams: number;
+    projectedAssigned: number;
+    remainingAfter: number;
+    teamCodes: string[];
+  }>;
+}
 
 export const AdminRooms: React.FC<{
   navigationHint?: AdminNavigationHint | null;
@@ -45,25 +84,37 @@ export const AdminRooms: React.FC<{
   const [rooms, setRooms] = useState<AdminRoom[]>([]);
   const [unassigned, setUnassigned] = useState<Team[]>([]);
   const [judges, setJudges] = useState<AdminJudge[]>([]);
+  const [backendSummary, setBackendSummary] = useState<AdminRoomsSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [query, setQuery] = useState('');
   const [roomFilter, setRoomFilter] = useState<RoomFilter>('ALL');
 
+  // Create / Edit Room modal state
   const [addOpen, setAddOpen] = useState(false);
-  const [confirmRoom, setConfirmRoom] = useState<AdminRoom | null>(null);
+  const [editTarget, setEditTarget] = useState<AdminRoom | null>(null);
   const [roomForm, setRoomForm] = useState({
     roomNo: '',
     building: 'Block C',
     floor: '1st Floor',
-    capacity: 4,
+    capacity: 10,
   });
   const [addError, setAddError] = useState<string | null>(null);
+  const [busySaveRoom, setBusySaveRoom] = useState(false);
 
-  const [busyAdd, setBusyAdd] = useState(false);
+  // View / Delete / Bulk Import / Auto-Allocation modals
+  const [viewRoomTarget, setViewRoomTarget] = useState<AdminRoom | null>(null);
+  const [confirmRoom, setConfirmRoom] = useState<AdminRoom | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
-  const [busyAuto, setBusyAuto] = useState<'department_wise' | 'mixed' | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [templateBusy, setTemplateBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
+
+  const [allocPreview, setAllocPreview] = useState<AutoAllocationPreviewResponse | null>(null);
+  const [previewingMode, setPreviewingMode] = useState<'department_wise' | 'mixed' | null>(null);
+  const [busyAutoCommit, setBusyAutoCommit] = useState(false);
   const [assigningTeamId, setAssigningTeamId] = useState<string | null>(null);
 
   const controllerRef = useRef<AbortController | null>(null);
@@ -78,9 +129,10 @@ export const AdminRooms: React.FC<{
     setLoadError(null);
     try {
       const [rRes, jRes] = await Promise.all([
-        apiFetch<{ rooms: AdminRoom[]; unassigned: Team[] }>('/api/admin/rooms', {
-          signal: controller.signal,
-        }),
+        apiFetch<{ rooms: AdminRoom[]; unassigned: Team[]; summary?: AdminRoomsSummary }>(
+          '/api/admin/rooms',
+          { signal: controller.signal },
+        ),
         apiFetch<{ judges: AdminJudge[] }>('/api/admin/judges', {
           signal: controller.signal,
         }),
@@ -88,6 +140,7 @@ export const AdminRooms: React.FC<{
       if (!controller.signal.aborted) {
         setRooms(rRes.rooms);
         setUnassigned(rRes.unassigned);
+        setBackendSummary(rRes.summary ?? null);
         setJudges(jRes.judges);
       }
     } catch (err) {
@@ -111,7 +164,7 @@ export const AdminRooms: React.FC<{
 
   useEffect(() => {
     if (!navigationHint || navigationHint.tab !== 'rooms') return;
-    if (navigationHint.openModal === 'add-room') setAddOpen(true);
+    if (navigationHint.openModal === 'add-room') openAddRoom();
     if (navigationHint.filter === 'unassigned') setRoomFilter('AVAILABLE');
     onClearHint?.();
   }, [navigationHint, onClearHint]);
@@ -130,10 +183,14 @@ export const AdminRooms: React.FC<{
   }, [judges]);
 
   const stats = useMemo(() => {
-    const assignedTeams = rooms.reduce((s, r) => s + r.assignedCount, 0);
-    const totalCapacity = rooms.reduce((s, r) => s + r.capacity, 0);
-    return { assignedTeams, totalCapacity };
-  }, [rooms]);
+    const assignedTeams = backendSummary?.assignedTeams ?? rooms.reduce((s, r) => s + r.assignedCount, 0);
+    const totalCapacity = backendSummary?.totalCapacity ?? rooms.reduce((s, r) => s + r.capacity, 0);
+    const remainingSlots = backendSummary?.remainingSlots ?? Math.max(0, totalCapacity - assignedTeams);
+    const occupancyPct =
+      backendSummary?.occupancyPct ??
+      (totalCapacity > 0 ? Math.min(100, Math.round((assignedTeams / totalCapacity) * 100)) : 0);
+    return { assignedTeams, totalCapacity, remainingSlots, occupancyPct };
+  }, [rooms, backendSummary]);
 
   const filteredRooms = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -172,9 +229,28 @@ export const AdminRooms: React.FC<{
 
   const hasActiveFilters = query.trim() !== '' || roomFilter !== 'ALL';
 
-  const handleAddRoom = async (e: React.FormEvent) => {
+  const openAddRoom = () => {
+    setEditTarget(null);
+    setAddError(null);
+    setRoomForm({ roomNo: '', building: 'Block C', floor: '1st Floor', capacity: 10 });
+    setAddOpen(true);
+  };
+
+  const openEditRoom = (r: AdminRoom) => {
+    setEditTarget(r);
+    setAddError(null);
+    setRoomForm({
+      roomNo: r.roomNo,
+      building: r.building,
+      floor: r.floor,
+      capacity: r.capacity,
+    });
+    setAddOpen(true);
+  };
+
+  const handleSaveRoom = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busyAdd) return;
+    if (busySaveRoom) return;
     const cleanNo = roomForm.roomNo.trim().toUpperCase();
     const cleanBuilding = roomForm.building.trim();
     const cleanFloor = roomForm.floor.trim();
@@ -184,7 +260,11 @@ export const AdminRooms: React.FC<{
       setAddError('Enter a room number.');
       return;
     }
-    if (rooms.some((r) => r.roomNo.toUpperCase() === cleanNo)) {
+    if (
+      rooms.some(
+        (r) => r.id !== editTarget?.id && r.roomNo.toUpperCase() === cleanNo,
+      )
+    ) {
       setAddError(`Room ${cleanNo} already exists.`);
       return;
     }
@@ -196,29 +276,67 @@ export const AdminRooms: React.FC<{
       setAddError('Capacity must be a whole number between 1 and 60.');
       return;
     }
+    if (editTarget && cap < editTarget.assignedCount) {
+      setAddError(
+        `Cannot reduce capacity below ${editTarget.assignedCount} assigned team(s).`,
+      );
+      return;
+    }
 
-    setBusyAdd(true);
+    setBusySaveRoom(true);
     setAddError(null);
     try {
-      await apiFetch('/api/admin/rooms', {
-        method: 'POST',
-        body: JSON.stringify({
-          roomNo: cleanNo,
-          building: cleanBuilding,
-          floor: cleanFloor,
-          capacity: cap,
-        }),
-      });
-      onToast('success', `Room ${cleanNo} added.`);
+      if (editTarget) {
+        await apiFetch(`/api/admin/rooms/${editTarget.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            roomNo: cleanNo,
+            building: cleanBuilding,
+            floor: cleanFloor,
+            capacity: cap,
+          }),
+        });
+        onToastRef.current('success', `Room ${cleanNo} updated.`);
+      } else {
+        await apiFetch('/api/admin/rooms', {
+          method: 'POST',
+          body: JSON.stringify({
+            roomNo: cleanNo,
+            building: cleanBuilding,
+            floor: cleanFloor,
+            capacity: cap,
+          }),
+        });
+        onToastRef.current('success', `Room ${cleanNo} added.`);
+      }
       setAddOpen(false);
-      setRoomForm({ roomNo: '', building: 'Block C', floor: '1st Floor', capacity: 4 });
       await load();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not add room';
+      const msg = err instanceof Error ? err.message : 'Could not save room';
       setAddError(msg);
-      onToast('error', msg);
+      onToastRef.current('error', msg);
     } finally {
-      setBusyAdd(false);
+      setBusySaveRoom(false);
+    }
+  };
+
+  const handleCommitBulkRooms = async (rows: RawGenericSheetRow<RoomImportHeader>[]) => {
+    try {
+      const res = await apiFetch<{ importedRooms: number; rooms: AdminRoom[] }>(
+        '/api/admin/rooms/bulk-import',
+        {
+          method: 'POST',
+          body: JSON.stringify({ rows }),
+        },
+      );
+      onToastRef.current(
+        'success',
+        `${res.importedRooms} ${res.importedRooms === 1 ? 'room' : 'rooms'} imported successfully.`,
+      );
+      await load();
+      return { ok: true, count: res.importedRooms };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Import failed.' };
     }
   };
 
@@ -227,11 +345,12 @@ export const AdminRooms: React.FC<{
     setBusyDelete(true);
     try {
       await apiFetch(`/api/admin/rooms/${confirmRoom.id}`, { method: 'DELETE' });
-      onToast('success', `Room ${confirmRoom.roomNo} removed; its teams are now unassigned.`);
+      onToastRef.current('success', `Room ${confirmRoom.roomNo} removed.`);
       setConfirmRoom(null);
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Failed to delete room');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Failed to delete room');
+      setConfirmRoom(null);
     } finally {
       setBusyDelete(false);
     }
@@ -245,41 +364,104 @@ export const AdminRooms: React.FC<{
         method: 'POST',
         body: JSON.stringify({ teamId, roomNo }),
       });
-      onToast('success', roomNo ? `Assigned to ${roomNo}.` : 'Moved to unassigned.');
+      onToastRef.current('success', roomNo ? `Assigned to ${roomNo}.` : 'Moved to unassigned.');
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not assign room');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Could not assign room');
     } finally {
       setAssigningTeamId(null);
     }
   };
 
-  const handleAutoAllocate = async (mode: 'department_wise' | 'mixed') => {
-    if (busyAuto) return;
-    setBusyAuto(mode);
+  const handleOpenAutoPreview = async (mode: 'department_wise' | 'mixed') => {
+    if (previewingMode || busyAutoCommit) return;
+    setPreviewingMode(mode);
     try {
-      const res = await apiFetch<{ assigned: number; remaining: number }>(
-        '/api/admin/rooms/auto-allocate',
+      const preview = await apiFetch<AutoAllocationPreviewResponse>(
+        '/api/admin/rooms/auto-allocate/preview',
         {
           method: 'POST',
           body: JSON.stringify({ mode }),
         },
       );
-      onToast(
+      setAllocPreview(preview);
+    } catch (err) {
+      onToastRef.current('error', err instanceof Error ? err.message : 'Failed to preview allocation.');
+    } finally {
+      setPreviewingMode(null);
+    }
+  };
+
+  const handleConfirmAutoAllocate = async () => {
+    if (!allocPreview || busyAutoCommit) return;
+    setBusyAutoCommit(true);
+    try {
+      const res = await apiFetch<{ assigned: number; remaining: number }>(
+        '/api/admin/rooms/auto-allocate',
+        {
+          method: 'POST',
+          body: JSON.stringify({ mode: allocPreview.mode }),
+        },
+      );
+      setAllocPreview(null);
+      onToastRef.current(
         'success',
         `Auto-allocated ${res.assigned} team(s)${
-          res.remaining ? `, ${res.remaining} left unassigned (capacity full)` : ''
+          res.remaining ? `, ${res.remaining} left unassigned` : ''
         }.`,
       );
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Auto-allocation failed');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Auto-allocation failed.');
     } finally {
-      setBusyAuto(null);
+      setBusyAutoCommit(false);
     }
   };
 
-  const [pdfBusy, setPdfBusy] = useState(false);
+  const handleExportRooms = async () => {
+    if (exportBusy) return;
+    setExportBusy(true);
+    try {
+      await exportRoomAllocationExcel(
+        {
+          rooms: rooms.map((r) => {
+            const roomJudges = judgesByRoom.get(r.roomNo.toUpperCase()) ?? [];
+            return {
+              roomNo: r.roomNo,
+              building: r.building,
+              floor: r.floor,
+              capacity: r.capacity,
+              assignedCount: r.assignedCount,
+              assignedJudges: roomJudges.map((j) => j.fullName),
+              assignedVolunteers: (r.assignedVolunteers ?? []).map((v) => v.fullName),
+              teams: r.teams.map((t) => ({
+                teamCode: t.teamCode,
+                teamName: t.teamName,
+                projectTitle: t.projectTitle,
+                department: t.department,
+                semester: t.semester,
+                section: t.section,
+              })),
+            };
+          }),
+          unassigned: unassigned.map((t) => ({
+            teamCode: t.teamCode,
+            teamName: t.teamName,
+            projectTitle: t.projectTitle,
+            department: t.department,
+            semester: t.semester,
+            section: t.section,
+          })),
+        },
+        'Innovnexus_Room_Allocation.xlsx',
+      );
+      onToastRef.current('success', 'Exported Innovnexus_Room_Allocation.xlsx (3 sheets).');
+    } catch {
+      onToastRef.current('error', 'Failed to export rooms Excel workbook.');
+    } finally {
+      setExportBusy(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -303,23 +485,54 @@ export const AdminRooms: React.FC<{
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 min-w-0">
       <AdminPageHeader
         title="Rooms & Allocation"
-        description="Configure expo halls, monitor room capacity, and assign or balance teams across venues."
+        description="Configure expo halls, bulk import rooms via Excel, monitor capacity, and assign or balance teams."
         badge={
           <Badge variant={unassigned.length > 0 ? 'warning' : 'success'} className="font-mono">
-            {unassigned.length} Unassigned
+            {unassigned.length} Unassigned · {stats.occupancyPct}% Occupied
           </Badge>
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="secondary"
-              loading={busyAuto === 'department_wise'}
-              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(busyAuto)}
-              onClick={() => void handleAutoAllocate('department_wise')}
+              loading={templateBusy}
+              loadingIcon={<FileSpreadsheetLoader />}
+              disabled={templateBusy}
+              onClick={() => {
+                setTemplateBusy(true);
+                void downloadRoomImportTemplate()
+                  .catch(() => onToastRef.current('error', 'Failed to download room template.'))
+                  .finally(() => setTemplateBusy(false));
+              }}
+            >
+              {!templateBusy && <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />}
+              Download Template
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => setImportOpen(true)}>
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              Import Excel
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={exportBusy}
+              loadingIcon={<FileSpreadsheetLoader />}
+              disabled={(rooms.length === 0 && unassigned.length === 0) || exportBusy}
+              onClick={() => void handleExportRooms()}
+            >
+              {!exportBusy && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
+              Export Rooms
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={previewingMode === 'department_wise'}
+              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(previewingMode)}
+              onClick={() => void handleOpenAutoPreview('department_wise')}
             >
               <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
               Auto (Dept-wise)
@@ -327,9 +540,9 @@ export const AdminRooms: React.FC<{
             <Button
               size="sm"
               variant="secondary"
-              loading={busyAuto === 'mixed'}
-              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(busyAuto)}
-              onClick={() => void handleAutoAllocate('mixed')}
+              loading={previewingMode === 'mixed'}
+              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(previewingMode)}
+              onClick={() => void handleOpenAutoPreview('mixed')}
             >
               <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
               Auto (Mixed)
@@ -345,10 +558,10 @@ export const AdminRooms: React.FC<{
                 setPdfBusy(true);
                 void downloadRoomAllocationPdf(rooms)
                   .then(() => {
-                    onToast('success', 'Room allocation PDF download initiated.');
+                    onToastRef.current('success', 'Room allocation PDF download initiated.');
                   })
                   .catch(() => {
-                    onToast('error', 'Failed to generate room allocation PDF.');
+                    onToastRef.current('error', 'Failed to generate room allocation PDF.');
                   })
                   .finally(() => setPdfBusy(false));
               }}
@@ -356,28 +569,27 @@ export const AdminRooms: React.FC<{
               {!pdfBusy && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
               {pdfBusy ? 'Generating PDF...' : 'Schedule PDF'}
             </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => {
-                setAddError(null);
-                setAddOpen(true);
-              }}
-            >
+            <Button size="sm" variant="primary" onClick={openAddRoom}>
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               Add Room
             </Button>
-          </>
+          </div>
         }
       />
 
       {/* Room Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
         <AdminStatCard
           label="Expo Rooms"
           value={rooms.length}
-          sub={`${stats.totalCapacity} total team slots`}
+          sub="Active registered halls"
           icon={Building2}
+        />
+        <AdminStatCard
+          label="Total Capacity"
+          value={stats.totalCapacity}
+          sub={`${stats.occupancyPct}% venue occupancy`}
+          icon={MapPin}
         />
         <AdminStatCard
           label="Assigned Teams"
@@ -393,8 +605,8 @@ export const AdminRooms: React.FC<{
         />
         <AdminStatCard
           label="Remaining Slots"
-          value={Math.max(0, stats.totalCapacity - stats.assignedTeams)}
-          sub="Available capacity across halls"
+          value={stats.remainingSlots}
+          sub="Open slots across rooms"
           icon={MapPin}
         />
       </div>
@@ -411,7 +623,7 @@ export const AdminRooms: React.FC<{
                 Unassigned Teams Queue ({filteredUnassigned.length})
               </h3>
               <p className="type-caption">
-                Select a room with open capacity or use Auto-Allocate above.
+                Select a room with open capacity or preview Auto-Allocate above.
               </p>
             </div>
           </div>
@@ -489,9 +701,9 @@ export const AdminRooms: React.FC<{
       {rooms.length === 0 ? (
         <EmptyState
           title="No expo rooms added yet"
-          description="Create at least one room to start placing project teams and assigning judges."
+          description="Create a room manually or import multiple rooms from the official Excel template."
           actionLabel="Add First Room"
-          onAction={() => setAddOpen(true)}
+          onAction={openAddRoom}
         />
       ) : filteredRooms.length === 0 ? (
         <EmptyState
@@ -508,6 +720,12 @@ export const AdminRooms: React.FC<{
           {filteredRooms.map((r) => {
             const roomJudges = judgesByRoom.get(r.roomNo.toUpperCase()) ?? [];
             const isFull = r.assignedCount >= r.capacity;
+            const remaining = Math.max(0, r.capacity - r.assignedCount);
+            const occPct = r.capacity > 0 ? Math.min(100, Math.round((r.assignedCount / r.capacity) * 100)) : 0;
+            const hasDependencies =
+              r.assignedCount > 0 ||
+              roomJudges.length > 0 ||
+              (r.assignedVolunteers?.length ?? 0) > 0;
             return (
               <Card key={r.id} padding="md" className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
@@ -518,7 +736,10 @@ export const AdminRooms: React.FC<{
                         {r.roomNo}
                       </h4>
                       <Badge variant={isFull ? 'warning' : 'neutral'} className="tabular-nums font-mono">
-                        {r.assignedCount} / {r.capacity}
+                        {r.assignedCount} / {r.capacity} ({occPct}%)
+                      </Badge>
+                      <Badge variant="neutral" className="font-mono">
+                        {remaining} open
                       </Badge>
                     </div>
                     <p className="type-caption">
@@ -526,15 +747,39 @@ export const AdminRooms: React.FC<{
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRoom(r)}
-                    title={`Delete room ${r.roomNo}`}
-                    aria-label={`Delete room ${r.roomNo}`}
-                    className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-4 h-4" aria-hidden="true" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title={`View room ${r.roomNo}`}
+                      aria-label={`View room ${r.roomNo}`}
+                      onClick={() => setViewRoomTarget(r)}
+                    >
+                      <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title={`Edit room ${r.roomNo}`}
+                      aria-label={`Edit room ${r.roomNo}`}
+                      onClick={() => openEditRoom(r)}
+                    >
+                      <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </Button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRoom(r)}
+                      title={
+                        hasDependencies
+                          ? 'Cannot delete while teams or judges are assigned'
+                          : `Delete room ${r.roomNo}`
+                      }
+                      aria-label={`Delete room ${r.roomNo}`}
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 <ProgressBar value={r.assignedCount} max={r.capacity} label={`${r.roomNo} capacity`} />
@@ -603,15 +848,19 @@ export const AdminRooms: React.FC<{
         </div>
       )}
 
-      {/* Add Room Modal */}
+      {/* Add / Edit Room Modal */}
       <Modal
         open={addOpen}
-        onClose={() => !busyAdd && setAddOpen(false)}
-        title="Add Expo Room"
-        subtitle="Create a new project expo room and set its team capacity."
+        onClose={() => !busySaveRoom && setAddOpen(false)}
+        title={editTarget ? `Edit Room — ${editTarget.roomNo}` : 'Add Expo Room'}
+        subtitle={
+          editTarget
+            ? 'Modify room number, building, floor, or capacity while keeping assigned teams intact.'
+            : 'Create a new project expo room and set its team capacity (1–60).'
+        }
         maxWidth="max-w-md"
       >
-        <form onSubmit={handleAddRoom} className="space-y-4">
+        <form onSubmit={handleSaveRoom} className="space-y-4">
           {addError && <Alert variant="error">{addError}</Alert>}
           <Field label="Room Number">
             <input
@@ -621,7 +870,7 @@ export const AdminRooms: React.FC<{
               value={roomForm.roomNo}
               onChange={(e) => setRoomForm({ ...roomForm, roomNo: e.target.value })}
               className={inputClass}
-              placeholder="e.g. C-301"
+              placeholder="e.g. A-412"
             />
           </Field>
           <div className="grid grid-cols-2 gap-3">
@@ -633,6 +882,7 @@ export const AdminRooms: React.FC<{
                 value={roomForm.building}
                 onChange={(e) => setRoomForm({ ...roomForm, building: e.target.value })}
                 className={inputClass}
+                placeholder="Block A"
               />
             </Field>
             <Field label="Floor">
@@ -643,40 +893,260 @@ export const AdminRooms: React.FC<{
                 value={roomForm.floor}
                 onChange={(e) => setRoomForm({ ...roomForm, floor: e.target.value })}
                 className={inputClass}
+                placeholder="4th Floor"
               />
             </Field>
           </div>
-          <Field label="Team Capacity" hint="1 to 60 teams">
+          <Field
+            label="Team Capacity"
+            hint={editTarget ? `Min ${Math.max(1, editTarget.assignedCount)}, max 60` : '1 to 60 teams'}
+          >
             <input
               type="number"
-              min={1}
+              min={editTarget ? Math.max(1, editTarget.assignedCount) : 1}
               max={60}
               required
               value={roomForm.capacity}
+              onWheel={(e) => e.currentTarget.blur()}
               onChange={(e) => setRoomForm({ ...roomForm, capacity: Number(e.target.value) })}
               className={inputClass}
             />
           </Field>
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
-            <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={busyAdd}>
+            <Button variant="secondary" onClick={() => setAddOpen(false)} disabled={busySaveRoom}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={busyAdd}>
-              {busyAdd ? 'Creating...' : 'Create Room'}
+            <Button type="submit" variant="primary" loading={busySaveRoom}>
+              {busySaveRoom
+                ? 'Saving...'
+                : editTarget
+                  ? 'Save Changes'
+                  : 'Create Room'}
             </Button>
           </div>
         </form>
       </Modal>
 
+      {/* View Room Details Modal */}
+      <Modal
+        open={Boolean(viewRoomTarget)}
+        onClose={() => setViewRoomTarget(null)}
+        title={viewRoomTarget ? `Room ${viewRoomTarget.roomNo} Details` : 'Room Details'}
+        subtitle={
+          viewRoomTarget ? `${viewRoomTarget.building} · ${viewRoomTarget.floor}` : undefined
+        }
+        maxWidth="max-w-xl"
+      >
+        {viewRoomTarget && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Capacity</p>
+                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                  {viewRoomTarget.capacity}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Assigned Teams</p>
+                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                  {viewRoomTarget.assignedCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Remaining Slots</p>
+                <p className="font-mono font-bold text-base theme-accent-text mt-0.5">
+                  {Math.max(0, viewRoomTarget.capacity - viewRoomTarget.assignedCount)}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <p className="type-overline mb-1.5">Assigned Judges</p>
+              <div className="flex flex-wrap gap-1.5">
+                {(judgesByRoom.get(viewRoomTarget.roomNo.toUpperCase()) ?? []).length === 0 ? (
+                  <span className="text-xs text-[var(--text-muted)]">No judges assigned.</span>
+                ) : (
+                  (judgesByRoom.get(viewRoomTarget.roomNo.toUpperCase()) ?? []).map((j) => (
+                    <Badge key={j.id} variant="info">
+                      {j.fullName} ({j.organization})
+                    </Badge>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div>
+              <p className="type-overline mb-1.5">Assigned Volunteers</p>
+              <div className="flex flex-wrap gap-1.5">
+                {(viewRoomTarget.assignedVolunteers ?? []).length === 0 ? (
+                  <span className="text-xs text-[var(--text-muted)]">No room-specific volunteers assigned.</span>
+                ) : (
+                  (viewRoomTarget.assignedVolunteers ?? []).map((v) => (
+                    <Badge key={v.id} variant="neutral">
+                      {v.fullName}
+                    </Badge>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div>
+              <p className="type-overline mb-1.5">
+                Allocated Teams ({viewRoomTarget.teams.length})
+              </p>
+              {viewRoomTarget.teams.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">No teams placed in this room yet.</p>
+              ) : (
+                <div className="max-h-56 overflow-y-auto space-y-2">
+                  {viewRoomTarget.teams.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-2.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] text-xs flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[var(--text-heading)] truncate">
+                          {t.teamCode} — {t.teamName}
+                        </p>
+                        <p className="text-[var(--text-secondary)] truncate">{t.projectTitle}</p>
+                      </div>
+                      <Badge variant="neutral">
+                        {t.department}-{t.section}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Auto-Allocation Preview & Confirm Modal */}
+      <Modal
+        open={Boolean(allocPreview)}
+        onClose={() => !busyAutoCommit && setAllocPreview(null)}
+        title={
+          allocPreview?.mode === 'department_wise'
+            ? 'Preview Auto-Allocation (Department-Wise)'
+            : 'Preview Auto-Allocation (Mixed Departments)'
+        }
+        subtitle="Review projected room capacity and distribution before committing team assignments."
+        maxWidth="max-w-2xl"
+      >
+        {allocPreview && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Eligible Teams</p>
+                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                  {allocPreview.eligibleCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Available Slots</p>
+                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                  {allocPreview.availableSlots}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Will Allocate</p>
+                <p className="font-mono font-bold text-base text-emerald-400 mt-0.5">
+                  {allocPreview.canAllocateCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Left Unassigned</p>
+                <p className="font-mono font-bold text-base text-amber-300 mt-0.5">
+                  {allocPreview.remainingUnassignedCount}
+                </p>
+              </div>
+            </div>
+
+            {allocPreview.insufficientCapacityWarning && (
+              <Alert variant="warning">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  {allocPreview.insufficientCapacityWarning}
+                </span>
+              </Alert>
+            )}
+
+            <div className="max-h-64 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-default)]">
+              <table className="w-full text-xs text-left">
+                <thead className="sticky top-0 border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-[var(--text-muted)]">
+                  <tr>
+                    <th className="py-2 px-3">Room</th>
+                    <th className="py-2 px-3 text-right">Current</th>
+                    <th className="py-2 px-3 text-right">Adding</th>
+                    <th className="py-2 px-3 text-right">Projected</th>
+                    <th className="py-2 px-3 text-right">Remaining</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-default)]">
+                  {allocPreview.plan.map((p) => (
+                    <tr key={p.roomId}>
+                      <td className="py-2 px-3 font-mono font-semibold text-[var(--text-heading)]">
+                        {p.roomNo}{' '}
+                        <span className="font-sans font-normal text-[var(--text-muted)]">
+                          ({p.building})
+                        </span>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono">{p.currentAssigned}</td>
+                      <td className="py-2 px-3 text-right font-mono text-emerald-400">
+                        +{p.addingTeams}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono font-semibold">
+                        {p.projectedAssigned} / {p.capacity}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono text-[var(--text-muted)]">
+                        {p.remainingAfter}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <Button
+                variant="secondary"
+                disabled={busyAutoCommit}
+                onClick={() => setAllocPreview(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                loading={busyAutoCommit}
+                disabled={allocPreview.canAllocateCount === 0}
+                onClick={() => void handleConfirmAutoAllocate()}
+              >
+                Confirm Allocate {allocPreview.canAllocateCount} Team
+                {allocPreview.canAllocateCount === 1 ? '' : 's'}
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <RoomImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        existingRoomNumbers={rooms.map((r) => r.roomNo)}
+        onCommitRooms={handleCommitBulkRooms}
+      />
+
       <ConfirmDialog
         open={Boolean(confirmRoom)}
-        onClose={() => setConfirmRoom(null)}
+        onClose={() => !busyDelete && setConfirmRoom(null)}
         onConfirm={handleDeleteRoom}
         busy={busyDelete}
         title={`Delete Room ${confirmRoom?.roomNo ?? ''}?`}
         description={
-          confirmRoom && confirmRoom.assignedCount > 0
-            ? `${confirmRoom.assignedCount} team(s) currently assigned to ${confirmRoom.roomNo} will become unassigned.`
+          confirmRoom &&
+          (confirmRoom.assignedCount > 0 ||
+            (judgesByRoom.get(confirmRoom.roomNo.toUpperCase()) ?? []).length > 0)
+            ? `Cannot delete while ${confirmRoom.assignedCount} team(s) or ${(judgesByRoom.get(confirmRoom.roomNo.toUpperCase()) ?? []).length} judge(s) remain assigned to ${confirmRoom.roomNo}. Reassign them first.`
             : `Remove empty room ${confirmRoom?.roomNo ?? ''} from the expo venue list.`
         }
         confirmLabel="Delete Room"

@@ -1,7 +1,9 @@
 import { getPool } from './db.ts';
+import { normalizeAssignedRooms, resolveCanonicalRoomNo } from '../src/shared/evaluationUtils.ts';
 import type {
   ActivationToken,
   Evaluation,
+  EvaluationConfig,
   EvaluationCriterion,
   ExpoConfig,
   ExpoDatabase,
@@ -18,6 +20,7 @@ import type {
 } from '../src/shared/types.ts';
 import { createSeedDatabase } from './seed.ts';
 import { generateId, hashPassword } from './auth.ts';
+import { resetAuthSessionsForTests } from './services/sessionService.ts';
 
 export function getUserRoles(user: User): UserRole[] {
   const disabled = new Set(user.disabledRoles ?? []);
@@ -78,10 +81,49 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
     }
   }
 
+  for (const r of db.rooms) {
+    if (r.isActive === undefined) r.isActive = true;
+    r.roomNo = normalizeAssignedRooms([r.roomNo], db.rooms)[0] || r.roomNo.trim().toUpperCase();
+  }
+
   for (const j of db.judges) {
     if (j.isActive === undefined) {
       j.isActive = true;
     }
+    j.assignedRooms = normalizeAssignedRooms(j.assignedRooms ?? [], db.rooms);
+  }
+
+  for (const t of db.teams) {
+    if (t.roomNo) {
+      t.roomNo = resolveCanonicalRoomNo(t.roomNo, db.rooms);
+    }
+  }
+
+  if (!db.meta.evaluationConfig) {
+    db.meta.evaluationConfig = {
+      version: 1,
+      published: true,
+      allowDecimals: false,
+      roundName: 'Final Evaluation Round',
+    };
+  }
+
+  const currentVersion = db.meta.evaluationConfig.version || 1;
+  for (const c of db.criteria) {
+    if (c.isActive === undefined) c.isActive = true;
+    if (c.configVersion === undefined) c.configVersion = currentVersion;
+  }
+
+  for (const ev of db.evaluations) {
+    if (!ev.status) ev.status = 'submitted';
+    if (ev.percentage === undefined) {
+      ev.percentage =
+        ev.maxTotal > 0 ? Number(((ev.totalScore / ev.maxTotal) * 100).toFixed(2)) : 0;
+    }
+    if (ev.criteriaVersion === undefined) ev.criteriaVersion = 1;
+    if (ev.status === 'submitted' && !ev.submittedAt) ev.submittedAt = ev.updatedAt;
+    if (!ev.createdAt) ev.createdAt = ev.updatedAt;
+    if (!Array.isArray(ev.history)) ev.history = [];
   }
 
   const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
@@ -119,6 +161,7 @@ let saveChain: Promise<void> = Promise.resolve();
 
 export function resetDbCacheForTests(): void {
   dbState = null;
+  resetAuthSessionsForTests();
 }
 
 function toIso(val: unknown): string {
@@ -156,8 +199,9 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
       certificate_settings: CertificateTemplateSettings;
       admin_claimed: boolean;
       version: number;
+      evaluation_config: EvaluationConfig | null;
     }>(
-      'SELECT config, certificate_settings, admin_claimed, version FROM public.expo_settings WHERE id = $1',
+      'SELECT config, certificate_settings, admin_claimed, version, evaluation_config FROM public.expo_settings WHERE id = $1',
       ['default'],
     );
 
@@ -214,6 +258,9 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     building: r.building,
     floor: r.floor,
     capacity: Number(r.capacity),
+    isActive: r.is_active !== false,
+    createdAt: toOptIso(r.created_at),
+    updatedAt: toOptIso(r.updated_at),
   }));
 
   const teams: Team[] = teamsRes.rows.map((r) => ({
@@ -299,17 +346,37 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     description: r.description,
     maxMarks: Number(r.max_marks),
     sortOrder: Number(r.sort_order),
+    isActive: r.is_active !== false,
+    configVersion: Number(r.config_version || 1),
   }));
 
   const evaluations: Evaluation[] = evaluationsRes.rows.map((r) => ({
     id: r.id,
     teamId: r.team_id,
     judgeId: r.judge_id,
+    evaluationRound: r.evaluation_round ?? 'Final Evaluation Round',
+    criteriaVersion: Number(r.criteria_version || 1),
+    criteriaSnapshot: Array.isArray(r.criteria_snapshot) ? r.criteria_snapshot : undefined,
+    status: r.status ?? 'submitted',
     scores: r.scores && typeof r.scores === 'object' ? r.scores : {},
     totalScore: Number(r.total_score),
     maxTotal: Number(r.max_total),
+    percentage:
+      typeof r.percentage === 'number' || typeof r.percentage === 'string'
+        ? Number(r.percentage)
+        : Number(r.max_total) > 0
+          ? Number(((Number(r.total_score) / Number(r.max_total)) * 100).toFixed(2))
+          : 0,
     comments: r.comments ?? '',
+    suggestions: r.suggestions ?? '',
+    createdAt: toIso(r.created_at ?? r.updated_at),
     updatedAt: toIso(r.updated_at),
+    submittedAt: toOptIso(r.submitted_at),
+    reopenedAt: toOptIso(r.reopened_at),
+    reopenedBy: r.reopened_by ?? undefined,
+    reopenedReason: r.reopened_reason ?? undefined,
+    revisionCount: Number(r.revision_count || 1),
+    history: Array.isArray(r.history) ? r.history : [],
   }));
 
   const activationTokens: ActivationToken[] = tokensRes.rows.map((r) => ({
@@ -360,6 +427,12 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     meta: {
       adminClaimed: Boolean(settings.admin_claimed),
       version: Number(settings.version || 2),
+      evaluationConfig: settings.evaluation_config ?? {
+        version: 1,
+        published: true,
+        allowDecimals: false,
+        roundName: 'Final Evaluation Round',
+      },
     },
   });
 }
@@ -374,13 +447,14 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
 
     // 1. Settings singleton
     await client.query(
-      `INSERT INTO public.expo_settings (id, config, certificate_settings, admin_claimed, version, updated_at)
-       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, now())
+      `INSERT INTO public.expo_settings (id, config, certificate_settings, admin_claimed, version, evaluation_config, updated_at)
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6::jsonb, now())
        ON CONFLICT (id) DO UPDATE SET
          config = EXCLUDED.config,
          certificate_settings = EXCLUDED.certificate_settings,
          admin_claimed = EXCLUDED.admin_claimed,
          version = EXCLUDED.version,
+         evaluation_config = EXCLUDED.evaluation_config,
          updated_at = now()`,
       [
         'default',
@@ -388,6 +462,14 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
         JSON.stringify(db.certificateSettings),
         Boolean(db.meta.adminClaimed),
         Number(db.meta.version || 2),
+        JSON.stringify(
+          db.meta.evaluationConfig ?? {
+            version: 1,
+            published: true,
+            allowDecimals: false,
+            roundName: 'Final Evaluation Round',
+          },
+        ),
       ],
     );
 
@@ -465,19 +547,24 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
 
     if (db.rooms.length > 0) {
       await client.query(
-        `INSERT INTO public.rooms (id, room_no, building, floor, capacity)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[])
+        `INSERT INTO public.rooms (id, room_no, building, floor, capacity, is_active, created_at, updated_at)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[], $6::boolean[], $7::timestamptz[], $8::timestamptz[])
          ON CONFLICT (id) DO UPDATE SET
            room_no = EXCLUDED.room_no,
            building = EXCLUDED.building,
            floor = EXCLUDED.floor,
-           capacity = EXCLUDED.capacity`,
+           capacity = EXCLUDED.capacity,
+           is_active = EXCLUDED.is_active,
+           updated_at = EXCLUDED.updated_at`,
         [
           db.rooms.map((r) => r.id),
           db.rooms.map((r) => r.roomNo),
           db.rooms.map((r) => r.building),
           db.rooms.map((r) => r.floor),
           db.rooms.map((r) => r.capacity),
+          db.rooms.map((r) => r.isActive !== false),
+          db.rooms.map((r) => r.createdAt || new Date().toISOString()),
+          db.rooms.map((r) => r.updatedAt || r.createdAt || new Date().toISOString()),
         ],
       );
     }
@@ -676,44 +763,89 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
 
     if (db.criteria.length > 0) {
       await client.query(
-        `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, sort_order)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[])
+        `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, sort_order, is_active, config_version)
+         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[], $6::boolean[], $7::integer[])
          ON CONFLICT (id) DO UPDATE SET
            name = EXCLUDED.name,
            description = EXCLUDED.description,
            max_marks = EXCLUDED.max_marks,
-           sort_order = EXCLUDED.sort_order`,
+           sort_order = EXCLUDED.sort_order,
+           is_active = EXCLUDED.is_active,
+           config_version = EXCLUDED.config_version`,
         [
           db.criteria.map((c) => c.id),
           db.criteria.map((c) => c.name),
           db.criteria.map((c) => c.description),
           db.criteria.map((c) => c.maxMarks),
           db.criteria.map((c) => c.sortOrder),
+          db.criteria.map((c) => c.isActive !== false),
+          db.criteria.map((c) => Number(c.configVersion || 1)),
         ],
       );
     }
 
     if (db.evaluations.length > 0) {
       await client.query(
-        `INSERT INTO public.evaluations (id, team_id, judge_id, scores, total_score, max_total, comments, updated_at)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::jsonb[], $5::numeric[], $6::numeric[], $7::text[], $8::timestamptz[])
+        `INSERT INTO public.evaluations (
+           id, team_id, judge_id, evaluation_round, criteria_version, criteria_snapshot,
+           status, scores, total_score, max_total, percentage, comments, suggestions,
+           created_at, updated_at, submitted_at, reopened_at, reopened_by, reopened_reason,
+           revision_count, history
+         )
+         SELECT * FROM unnest(
+           $1::text[], $2::text[], $3::text[], $4::text[], $5::integer[], $6::jsonb[],
+           $7::text[], $8::jsonb[], $9::numeric[], $10::numeric[], $11::numeric[], $12::text[], $13::text[],
+           $14::timestamptz[], $15::timestamptz[], $16::timestamptz[], $17::timestamptz[], $18::text[], $19::text[],
+           $20::integer[], $21::jsonb[]
+         )
          ON CONFLICT (id) DO UPDATE SET
            team_id = EXCLUDED.team_id,
            judge_id = EXCLUDED.judge_id,
+           evaluation_round = EXCLUDED.evaluation_round,
+           criteria_version = EXCLUDED.criteria_version,
+           criteria_snapshot = EXCLUDED.criteria_snapshot,
+           status = EXCLUDED.status,
            scores = EXCLUDED.scores,
            total_score = EXCLUDED.total_score,
            max_total = EXCLUDED.max_total,
+           percentage = EXCLUDED.percentage,
            comments = EXCLUDED.comments,
-           updated_at = EXCLUDED.updated_at`,
+           suggestions = EXCLUDED.suggestions,
+           updated_at = EXCLUDED.updated_at,
+           submitted_at = EXCLUDED.submitted_at,
+           reopened_at = EXCLUDED.reopened_at,
+           reopened_by = EXCLUDED.reopened_by,
+           reopened_reason = EXCLUDED.reopened_reason,
+           revision_count = EXCLUDED.revision_count,
+           history = EXCLUDED.history`,
         [
           db.evaluations.map((e) => e.id),
           db.evaluations.map((e) => e.teamId),
           db.evaluations.map((e) => e.judgeId),
+          db.evaluations.map((e) => e.evaluationRound ?? 'Final Evaluation Round'),
+          db.evaluations.map((e) => Number(e.criteriaVersion || 1)),
+          db.evaluations.map((e) => JSON.stringify(e.criteriaSnapshot ?? [])),
+          db.evaluations.map((e) => e.status ?? 'submitted'),
           db.evaluations.map((e) => JSON.stringify(e.scores ?? {})),
           db.evaluations.map((e) => e.totalScore),
           db.evaluations.map((e) => e.maxTotal),
+          db.evaluations.map((e) =>
+            typeof e.percentage === 'number'
+              ? e.percentage
+              : e.maxTotal > 0
+                ? Number(((e.totalScore / e.maxTotal) * 100).toFixed(2))
+                : 0,
+          ),
           db.evaluations.map((e) => e.comments ?? ''),
+          db.evaluations.map((e) => e.suggestions ?? ''),
+          db.evaluations.map((e) => e.createdAt || e.updatedAt || new Date().toISOString()),
           db.evaluations.map((e) => e.updatedAt || new Date().toISOString()),
+          db.evaluations.map((e) => e.submittedAt ?? null),
+          db.evaluations.map((e) => e.reopenedAt ?? null),
+          db.evaluations.map((e) => e.reopenedBy ?? null),
+          db.evaluations.map((e) => e.reopenedReason ?? null),
+          db.evaluations.map((e) => Number(e.revisionCount || 1)),
+          db.evaluations.map((e) => JSON.stringify(e.history ?? [])),
         ],
       );
     }

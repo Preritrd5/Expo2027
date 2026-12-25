@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
@@ -17,14 +18,16 @@ import {
   Trash2,
   Upload,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
 import {
   downloadJudgeImportTemplate,
+  exportEvaluationResultsExcel,
   exportToExcel,
 } from '../../../lib/excelUtils.ts';
 import type { JudgeImportHeader, RawGenericSheetRow } from '../../../shared/excelSchemas.ts';
-import type { EvaluationCriterion } from '../../../shared/types.ts';
+import type { EvaluationConfig, EvaluationCriterion } from '../../../shared/types.ts';
 import {
   Alert,
   Badge,
@@ -44,28 +47,41 @@ import {
   SkeletonStatGrid,
   SkeletonTable,
 } from '../../ui/loaders/index.ts';
+import { AdminCriteriaPanel } from './AdminCriteriaPanel.tsx';
+import { AdminEvaluationDetailModal } from './AdminEvaluationDetailModal.tsx';
 import { AdminFilterBar, AdminPageHeader, AdminPagination, AdminStatCard } from './AdminShared.tsx';
 import { DirectoryImportModal } from './DirectoryImportModal.tsx';
 import {
   attachOfficialRanks,
-  calcRate,
   formatCriteriaSummary,
   getAccountStatusDisplay,
+  type AdminEvaluationSubmission,
+  type AdminEvaluationsSummary,
   type AdminJudge,
+  type AdminJudgeProgressItem,
   type AdminNavigationHint,
   type AdminRoom,
+  type AdminRoomCoverageItem,
   type AdminTeam,
   type EvalRow,
   type RankedEvalRow,
 } from './adminUtils.ts';
 
-type JudgesSubTab = 'judges' | 'coverage' | 'marks';
-type EvalStatusFilter = 'ALL' | 'EVALUATED' | 'PENDING';
-type JudgeAccountFilter =
+type JudgesSubTab = 'judges' | 'coverage' | 'criteria' | 'progress' | 'marks';
+type EvalStatusFilter =
   | 'ALL'
-  | 'activated'
-  | 'not_activated'
-  | 'disabled';
+  | 'COMPLETED'
+  | 'PARTIALLY_EVALUATED'
+  | 'NOT_STARTED'
+  | 'UNASSIGNED';
+type JudgeAccountFilter = 'ALL' | 'activated' | 'not_activated' | 'disabled';
+
+function renderTeamEvalBadge(status?: string) {
+  if (status === 'COMPLETED') return <Badge variant="success">Completed</Badge>;
+  if (status === 'PARTIALLY_EVALUATED') return <Badge variant="accent">Partial</Badge>;
+  if (status === 'UNASSIGNED') return <Badge variant="warning">Unassigned</Badge>;
+  return <Badge variant="neutral">Not Started</Badge>;
+}
 
 export const AdminJudges: React.FC<{
   navigationHint?: AdminNavigationHint | null;
@@ -74,7 +90,17 @@ export const AdminJudges: React.FC<{
 }> = ({ navigationHint, onClearHint, onToast }) => {
   const [judges, setJudges] = useState<AdminJudge[]>([]);
   const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
+  const [evaluationConfig, setEvaluationConfig] = useState<EvaluationConfig>({
+    version: 1,
+    published: true,
+    allowDecimals: true,
+    roundName: 'Main Project Evaluation',
+  });
   const [evalRows, setEvalRows] = useState<EvalRow[]>([]);
+  const [submissions, setSubmissions] = useState<AdminEvaluationSubmission[]>([]);
+  const [evalSummary, setEvalSummary] = useState<AdminEvaluationsSummary | null>(null);
+  const [backendRoomCoverage, setBackendRoomCoverage] = useState<AdminRoomCoverageItem[]>([]);
+  const [judgeProgress, setJudgeProgress] = useState<AdminJudgeProgressItem[]>([]);
   const [rooms, setRooms] = useState<AdminRoom[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [loading, setLoading] = useState(true);
@@ -99,6 +125,7 @@ export const AdminJudges: React.FC<{
   const [importOpen, setImportOpen] = useState(false);
   const [templateBusy, setTemplateBusy] = useState(false);
   const [exportJudgesBusy, setExportJudgesBusy] = useState(false);
+  const [exportingMarks, setExportingMarks] = useState(false);
   const [accessBusyId, setAccessBusyId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [busyAdd, setBusyAdd] = useState(false);
@@ -108,6 +135,19 @@ export const AdminJudges: React.FC<{
   const [selectedTeams, setSelectedTeams] = useState<string[]>([]);
   const [teamAssignQuery, setTeamAssignQuery] = useState('');
   const [busyAssign, setBusyAssign] = useState(false);
+  const [confirmRemovalWarning, setConfirmRemovalWarning] = useState(false);
+
+  // Room Coverage modals
+  const [coverageRoomTeamsModal, setCoverageRoomTeamsModal] =
+    useState<AdminRoomCoverageItem | null>(null);
+  const [coverageAssignRoom, setCoverageAssignRoom] =
+    useState<AdminRoomCoverageItem | null>(null);
+  const [roomAssignSelectedJudgeId, setRoomAssignSelectedJudgeId] = useState('');
+  const [busyRoomAssign, setBusyRoomAssign] = useState(false);
+  const [removeRoomJudgeTarget, setRemoveRoomJudgeTarget] = useState<{
+    roomNo: string;
+    judge: AdminJudge;
+  } | null>(null);
 
   const [confirmJudge, setConfirmJudge] = useState<AdminJudge | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
@@ -135,21 +175,39 @@ export const AdminJudges: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const jRes = await apiFetch<{ judges: AdminJudge[]; criteria: EvaluationCriterion[] }>(
-        '/api/admin/judges',
-        { signal: controller.signal },
-      );
+      const jRes = await apiFetch<{
+        judges: AdminJudge[];
+        criteria: EvaluationCriterion[];
+        evaluationConfig?: EvaluationConfig;
+      }>('/api/admin/judges', { signal: controller.signal });
       if (controller.signal.aborted) return;
       setJudges(jRes.judges);
       setCriteria(jRes.criteria);
+      if (jRes.evaluationConfig) setEvaluationConfig(jRes.evaluationConfig);
 
       const [eSettled, rSettled, tSettled] = await Promise.allSettled([
-        apiFetch<{ rows: EvalRow[] }>('/api/admin/evaluations', { signal: controller.signal }),
+        apiFetch<{
+          rows: EvalRow[];
+          criteria: EvaluationCriterion[];
+          evaluationConfig?: EvaluationConfig;
+          summary?: AdminEvaluationsSummary;
+          submissions?: AdminEvaluationSubmission[];
+          roomCoverage?: AdminRoomCoverageItem[];
+          judgeProgress?: AdminJudgeProgressItem[];
+        }>('/api/admin/evaluations', { signal: controller.signal }),
         apiFetch<{ rooms: AdminRoom[] }>('/api/admin/rooms', { signal: controller.signal }),
         apiFetch<{ teams: AdminTeam[] }>('/api/admin/teams', { signal: controller.signal }),
       ]);
       if (!controller.signal.aborted) {
-        if (eSettled.status === 'fulfilled') setEvalRows(eSettled.value.rows);
+        if (eSettled.status === 'fulfilled') {
+          setEvalRows(eSettled.value.rows);
+          if (eSettled.value.criteria) setCriteria(eSettled.value.criteria);
+          if (eSettled.value.evaluationConfig) setEvaluationConfig(eSettled.value.evaluationConfig);
+          if (eSettled.value.summary) setEvalSummary(eSettled.value.summary);
+          setSubmissions(eSettled.value.submissions ?? []);
+          setBackendRoomCoverage(eSettled.value.roomCoverage ?? []);
+          setJudgeProgress(eSettled.value.judgeProgress ?? []);
+        }
         if (rSettled.status === 'fulfilled') setRooms(rSettled.value.rooms);
         if (tSettled.status === 'fulfilled') setTeams(tSettled.value.teams);
       }
@@ -177,11 +235,13 @@ export const AdminJudges: React.FC<{
     if (
       navigationHint.subTab === 'judges' ||
       navigationHint.subTab === 'coverage' ||
+      navigationHint.subTab === 'criteria' ||
+      navigationHint.subTab === 'progress' ||
       navigationHint.subTab === 'marks'
     ) {
       setSubTab(navigationHint.subTab);
     }
-    if (navigationHint.filter === 'pending') setMarksStatus('PENDING');
+    if (navigationHint.filter === 'pending') setMarksStatus('NOT_STARTED');
     if (navigationHint.openModal === 'add-judge') setAddOpen(true);
     onClearHint?.();
   }, [navigationHint, onClearHint]);
@@ -191,10 +251,7 @@ export const AdminJudges: React.FC<{
     () => rankedRows.filter((r) => r.evalCount > 0).length,
     [rankedRows],
   );
-  const totalSubmissions = useMemo(
-    () => rankedRows.reduce((s, r) => s + r.evalCount, 0),
-    [rankedRows],
-  );
+  const totalSubmissions = evalSummary?.submittedEvaluations ?? submissions.length;
   const accountsCreatedCount = useMemo(
     () =>
       judges.filter(
@@ -208,29 +265,12 @@ export const AdminJudges: React.FC<{
     () => judges.filter((j) => j.isActive === false || j.accountStatus === 'disabled').length,
     [judges],
   );
-  const evaluationPct = calcRate(evaluatedTeamsCount, rankedRows.length);
-
-  const roomCoverage = useMemo(() => {
-    return rooms.map((room) => {
-      const assignedJudges = judges.filter((j) =>
-        j.assignedRooms.some((r) => r.toUpperCase() === room.roomNo.toUpperCase()),
-      );
-      const roomEvalRows = rankedRows.filter(
-        (r) => r.roomNo.toUpperCase() === room.roomNo.toUpperCase(),
-      );
-      const evaluatedInRoom = roomEvalRows.filter((r) => r.evalCount > 0).length;
-      return {
-        room,
-        assignedJudges,
-        totalTeams: room.teams.length,
-        evaluatedInRoom,
-      };
-    });
-  }, [rooms, judges, rankedRows]);
+  const evaluationPct = evalSummary?.overallProgressPct ?? 0;
 
   const uncoveredRoomsCount = useMemo(
-    () => roomCoverage.filter((c) => c.totalTeams > 0 && c.assignedJudges.length === 0).length,
-    [roomCoverage],
+    () =>
+      backendRoomCoverage.filter((c) => c.teamsCount > 0 && c.assignedJudges.length === 0).length,
+    [backendRoomCoverage],
   );
 
   const filteredJudges = useMemo(() => {
@@ -265,8 +305,7 @@ export const AdminJudges: React.FC<{
     return rankedRows.filter((r) => {
       if (marksDept !== 'ALL' && r.department !== marksDept) return false;
       if (marksRoom !== 'ALL' && r.roomNo !== marksRoom) return false;
-      if (marksStatus === 'EVALUATED' && r.evalCount === 0) return false;
-      if (marksStatus === 'PENDING' && r.evalCount > 0) return false;
+      if (marksStatus !== 'ALL' && r.status !== marksStatus) return false;
       if (!q) return true;
       return (
         r.teamName.toLowerCase().includes(q) ||
@@ -341,9 +380,7 @@ export const AdminJudges: React.FC<{
       setAddError('Enter judge organization.');
       return;
     }
-    if (
-      judges.some((j) => j.id !== editJudgeTarget?.id && j.email.toLowerCase() === email)
-    ) {
+    if (judges.some((j) => j.id !== editJudgeTarget?.id && j.email.toLowerCase() === email)) {
       setAddError('A judge with this email already exists.');
       return;
     }
@@ -373,7 +410,7 @@ export const AdminJudges: React.FC<{
         if (res?.judge) {
           setJudges((prev) => prev.map((x) => (x.id === res.judge.id ? { ...x, ...res.judge } : x)));
         }
-        onToast('success', `Updated judge ${jForm.fullName.trim()}.`);
+        onToastRef.current('success', `Updated judge ${jForm.fullName.trim()}.`);
       } else {
         const res = await apiFetch<{ judge: AdminJudge }>('/api/admin/judges', {
           method: 'POST',
@@ -385,14 +422,14 @@ export const AdminJudges: React.FC<{
         if (res?.judge) {
           setJudges((prev) => [...prev.filter((x) => x.id !== res.judge.id), res.judge]);
         }
-        onToast('success', 'Judge registered successfully.');
+        onToastRef.current('success', 'Judge registered successfully.');
       }
       setAddOpen(false);
       await load();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save judge';
       setAddError(msg);
-      onToast('error', msg);
+      onToastRef.current('error', msg);
     } finally {
       setBusyAdd(false);
     }
@@ -405,7 +442,7 @@ export const AdminJudges: React.FC<{
         method: 'POST',
         body: JSON.stringify({ enabled }),
       });
-      onToast(
+      onToastRef.current(
         'success',
         enabled
           ? `Enabled Judge Portal access for ${j.fullName}.`
@@ -413,7 +450,7 @@ export const AdminJudges: React.FC<{
       );
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not update judge access');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Could not update judge access');
     } finally {
       setAccessBusyId(null);
     }
@@ -435,7 +472,7 @@ export const AdminJudges: React.FC<{
         const addedIds = new Set(res.judges.map((j) => j.id));
         setJudges((prev) => [...prev.filter((x) => !addedIds.has(x.id)), ...res.judges!]);
       }
-      onToast(
+      onToastRef.current(
         'success',
         `Successfully registered ${res.importedJudges} ${res.importedJudges === 1 ? 'judge' : 'judges'}.`,
       );
@@ -466,9 +503,9 @@ export const AdminJudges: React.FC<{
         'Judges',
         'Innovnexus_Judges_Registered.xlsx',
       );
-      onToast('success', `Exported ${filteredJudges.length} judge record(s).`);
+      onToastRef.current('success', `Exported ${filteredJudges.length} judge record(s).`);
     } catch {
-      onToast('error', 'Failed to export judges workbook.');
+      onToastRef.current('error', 'Failed to export judges workbook.');
     } finally {
       setExportJudgesBusy(false);
     }
@@ -479,9 +516,10 @@ export const AdminJudges: React.FC<{
     setSelectedRooms(j.assignedRooms);
     setSelectedTeams(j.assignedTeamIds);
     setTeamAssignQuery('');
+    setConfirmRemovalWarning(false);
   };
 
-  const handleSaveAssign = async () => {
+  const commitJudgeAssignments = async () => {
     if (!assignJudge || busyAssign) return;
     setBusyAssign(true);
     try {
@@ -489,13 +527,74 @@ export const AdminJudges: React.FC<{
         method: 'PATCH',
         body: JSON.stringify({ assignedRooms: selectedRooms, assignedTeamIds: selectedTeams }),
       });
-      onToast('success', `Updated assignments for ${assignJudge.fullName}.`);
+      onToastRef.current('success', `Updated assignments for ${assignJudge.fullName}.`);
       setAssignJudge(null);
+      setConfirmRemovalWarning(false);
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Assignment failed');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Assignment failed');
     } finally {
       setBusyAssign(false);
+    }
+  };
+
+  const handleSaveAssign = () => {
+    if (!assignJudge) return;
+    const removedRooms = assignJudge.assignedRooms.filter((r) => !selectedRooms.includes(r));
+    if (removedRooms.length > 0 && assignJudge.evalCount > 0 && !confirmRemovalWarning) {
+      setConfirmRemovalWarning(true);
+      return;
+    }
+    void commitJudgeAssignments();
+  };
+
+  const handleAssignJudgeToRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!coverageAssignRoom || !roomAssignSelectedJudgeId || busyRoomAssign) return;
+    const judge = judges.find((j) => j.id === roomAssignSelectedJudgeId);
+    if (!judge) return;
+    setBusyRoomAssign(true);
+    try {
+      const nextRooms = Array.from(
+        new Set([...judge.assignedRooms, coverageAssignRoom.roomNo]),
+      );
+      await apiFetch(`/api/admin/judges/${judge.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ assignedRooms: nextRooms }),
+      });
+      onToastRef.current(
+        'success',
+        `Assigned ${judge.fullName} to Room ${coverageAssignRoom.roomNo}.`,
+      );
+      setCoverageAssignRoom(null);
+      setRoomAssignSelectedJudgeId('');
+      await load();
+    } catch (err) {
+      onToastRef.current('error', err instanceof Error ? err.message : 'Failed to assign judge.');
+    } finally {
+      setBusyRoomAssign(false);
+    }
+  };
+
+  const handleRemoveJudgeFromRoom = async () => {
+    if (!removeRoomJudgeTarget || busyRoomAssign) return;
+    setBusyRoomAssign(true);
+    try {
+      const { judge, roomNo } = removeRoomJudgeTarget;
+      const nextRooms = judge.assignedRooms.filter(
+        (r) => r.trim().toUpperCase() !== roomNo.trim().toUpperCase(),
+      );
+      await apiFetch(`/api/admin/judges/${judge.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ assignedRooms: nextRooms }),
+      });
+      onToastRef.current('success', `Removed ${judge.fullName} from Room ${roomNo}.`);
+      setRemoveRoomJudgeTarget(null);
+      await load();
+    } catch (err) {
+      onToastRef.current('error', err instanceof Error ? err.message : 'Failed to remove judge.');
+    } finally {
+      setBusyRoomAssign(false);
     }
   };
 
@@ -504,42 +603,35 @@ export const AdminJudges: React.FC<{
     setBusyDelete(true);
     try {
       await apiFetch(`/api/admin/judges/${confirmJudge.id}`, { method: 'DELETE' });
-      onToast('success', `Removed judge ${confirmJudge.fullName}.`);
+      onToastRef.current('success', `Removed judge ${confirmJudge.fullName}.`);
       setConfirmJudge(null);
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not remove judge');
+      onToastRef.current('error', err instanceof Error ? err.message : 'Could not remove judge');
     } finally {
       setBusyDelete(false);
     }
   };
 
-  const [exportingMarks, setExportingMarks] = useState(false);
-
   const exportMarks = async () => {
     if (exportingMarks) return;
     setExportingMarks(true);
-    const source = hasMarksFilters ? filteredMarks : rankedRows;
     try {
-      await exportToExcel(
-        source.map((r) => ({
-          OfficialRank: r.officialRank ?? '—',
-          TeamCode: r.teamCode,
-          TeamName: r.teamName,
-          ProjectTitle: r.projectTitle,
-          Department: r.department,
-          Section: r.section,
-          RoomNo: r.roomNo,
-          Evaluations: r.evalCount,
-          AverageScore: r.evalCount > 0 ? r.avgScore : 'Pending',
-          OutOf: r.maxTotal,
-        })),
-        'Marks',
-        hasMarksFilters ? 'Innovnexus_Marks_Filtered.xlsx' : 'Innovnexus_Marks_Summary.xlsx',
+      await exportEvaluationResultsExcel(
+        {
+          rows: hasMarksFilters ? filteredMarks : rankedRows,
+          submissions,
+          judgeProgress,
+          criteria,
+          roundName: evaluationConfig.roundName,
+        },
+        hasMarksFilters
+          ? 'Innovnexus_Evaluation_Results_Filtered.xlsx'
+          : 'Innovnexus_Evaluation_Results.xlsx',
       );
-      onToast('success', `Exported ${source.length} team evaluation row(s).`);
+      onToastRef.current('success', 'Exported 4-sheet Innovnexus evaluation workbook.');
     } catch {
-      onToast('error', 'Failed to export marks Excel file.');
+      onToastRef.current('error', 'Failed to export evaluation results Excel file.');
     } finally {
       setExportingMarks(false);
     }
@@ -584,8 +676,8 @@ export const AdminJudges: React.FC<{
     <div className="space-y-6">
       <AdminPageHeader
         title="Judges & Evaluations"
-        description="Manage judge accounts, verify room coverage, track scoring progress, and review official project rankings."
-        badge={<Badge variant="accent" className="font-mono">{evaluationPct}% Evaluated</Badge>}
+        description="Manage judges, room coverage, evaluation criteria, progress monitoring, and official rankings."
+        badge={<Badge variant="accent" className="font-mono">{evaluationPct}% Progress</Badge>}
         actions={
           <>
             <Button
@@ -597,7 +689,7 @@ export const AdminJudges: React.FC<{
               onClick={() => {
                 setTemplateBusy(true);
                 void downloadJudgeImportTemplate()
-                  .catch(() => onToast('error', 'Failed to download judge template.'))
+                  .catch(() => onToastRef.current('error', 'Failed to download judge template.'))
                   .finally(() => setTemplateBusy(false));
               }}
             >
@@ -627,7 +719,7 @@ export const AdminJudges: React.FC<{
               onClick={() => void exportMarks()}
             >
               {!exportingMarks && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
-              {exportingMarks ? 'Preparing Excel...' : 'Export Marks'}
+              {exportingMarks ? 'Preparing Excel...' : 'Export Results'}
             </Button>
             <Button size="sm" variant="primary" onClick={openAddJudge}>
               <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -642,26 +734,23 @@ export const AdminJudges: React.FC<{
         <AdminStatCard
           label="Registered Judges"
           value={judges.length}
-          sub={`${accountsCreatedCount} accounts created · ${disabledJudgesCount} disabled`}
+          sub={`${accountsCreatedCount} active accounts · ${disabledJudgesCount} disabled`}
           icon={ClipboardCheck}
           onClick={() => setSubTab('judges')}
         />
         <AdminStatCard
-          label="Evaluated Teams"
-          value={evaluatedTeamsCount}
-          sub={`of ${rankedRows.length} teams (${evaluationPct}%) · ${totalSubmissions} eval(s)`}
+          label="Submitted Evaluations"
+          value={totalSubmissions}
+          sub={`of ${evalSummary?.expectedEvaluations ?? totalSubmissions} expected (${evaluationPct}%)`}
           icon={CheckCircle2}
-          onClick={() => setSubTab('marks')}
+          onClick={() => setSubTab('progress')}
         />
         <AdminStatCard
-          label="Awaiting Evaluation"
-          value={Math.max(0, rankedRows.length - evaluatedTeamsCount)}
-          sub="Teams without scores yet"
+          label="Teams Evaluated"
+          value={evaluatedTeamsCount}
+          sub={`${evalSummary?.teamsAwaitingEvaluation ?? 0} awaiting · ${evalSummary?.savedDrafts ?? 0} drafts`}
           icon={ClipboardList}
-          onClick={() => {
-            setSubTab('marks');
-            setMarksStatus('PENDING');
-          }}
+          onClick={() => setSubTab('marks')}
         />
         <AdminStatCard
           label="Rooms Without Judges"
@@ -675,12 +764,14 @@ export const AdminJudges: React.FC<{
       {/* Sub-navigation */}
       <div className="overflow-x-auto">
         <TabGroup
-          ariaLabel="Judges and marks sections"
+          ariaLabel="Judges and evaluation modules"
           activeId={subTab}
           onChange={(id) => setSubTab(id as JudgesSubTab)}
           tabs={[
             { id: 'judges', label: `Judges (${judges.length})` },
             { id: 'coverage', label: `Room Coverage (${rooms.length})` },
+            { id: 'criteria', label: `Evaluation Criteria (${criteria.filter((c) => c.isActive !== false).length})` },
+            { id: 'progress', label: 'Evaluation Progress' },
             { id: 'marks', label: `Marks & Rankings (${rankedRows.length})` },
           ]}
         />
@@ -775,14 +866,15 @@ export const AdminJudges: React.FC<{
                         ) : (
                           j.assignedRooms.map((rm) => (
                             <Badge key={rm} variant="accent" className="font-mono">
-                              {rm}
+                              Room {rm}
                             </Badge>
                           ))
                         )}
                       </div>
 
                       <p className="text-xs text-[var(--text-muted)] tabular-nums">
-                        Specific teams: {j.assignedTeamIds.length} · Submitted evaluations: {j.evalCount}
+                        Assigned teams: {j.assignedTeamCount ?? j.assignedTeamIds.length} · Submitted: {j.evalCount}
+                        {j.draftCount ? ` · Drafts: ${j.draftCount}` : ''}
                       </p>
                     </div>
 
@@ -846,18 +938,18 @@ export const AdminJudges: React.FC<{
             </Alert>
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {roomCoverage.map(({ room, assignedJudges, totalTeams, evaluatedInRoom }) => {
-              const needsJudge = totalTeams > 0 && assignedJudges.length === 0;
+            {backendRoomCoverage.map((cov) => {
+              const needsJudge = cov.teamsCount > 0 && cov.assignedJudges.length === 0;
               return (
-                <Card key={room.id} padding="md" className="space-y-3">
+                <Card key={cov.roomId} padding="md" className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono font-bold text-base text-[var(--text-primary)]">
-                          {room.roomNo}
+                          {cov.roomNo}
                         </span>
                         <Badge variant="neutral" className="font-mono">
-                          {totalTeams} team{totalTeams === 1 ? '' : 's'}
+                          {cov.teamsCount}/{cov.capacity} teams
                         </Badge>
                         {needsJudge && (
                           <Badge variant="warning">
@@ -867,32 +959,89 @@ export const AdminJudges: React.FC<{
                         )}
                       </div>
                       <p className="type-caption mt-0.5">
-                        {room.building} · {room.floor}
+                        {cov.building} · {cov.floor}
                       </p>
                     </div>
-                    <span className="text-xs font-mono text-[var(--text-muted)] tabular-nums">
-                      {evaluatedInRoom}/{totalTeams} scored
-                    </span>
+                    <div className="text-right text-xs font-mono text-[var(--text-muted)] tabular-nums">
+                      <p>
+                        {cov.submittedEvaluations}/{cov.expectedEvaluations} evals
+                      </p>
+                      <p>{cov.progressPct}%</p>
+                    </div>
                   </div>
 
                   <ProgressBar
-                    value={evaluatedInRoom}
-                    max={totalTeams}
-                    label={`${room.roomNo} evaluation completion`}
+                    value={cov.submittedEvaluations}
+                    max={Math.max(1, cov.expectedEvaluations)}
+                    label={`${cov.roomNo} evaluation completion`}
                   />
 
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {assignedJudges.length === 0 ? (
-                      <span className="text-xs text-[var(--text-subtle)]">
-                        No judges assigned to this room.
-                      </span>
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">
+                      Assigned Judges ({cov.assignedJudges.length})
+                    </p>
+                    {cov.assignedJudges.length === 0 ? (
+                      <p className="text-xs text-[var(--text-subtle)]">
+                        No judges assigned to this room yet.
+                      </p>
                     ) : (
-                      assignedJudges.map((j) => (
-                        <Badge key={j.id} variant="info">
-                          {j.fullName} ({j.evalCount} evals)
-                        </Badge>
-                      ))
+                      <div className="flex flex-wrap gap-1.5">
+                        {cov.assignedJudges.map((j) => {
+                          const fullJudge = judges.find((x) => x.id === j.id);
+                          return (
+                            <span
+                              key={j.id}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[var(--radius-sm)] text-xs bg-[var(--bg-canvas-subtle)] border border-[var(--border-default)]"
+                            >
+                              <span>
+                                {j.fullName}
+                                {fullJudge ? ` (${fullJudge.evalCount} evals)` : ''}
+                              </span>
+                              {fullJudge && (
+                                <button
+                                  type="button"
+                                  aria-label={`Remove ${j.fullName} from ${cov.roomNo}`}
+                                  onClick={() =>
+                                    setRemoveRoomJudgeTarget({ roomNo: cov.roomNo, judge: fullJudge })
+                                  }
+                                  className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer ml-0.5"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
                     )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={cov.teamsCount === 0}
+                      onClick={() => setCoverageRoomTeamsModal(cov)}
+                    >
+                      <Users className="w-3.5 h-3.5" aria-hidden="true" />
+                      View Allocated Teams ({cov.teamsCount})
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setCoverageAssignRoom(cov);
+                        const firstCandidate = judges.find(
+                          (j) =>
+                            j.isActive !== false &&
+                            !cov.assignedJudges.some((aj) => aj.id === j.id),
+                        );
+                        setRoomAssignSelectedJudgeId(firstCandidate?.id ?? '');
+                      }}
+                    >
+                      <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      Assign Judge
+                    </Button>
                   </div>
                 </Card>
               );
@@ -901,21 +1050,131 @@ export const AdminJudges: React.FC<{
         </div>
       )}
 
-      {/* SUBTAB 3: MARKS & RANKINGS */}
+      {/* SUBTAB 3: EVALUATION CRITERIA */}
+      {subTab === 'criteria' && (
+        <AdminCriteriaPanel
+          criteria={criteria}
+          evaluationConfig={evaluationConfig}
+          submittedCount={totalSubmissions}
+          onUpdated={(nextCriteria, nextConfig) => {
+            setCriteria(nextCriteria);
+            if (nextConfig) setEvaluationConfig(nextConfig);
+            void load();
+          }}
+          onToast={onToastRef.current}
+        />
+      )}
+
+      {/* SUBTAB 4: EVALUATION PROGRESS DASHBOARD */}
+      {subTab === 'progress' && (
+        <div className="space-y-5">
+          {evalSummary && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+              <AdminStatCard
+                label="Assigned / Active Judges"
+                value={evalSummary.assignedJudges}
+                sub={`of ${evalSummary.activeJudges} active judges`}
+                icon={Users}
+              />
+              <AdminStatCard
+                label="Teams Fully Evaluated"
+                value={evalSummary.fullyEvaluatedTeams}
+                sub={`of ${evalSummary.teamsRequiringEvaluation} needing eval (${evalSummary.partiallyEvaluatedTeams} partial)`}
+                icon={CheckCircle2}
+              />
+              <AdminStatCard
+                label="Submitted vs Expected"
+                value={evalSummary.submittedEvaluations}
+                sub={`Expected: ${evalSummary.expectedEvaluations} · Awaiting: ${evalSummary.teamsAwaitingEvaluation}`}
+                icon={BarChart3}
+              />
+              <AdminStatCard
+                label="Saved Drafts"
+                value={evalSummary.savedDrafts}
+                sub={`${evalSummary.overallProgressPct}% overall completion`}
+                icon={ClipboardList}
+              />
+            </div>
+          )}
+
+          <Card padding="md" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="type-heading-sm">Per-Judge Completion Tracking</h3>
+                <p className="type-body-sm">
+                  Tracks assigned teams vs official submissions and pending evaluations per judge.
+                </p>
+              </div>
+              <Badge variant="accent" className="font-mono">
+                {evaluationPct}% Overall
+              </Badge>
+            </div>
+
+            {judgeProgress.length === 0 ? (
+              <EmptyState
+                title="No Judges Registered"
+                description="Register judges and assign them to rooms to monitor live scoring progress."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left min-w-[740px]">
+                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-xs text-[var(--text-muted)]">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">Judge</th>
+                      <th className="py-2.5 px-3 font-semibold">Assigned Rooms</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Teams</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Submitted</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Drafts</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Pending</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Completion</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-default)]">
+                    {judgeProgress.map((jp) => (
+                      <tr key={jp.judgeId}>
+                        <td className="py-3 px-3">
+                          <p className="font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
+                          <p className="text-xs text-[var(--text-muted)]">{jp.organization}</p>
+                        </td>
+                        <td className="py-3 px-3 font-mono text-xs text-[var(--text-secondary)]">
+                          {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">{jp.assignedTeams}</td>
+                        <td className="py-3 px-3 text-right font-mono text-emerald-400">
+                          {jp.completedEvaluations}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono text-amber-300">
+                          {jp.draftEvaluations}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono">{jp.pendingEvaluations}</td>
+                        <td className="py-3 px-3 text-right font-mono font-semibold theme-accent-text">
+                          {jp.progressPct}%
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
+
+      {/* SUBTAB 5: MARKS & RANKINGS */}
       {subTab === 'marks' && (
         <div className="space-y-4">
           <Card padding="sm" className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-[var(--text-secondary)]">
-                Rubric: {formatCriteriaSummary(criteria)}
+                Rubric ({evaluationConfig.roundName}): {formatCriteriaSummary(criteria)}
               </span>
               <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                {evaluatedTeamsCount} / {rankedRows.length} teams evaluated ({evaluationPct}%)
+                {evaluatedTeamsCount} / {rankedRows.length} teams with official scores ({evaluationPct}% submission rate)
               </span>
             </div>
             <ProgressBar
-              value={evaluatedTeamsCount}
-              max={rankedRows.length}
+              value={totalSubmissions}
+              max={Math.max(1, evalSummary?.expectedEvaluations ?? rankedRows.length)}
               label="Evaluation progress"
             />
           </Card>
@@ -970,8 +1229,10 @@ export const AdminJudges: React.FC<{
                   className={selectClass}
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="EVALUATED">Evaluated Only</option>
-                  <option value="PENDING">Awaiting Score</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="PARTIALLY_EVALUATED">Partially Evaluated</option>
+                  <option value="NOT_STARTED">Not Started</option>
+                  <option value="UNASSIGNED">Unassigned</option>
                 </select>
               </>
             }
@@ -992,14 +1253,15 @@ export const AdminJudges: React.FC<{
           ) : (
             <>
               <div className="hidden md:block table-shell overflow-x-auto">
-                <table className="w-full text-[15px] text-left min-w-[820px]">
+                <table className="w-full text-[15px] text-left min-w-[900px]">
                   <thead className="table-head">
                     <tr>
                       <th className="px-5 py-4 font-semibold">Official Rank</th>
                       <th className="px-5 py-4 font-semibold">Team</th>
                       <th className="px-5 py-4 font-semibold">Project</th>
                       <th className="px-5 py-4 font-semibold">Room</th>
-                      <th className="px-5 py-4 font-semibold">Evaluations</th>
+                      <th className="px-5 py-4 font-semibold">Status</th>
+                      <th className="px-5 py-4 font-semibold">Judges</th>
                       <th className="px-5 py-4 font-semibold text-right">Avg Marks</th>
                       <th className="px-5 py-4 font-semibold text-right">Details</th>
                     </tr>
@@ -1025,20 +1287,31 @@ export const AdminJudges: React.FC<{
                             {r.teamCode} · {r.department}-{r.section}
                           </p>
                         </td>
-                        <td className="px-5 py-4 text-[var(--text-primary)] max-w-[240px] truncate">
+                        <td className="px-5 py-4 text-[var(--text-primary)] max-w-[220px] truncate">
                           {r.projectTitle}
                         </td>
                         <td className="px-5 py-4 font-mono text-sm theme-accent-text whitespace-nowrap">
                           {r.roomNo}
                         </td>
+                        <td className="px-5 py-4 whitespace-nowrap">
+                          {renderTeamEvalBadge(r.status)}
+                        </td>
                         <td className="px-5 py-4 text-sm font-mono tabular-nums text-[var(--text-secondary)]">
-                          {r.evalCount}
+                          {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount}
                         </td>
                         <td className="px-5 py-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                           {r.evalCount > 0 ? (
-                            <span className="text-[var(--text-heading)]">
-                              {r.avgScore} <span className="text-[var(--text-muted)] font-normal">/ {r.maxTotal}</span>
-                            </span>
+                            <div>
+                              <span className="text-[var(--text-heading)]">
+                                {r.avgScore}{' '}
+                                <span className="text-[var(--text-muted)] font-normal">/ {r.maxTotal}</span>
+                              </span>
+                              {r.avgPercentage !== undefined && (
+                                <p className="text-xs theme-accent-text font-normal">
+                                  {r.avgPercentage}%
+                                </p>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-sm font-sans font-normal text-[var(--text-muted)]">
                               Pending
@@ -1093,7 +1366,7 @@ export const AdminJudges: React.FC<{
                             </span>
                           </span>
                         ) : (
-                          <Badge variant="neutral">Pending</Badge>
+                          renderTeamEvalBadge(r.status)
                         )}
                       </div>
                     </div>
@@ -1102,7 +1375,7 @@ export const AdminJudges: React.FC<{
                     </p>
                     <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
                       <span className="text-xs text-[var(--text-subtle)] tabular-nums">
-                        {r.evalCount} evaluation{r.evalCount === 1 ? '' : 's'}
+                        {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount} judges
                       </span>
                       <Button
                         size="sm"
@@ -1130,7 +1403,7 @@ export const AdminJudges: React.FC<{
         </div>
       )}
 
-      {/* Add / Edit Judge Modal (NO password field — self-service /judge/signup) */}
+      {/* Add / Edit Judge Modal */}
       <Modal
         open={addOpen}
         onClose={() => !busyAdd && setAddOpen(false)}
@@ -1214,7 +1487,7 @@ export const AdminJudges: React.FC<{
               value={jForm.assignedRooms}
               onChange={(e) => setJForm({ ...jForm, assignedRooms: e.target.value })}
               className={inputClass}
-              placeholder="C-101, C-102"
+              placeholder="A-412, C-102"
             />
           </Field>
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
@@ -1311,6 +1584,13 @@ export const AdminJudges: React.FC<{
         maxWidth="max-w-lg"
       >
         <div className="space-y-5">
+          {confirmRemovalWarning && (
+            <Alert variant="warning">
+              <strong className="block font-semibold mb-0.5">Confirm Room Unassignment</strong>
+              {assignJudge?.fullName} already has {assignJudge?.evalCount} submitted evaluation(s).
+              Historical submissions remain preserved, while pending room queue visibility will update. Click &quot;Confirm Save&quot; to proceed.
+            </Alert>
+          )}
           <div>
             <p className="type-label mb-2">Assigned Rooms</p>
             {rooms.length === 0 ? (
@@ -1324,13 +1604,14 @@ export const AdminJudges: React.FC<{
                       key={r.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() =>
+                      onClick={() => {
+                        setConfirmRemovalWarning(false);
                         setSelectedRooms((prev) =>
                           prev.includes(r.roomNo)
                             ? prev.filter((x) => x !== r.roomNo)
                             : [...prev, r.roomNo],
-                        )
-                      }
+                        );
+                      }}
                       className={`min-h-[34px] px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-mono border cursor-pointer transition-colors ${
                         active
                           ? 'theme-accent-soft border'
@@ -1395,68 +1676,133 @@ export const AdminJudges: React.FC<{
             <Button variant="secondary" onClick={() => setAssignJudge(null)} disabled={busyAssign}>
               Cancel
             </Button>
-            <Button variant="primary" loading={busyAssign} onClick={() => void handleSaveAssign()}>
-              {busyAssign ? 'Saving...' : 'Save Assignments'}
+            <Button variant="primary" loading={busyAssign} onClick={handleSaveAssign}>
+              {busyAssign ? 'Saving...' : confirmRemovalWarning ? 'Confirm Save' : 'Save Assignments'}
             </Button>
           </div>
         </div>
       </Modal>
 
-      {/* Detailed Evaluation View */}
+      {/* View Allocated Teams in Room Modal */}
       <Modal
-        open={Boolean(detailRow)}
-        onClose={() => setDetailRow(null)}
-        title={detailRow ? `${detailRow.teamName} — Evaluation Breakdown` : 'Evaluation Breakdown'}
+        open={Boolean(coverageRoomTeamsModal)}
+        onClose={() => setCoverageRoomTeamsModal(null)}
+        title={coverageRoomTeamsModal ? `Room ${coverageRoomTeamsModal.roomNo} — Allocated Teams` : 'Room Teams'}
         subtitle={
-          detailRow
-            ? `${detailRow.teamCode} · ${detailRow.projectTitle} · Room ${detailRow.roomNo}`
+          coverageRoomTeamsModal
+            ? `${coverageRoomTeamsModal.building} · ${coverageRoomTeamsModal.teamsCount} team(s) placed`
             : undefined
         }
-        maxWidth="max-w-xl"
+        maxWidth="max-w-lg"
       >
-        {detailRow && (
-          <div className="space-y-4">
-            <div className="p-4 rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] flex items-center justify-between gap-4">
-              <div>
-                <p className="type-caption">Average Score</p>
-                <p className="type-stat text-2xl">
-                  {detailRow.avgScore}{' '}
-                  <span className="text-sm font-normal text-[var(--text-muted)]">
-                    / {detailRow.maxTotal}
-                  </span>
-                </p>
-              </div>
-              <div className="text-right">
-                <p className="type-caption">Official Rank</p>
-                <p className="font-mono text-lg font-bold theme-accent-text">
-                  {detailRow.officialRank !== null ? `#${detailRow.officialRank}` : '—'}
-                </p>
-              </div>
-            </div>
-
-            <div className="space-y-2.5">
-              {detailRow.details.map((d, idx) => (
-                <div
-                  key={`${d.judgeName}-${idx}`}
-                  className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[var(--text-primary)]">
-                      {d.judgeName}
-                    </span>
-                    <Badge variant="accent" className="font-mono tabular-nums">
-                      {d.totalScore} / {d.maxTotal}
-                    </Badge>
+        {coverageRoomTeamsModal && (
+          <div className="space-y-3">
+            <div className="max-h-80 overflow-y-auto space-y-2">
+              {coverageRoomTeamsModal.teams.map((t) => {
+                const row = rankedRows.find((r) => r.teamId === t.id);
+                return (
+                  <div
+                    key={t.id}
+                    className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs theme-accent-text">{t.teamCode}</p>
+                      <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                        {t.projectTitle}
+                      </p>
+                      <p className="text-xs text-[var(--text-secondary)] truncate">{t.teamName}</p>
+                    </div>
+                    {renderTeamEvalBadge(row?.status)}
                   </div>
-                  <p className="type-body-sm">
-                    {d.comments ? d.comments : 'No written comments provided.'}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
+            </div>
+            <div className="flex justify-end pt-2 border-t border-[var(--border-subtle)]">
+              <Button variant="secondary" size="sm" onClick={() => setCoverageRoomTeamsModal(null)}>
+                Close
+              </Button>
             </div>
           </div>
         )}
       </Modal>
+
+      {/* Assign Judge to Specific Room Modal */}
+      <Modal
+        open={Boolean(coverageAssignRoom)}
+        onClose={() => !busyRoomAssign && setCoverageAssignRoom(null)}
+        title={
+          coverageAssignRoom ? `Assign Judge to Room ${coverageAssignRoom.roomNo}` : 'Assign Judge'
+        }
+        subtitle="Adding a judge automatically makes all teams in this room visible in their Judge Portal."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleAssignJudgeToRoom} className="space-y-4">
+          <Field label="Select Judge">
+            <select
+              required
+              value={roomAssignSelectedJudgeId}
+              onChange={(e) => setRoomAssignSelectedJudgeId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">Choose an active judge...</option>
+              {judges
+                .filter(
+                  (j) =>
+                    j.isActive !== false &&
+                    !coverageAssignRoom?.assignedJudges.some((aj) => aj.id === j.id),
+                )
+                .map((j) => (
+                  <option key={j.id} value={j.id}>
+                    {j.fullName} ({j.organization})
+                  </option>
+                ))}
+            </select>
+          </Field>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={busyRoomAssign}
+              onClick={() => setCoverageAssignRoom(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={!roomAssignSelectedJudgeId}
+              loading={busyRoomAssign}
+            >
+              Assign to Room
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Remove Judge from Room Confirmation */}
+      <ConfirmDialog
+        open={Boolean(removeRoomJudgeTarget)}
+        onClose={() => !busyRoomAssign && setRemoveRoomJudgeTarget(null)}
+        onConfirm={handleRemoveJudgeFromRoom}
+        busy={busyRoomAssign}
+        title={`Remove ${removeRoomJudgeTarget?.judge.fullName ?? 'Judge'} from Room ${removeRoomJudgeTarget?.roomNo ?? ''}?`}
+        description={
+          removeRoomJudgeTarget && removeRoomJudgeTarget.judge.evalCount > 0
+            ? `This judge has ${removeRoomJudgeTarget.judge.evalCount} submitted evaluation(s). Removing the room assignment hides unsubmitted teams in that room while preserving submitted records.`
+            : 'This judge will no longer see teams from this room unless reassigned.'
+        }
+        confirmLabel="Remove from Room"
+      />
+
+      {/* Detailed Evaluation View + Reopen Evaluation */}
+      <AdminEvaluationDetailModal
+        row={detailRow}
+        criteria={criteria}
+        onClose={() => setDetailRow(null)}
+        onReopened={load}
+        onToast={onToastRef.current}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmJudge)}

@@ -13,10 +13,22 @@ import {
 import { CircularLoader } from '../../ui/loaders/index.ts';
 import { computeLiveEvaluationSummary } from '../portalUtils.ts';
 
+export interface TeamMemberSummary {
+  id: string;
+  studentCode: string;
+  fullName: string;
+  department: string;
+  section: string;
+  isLeader: boolean;
+  present: boolean;
+}
+
 export interface AllocatedTeam extends Team {
   leaderName: string;
   memberCount: number;
   presentCount: number;
+  membersSummary?: TeamMemberSummary[];
+  evaluationStatus?: 'pending' | 'draft' | 'submitted';
   evaluation: Evaluation | null;
 }
 

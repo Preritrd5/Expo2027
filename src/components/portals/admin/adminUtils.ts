@@ -40,12 +40,55 @@ export interface AdminTeam extends Team {
 
 export interface AdminRoom extends Room {
   assignedCount: number;
+  remainingSlots?: number;
+  occupancyPct?: number;
+  assignedJudges?: Array<{ id: string; fullName: string; email: string; organization?: string }>;
+  assignedVolunteers?: Array<{ id: string; fullName: string; email: string }>;
   teams: Team[];
+}
+
+export interface AdminRoomsSummary {
+  totalRooms: number;
+  totalCapacity: number;
+  assignedTeams: number;
+  unassignedTeams: number;
+  remainingSlots: number;
+  occupancyPct: number;
 }
 
 export interface AdminJudge extends Judge {
   evalCount: number;
+  draftCount?: number;
+  assignedTeamCount?: number;
   accountStatus?: UserAccountStatus;
+}
+
+export interface EvalSubmissionDetail {
+  evaluationId?: string;
+  judgeId?: string;
+  judgeName: string;
+  judgeEmail?: string;
+  scores?: Record<string, number>;
+  totalScore: number;
+  maxTotal: number;
+  percentage?: number;
+  comments: string;
+  suggestions?: string;
+  submittedAt?: string;
+  revisionCount?: number;
+  criteriaSnapshot?: Array<{ id: string; name: string; maxMarks: number }>;
+  history?: Array<{
+    scores: Record<string, number>;
+    totalScore: number;
+    maxTotal: number;
+    percentage: number;
+    comments: string;
+    suggestions?: string;
+    submittedAt: string;
+    reopenedAt?: string;
+    reopenedBy?: string;
+    reopenReason?: string;
+  }>;
 }
 
 export interface EvalRow {
@@ -54,12 +97,92 @@ export interface EvalRow {
   teamName: string;
   projectTitle: string;
   department: string;
+  semester?: number;
   section: string;
+  subject?: string;
   roomNo: string;
   evalCount: number;
+  expectedJudges?: number;
+  completedJudges?: number;
+  submittedCount?: number;
+  draftCount?: number;
+  reopenedCount?: number;
+  status?: 'UNASSIGNED' | 'NOT_STARTED' | 'PARTIALLY_EVALUATED' | 'COMPLETED';
   avgScore: number;
   maxTotal: number;
-  details: Array<{ judgeName: string; totalScore: number; maxTotal: number; comments: string }>;
+  avgPercentage?: number;
+  officialRank?: number | null;
+  details: EvalSubmissionDetail[];
+}
+
+export interface AdminEvaluationSubmission {
+  evaluationId: string;
+  teamId: string;
+  teamCode: string;
+  teamName: string;
+  projectTitle: string;
+  department: string;
+  roomNo: string;
+  judgeId: string;
+  judgeName: string;
+  judgeEmail?: string;
+  status?: string;
+  scores: Record<string, number>;
+  totalScore: number;
+  maxTotal: number;
+  percentage: number;
+  comments: string;
+  suggestions: string;
+  submittedAt: string;
+  revisionCount: number;
+  criteriaSnapshot: Array<{ id: string; name: string; maxMarks: number }>;
+  history: NonNullable<EvalSubmissionDetail['history']>;
+}
+
+export interface AdminEvaluationsSummary {
+  totalJudges: number;
+  activeJudges: number;
+  assignedJudges: number;
+  totalTeams: number;
+  teamsRequiringEvaluation: number;
+  fullyEvaluatedTeams: number;
+  partiallyEvaluatedTeams: number;
+  teamsAwaitingEvaluation: number;
+  expectedEvaluations: number;
+  submittedEvaluations: number;
+  savedDrafts: number;
+  overallProgressPct: number;
+  uncoveredRooms: number;
+}
+
+export interface AdminRoomCoverageItem {
+  roomId: string;
+  roomNo: string;
+  building: string;
+  floor: string;
+  capacity: number;
+  teamsCount: number;
+  judgesCount: number;
+  teams: Array<{ id: string; teamCode: string; teamName: string; projectTitle: string }>;
+  assignedJudges: Array<{ id: string; fullName: string; email: string; organization?: string }>;
+  expectedEvaluations: number;
+  submittedEvaluations: number;
+  pendingEvaluations: number;
+  draftEvaluations?: number;
+  progressPct: number;
+}
+
+export interface AdminJudgeProgressItem {
+  judgeId: string;
+  judgeName: string;
+  organization: string;
+  assignedRooms: string[];
+  assignedTeams: number;
+  completedEvaluations: number;
+  pendingEvaluations: number;
+  draftEvaluations: number;
+  reopenedEvaluations?: number;
+  progressPct: number;
 }
 
 export interface RankedEvalRow extends EvalRow {
@@ -196,13 +319,37 @@ export function computeAttentionItems(overview: OverviewPayload): AttentionItem[
 }
 
 export function attachOfficialRanks(rows: EvalRow[]): RankedEvalRow[] {
-  let rankCounter = 0;
-  return rows.map((row) => {
-    if (row.evalCount > 0) {
-      rankCounter += 1;
-      return { ...row, officialRank: rankCounter };
+  const sorted = [...rows].sort((a, b) => {
+    if (b.evalCount > 0 && a.evalCount === 0) return 1;
+    if (a.evalCount > 0 && b.evalCount === 0) return -1;
+    if (a.evalCount === 0 && b.evalCount === 0) return a.teamCode.localeCompare(b.teamCode);
+    const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? (a.avgScore / a.maxTotal) * 100 : 0);
+    const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? (b.avgScore / b.maxTotal) * 100 : 0);
+    if (Math.abs(pctB - pctA) > 0.0001) return pctB - pctA;
+    if (Math.abs(b.avgScore - a.avgScore) > 0.0001) return b.avgScore - a.avgScore;
+    if (b.evalCount !== a.evalCount) return b.evalCount - a.evalCount;
+    return a.teamCode.localeCompare(b.teamCode);
+  });
+
+  let position = 0;
+  let lastScoreKey: string | null = null;
+  let lastRank = 0;
+
+  return sorted.map((row) => {
+    if (row.evalCount <= 0) {
+      return { ...row, officialRank: null };
     }
-    return { ...row, officialRank: null };
+    position += 1;
+    const pct =
+      row.avgPercentage ??
+      (row.maxTotal > 0 ? Math.round((row.avgScore / row.maxTotal) * 10000) / 100 : 0);
+    const scoreKey = `${pct.toFixed(2)}:${row.avgScore.toFixed(2)}`;
+    if (lastScoreKey === scoreKey) {
+      return { ...row, officialRank: lastRank };
+    }
+    lastScoreKey = scoreKey;
+    lastRank = position;
+    return { ...row, officialRank: lastRank };
   });
 }
 

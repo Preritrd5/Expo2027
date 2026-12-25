@@ -17,16 +17,24 @@ import {
   JUDGE_IMPORT_FILE_NAME,
   JUDGE_IMPORT_HEADERS,
   JUDGE_IMPORT_WORKSHEET_NAME,
+  ROOM_COLUMN_SPECS,
+  ROOM_IMPORT_FILE_NAME,
+  ROOM_IMPORT_HEADERS,
+  ROOM_IMPORT_WORKSHEET_NAME,
   VOLUNTEER_COLUMN_SPECS,
   VOLUNTEER_IMPORT_FILE_NAME,
   VOLUNTEER_IMPORT_HEADERS,
   VOLUNTEER_IMPORT_WORKSHEET_NAME,
   validateJudgeRows,
+  validateRoomRows,
   validateVolunteerRows,
   type JudgeImportAnalysis,
   type JudgeImportContext,
   type JudgeImportHeader,
   type RawGenericSheetRow,
+  type RoomImportAnalysis,
+  type RoomImportContext,
+  type RoomImportHeader,
   type SchemaColumnSpec,
   type VolunteerImportAnalysis,
   type VolunteerImportContext,
@@ -66,6 +74,255 @@ export async function exportToExcel(
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
   XLSX.writeFile(wb, fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`);
+}
+
+export interface EvaluationResultsWorkbookInput {
+  rows: Array<{
+    officialRank: number | null;
+    teamCode: string;
+    teamName: string;
+    projectTitle: string;
+    department: string;
+    section: string;
+    roomNo: string;
+    expectedJudges?: number;
+    completedJudges?: number;
+    evalCount: number;
+    avgScore: number;
+    maxTotal: number;
+    avgPercentage?: number;
+    status?: string;
+  }>;
+  submissions: Array<{
+    teamCode: string;
+    teamName: string;
+    projectTitle: string;
+    roomNo: string;
+    judgeName: string;
+    judgeEmail?: string;
+    status?: string;
+    scores: Record<string, number>;
+    totalScore: number;
+    maxTotal: number;
+    percentage: number;
+    submittedAt: string;
+    comments: string;
+    suggestions?: string;
+  }>;
+  judgeProgress: Array<{
+    judgeName: string;
+    organization: string;
+    assignedRooms: string[];
+    assignedTeams: number;
+    completedEvaluations: number;
+    draftEvaluations: number;
+    pendingEvaluations: number;
+    progressPct: number;
+  }>;
+  criteria: Array<{
+    id?: string;
+    sortOrder: number;
+    name: string;
+    description?: string;
+    maxMarks: number;
+    isActive?: boolean;
+    configVersion?: number;
+  }>;
+  roundName?: string;
+}
+
+function finalizeSheetLayout(
+  XLSX: typeof import('xlsx'),
+  rows: Array<Record<string, unknown>>,
+  headers: string[],
+) {
+  const safeRows = rows.map((row) => {
+    const out: Record<string, unknown> = {};
+    for (const h of headers) {
+      out[h] = sanitizeSpreadsheetCell(row[h] ?? '');
+    }
+    return out;
+  });
+  const ws = XLSX.utils.json_to_sheet(safeRows, { header: headers });
+  const lastCol = colIndexToLetters(Math.max(0, headers.length - 1));
+  const lastRow = Math.max(1, safeRows.length + 1);
+  ws['!autofilter'] = { ref: `A1:${lastCol}${lastRow}` };
+  (ws as Record<string, unknown>)['!views'] = [{ state: 'frozen', ySplit: 1 }];
+  ws['!cols'] = headers.map((h) => {
+    let maxLen = h.length;
+    for (const r of safeRows) {
+      const len = String(r[h] ?? '').length;
+      if (len > maxLen) maxLen = len;
+    }
+    return { wch: Math.min(48, Math.max(12, maxLen + 3)) };
+  });
+  return ws;
+}
+
+export async function buildEvaluationResultsWorkbook(
+  input: EvaluationResultsWorkbookInput,
+): Promise<Uint8Array> {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Team Rankings (official submitted evaluations only)
+  const rankingHeaders = [
+    'Official Rank',
+    'Team Code',
+    'Team Name',
+    'Project Title',
+    'Department',
+    'Section',
+    'Assigned Room',
+    'Assigned Judges',
+    'Completed Judges',
+    'Pending Judges',
+    'Average Score',
+    'Max Total',
+    'Percentage (%)',
+    'Evaluation Status',
+  ];
+  const rankingRows = input.rows.map((r) => {
+    const expected = r.expectedJudges ?? r.evalCount;
+    const completed = r.completedJudges ?? r.evalCount;
+    return {
+      'Official Rank': r.officialRank !== null ? r.officialRank : 'Pending',
+      'Team Code': r.teamCode,
+      'Team Name': r.teamName,
+      'Project Title': r.projectTitle,
+      Department: r.department,
+      Section: r.section,
+      'Assigned Room': r.roomNo,
+      'Assigned Judges': expected,
+      'Completed Judges': completed,
+      'Pending Judges': Math.max(0, expected - completed),
+      'Average Score': r.evalCount > 0 ? r.avgScore : 'Pending',
+      'Max Total': r.maxTotal,
+      'Percentage (%)':
+        r.evalCount > 0
+          ? r.avgPercentage ?? Math.round((r.avgScore / Math.max(1, r.maxTotal)) * 10000) / 100
+          : 'Pending',
+      'Evaluation Status': r.status ?? (r.evalCount > 0 ? 'COMPLETED' : 'NOT_STARTED'),
+    };
+  });
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, rankingRows, rankingHeaders),
+    'Team Rankings',
+  );
+
+  // Sheet 2: Judge-Wise Marks (official submitted evaluations only)
+  const sortedCriteria = [...input.criteria].sort((a, b) => a.sortOrder - b.sortOrder);
+  const critHeaders = sortedCriteria.map((c) => `${c.name} (${c.maxMarks})`);
+  const judgeHeaders = [
+    'Team Code',
+    'Team Name',
+    'Project Title',
+    'Room No',
+    'Judge Name',
+    'Judge Email',
+    ...critHeaders,
+    'Total Score',
+    'Max Total',
+    'Percentage (%)',
+    'Submitted At',
+    'Comments',
+    'Suggestions',
+  ];
+  const judgeRows = input.submissions
+    .filter((s) => (s.status ?? 'submitted') === 'submitted')
+    .map((s) => {
+      const row: Record<string, unknown> = {
+        'Team Code': s.teamCode,
+        'Team Name': s.teamName,
+        'Project Title': s.projectTitle,
+        'Room No': s.roomNo,
+        'Judge Name': s.judgeName,
+        'Judge Email': s.judgeEmail ?? '',
+        'Total Score': s.totalScore,
+        'Max Total': s.maxTotal,
+        'Percentage (%)': s.percentage,
+        'Submitted At': s.submittedAt,
+        Comments: s.comments || '',
+        Suggestions: s.suggestions || '',
+      };
+      sortedCriteria.forEach((c, idx) => {
+        const colName = critHeaders[idx];
+        row[colName] = c.id && s.scores[c.id] !== undefined ? s.scores[c.id] : '';
+      });
+      return row;
+    });
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, judgeRows, judgeHeaders),
+    'Judge-Wise Marks',
+  );
+
+  // Sheet 3: Evaluation Progress
+  const progressHeaders = [
+    'Judge Name',
+    'Organization',
+    'Assigned Rooms',
+    'Assigned Teams',
+    'Submitted',
+    'Saved Drafts',
+    'Pending',
+    'Completion (%)',
+  ];
+  const progressRows = input.judgeProgress.map((p) => ({
+    'Judge Name': p.judgeName,
+    Organization: p.organization,
+    'Assigned Rooms': p.assignedRooms.join(', ') || 'None',
+    'Assigned Teams': p.assignedTeams,
+    Submitted: p.completedEvaluations,
+    'Saved Drafts': p.draftEvaluations,
+    Pending: p.pendingEvaluations,
+    'Completion (%)': p.progressPct,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, progressRows, progressHeaders),
+    'Evaluation Progress',
+  );
+
+  // Sheet 4: Detailed Criteria
+  const criteriaHeaders = [
+    'Order',
+    'Criterion Name',
+    'Description',
+    'Max Marks',
+    'Status',
+    'Rubric Version',
+    'Evaluation Round',
+  ];
+  const criteriaRows = sortedCriteria.map((c) => ({
+    Order: c.sortOrder,
+    'Criterion Name': c.name,
+    Description: c.description || '',
+    'Max Marks': c.maxMarks,
+    Status: c.isActive === false ? 'Disabled' : 'Active',
+    'Rubric Version': c.configVersion ?? 1,
+    'Evaluation Round': input.roundName || 'Main Project Evaluation',
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, criteriaRows, criteriaHeaders),
+    'Detailed Criteria',
+  );
+
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+export async function exportEvaluationResultsExcel(
+  input: EvaluationResultsWorkbookInput,
+  fileName = 'Innovnexus_Evaluation_Results.xlsx',
+): Promise<void> {
+  const bytes = await buildEvaluationResultsWorkbook(input);
+  triggerXlsxDownload(
+    bytes,
+    fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`,
+  );
 }
 
 function escapeXml(value: string): string {
@@ -305,6 +562,30 @@ export async function downloadJudgeImportTemplate(): Promise<void> {
   await yieldPaint();
   const bytes = await generateJudgeImportTemplateBuffer();
   triggerXlsxDownload(bytes, JUDGE_IMPORT_FILE_NAME);
+}
+
+export async function generateRoomImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+  return buildFormattedTemplateBuffer({
+    worksheetName: ROOM_IMPORT_WORKSHEET_NAME,
+    headers: ROOM_IMPORT_HEADERS,
+    columnSpecs: ROOM_COLUMN_SPECS,
+    rowCapacity,
+    extraValidations: (lastRow) => [
+      `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Team Capacity" prompt="Enter maximum teams allowed (1 to 60)" errorTitle="Invalid Capacity" error="Team Capacity must be a whole number between 1 and 60." sqref="D2:D${lastRow}"><formula1>1</formula1><formula2>60</formula2></dataValidation>`,
+    ],
+  });
+}
+
+export async function downloadRoomImportTemplate(): Promise<void> {
+  await yieldPaint();
+  const bytes = await generateRoomImportTemplateBuffer();
+  triggerXlsxDownload(bytes, ROOM_IMPORT_FILE_NAME);
+}
+
+export interface ParsedRoomWorkbookResult {
+  fatalError: string | null;
+  rawRows: RawGenericSheetRow<RoomImportHeader>[];
+  analysis: RoomImportAnalysis | null;
 }
 
 export type ExcelParseStage = 'reading' | 'parsing' | 'validating';
@@ -630,6 +911,177 @@ export async function parseJudgesExcel(
   await yieldPaint();
   const buffer = await file.arrayBuffer();
   return parseJudgesExcelBuffer(buffer, onStage, existing);
+}
+
+export async function parseRoomsExcelBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: RoomImportContext,
+): Promise<ParsedRoomWorkbookResult> {
+  const res = await readGenericSheetBuffer<RoomImportHeader>(
+    buffer,
+    ROOM_IMPORT_WORKSHEET_NAME,
+    ROOM_IMPORT_FILE_NAME,
+    ROOM_IMPORT_HEADERS,
+    'room',
+    onStage,
+  );
+  if (res.fatalError) {
+    return { fatalError: res.fatalError, rawRows: [], analysis: null };
+  }
+  const analysis = validateRoomRows(res.rawRows, existing);
+  return { fatalError: null, rawRows: res.rawRows, analysis };
+}
+
+export async function parseRoomsExcel(
+  file: File,
+  onStage?: (stage: ExcelParseStage) => void,
+  existing?: RoomImportContext,
+): Promise<ParsedRoomWorkbookResult> {
+  if (!file.name.toLowerCase().endsWith('.xlsx')) {
+    return {
+      fatalError: 'Only .xlsx Excel workbooks are accepted. Use the official room template.',
+      rawRows: [],
+      analysis: null,
+    };
+  }
+  onStage?.('reading');
+  await yieldPaint();
+  const buffer = await file.arrayBuffer();
+  return parseRoomsExcelBuffer(buffer, onStage, existing);
+}
+
+export interface RoomAllocationWorkbookInput {
+  rooms: Array<{
+    roomNo: string;
+    building: string;
+    floor: string;
+    capacity: number;
+    assignedCount: number;
+    assignedJudges?: string[];
+    assignedVolunteers?: string[];
+    teams: Array<{
+      teamCode: string;
+      teamName: string;
+      projectTitle: string;
+      department: string;
+      semester?: number;
+      section: string;
+    }>;
+  }>;
+  unassigned: Array<{
+    teamCode: string;
+    teamName: string;
+    projectTitle: string;
+    department: string;
+    semester?: number;
+    section: string;
+  }>;
+}
+
+export async function buildRoomAllocationWorkbook(
+  input: RoomAllocationWorkbookInput,
+): Promise<Uint8Array> {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Rooms
+  const roomHeaders = [
+    'Room Number',
+    'Building',
+    'Floor',
+    'Team Capacity',
+    'Assigned Teams',
+    'Remaining Slots',
+    'Occupancy (%)',
+    'Assigned Judges',
+    'Assigned Volunteers',
+  ];
+  const roomRows = input.rooms.map((r) => {
+    const remaining = Math.max(0, r.capacity - r.assignedCount);
+    const pct = r.capacity > 0 ? Math.min(100, Math.round((r.assignedCount / r.capacity) * 100)) : 0;
+    return {
+      'Room Number': r.roomNo,
+      Building: r.building,
+      Floor: r.floor,
+      'Team Capacity': r.capacity,
+      'Assigned Teams': r.assignedCount,
+      'Remaining Slots': remaining,
+      'Occupancy (%)': pct,
+      'Assigned Judges': (r.assignedJudges ?? []).join(', ') || 'None',
+      'Assigned Volunteers': (r.assignedVolunteers ?? []).join(', ') || 'None',
+    };
+  });
+  XLSX.utils.book_append_sheet(wb, finalizeSheetLayout(XLSX, roomRows, roomHeaders), 'Rooms');
+
+  // Sheet 2: Team Allocation
+  const allocHeaders = [
+    'Team ID',
+    'Team Name',
+    'Project Title',
+    'Department',
+    'Semester',
+    'Section',
+    'Room Number',
+    'Building',
+    'Floor',
+  ];
+  const allocRows: Array<Record<string, unknown>> = [];
+  for (const r of input.rooms) {
+    for (const t of r.teams) {
+      allocRows.push({
+        'Team ID': t.teamCode,
+        'Team Name': t.teamName,
+        'Project Title': t.projectTitle,
+        Department: t.department,
+        Semester: t.semester ?? '',
+        Section: t.section,
+        'Room Number': r.roomNo,
+        Building: r.building,
+        Floor: r.floor,
+      });
+    }
+  }
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, allocRows, allocHeaders),
+    'Team Allocation',
+  );
+
+  // Sheet 3: Unassigned Teams
+  const unassignedHeaders = [
+    'Team ID',
+    'Team Name',
+    'Project Title',
+    'Department',
+    'Semester',
+    'Section',
+  ];
+  const unassignedRows = input.unassigned.map((t) => ({
+    'Team ID': t.teamCode,
+    'Team Name': t.teamName,
+    'Project Title': t.projectTitle,
+    Department: t.department,
+    Semester: t.semester ?? '',
+    Section: t.section,
+  }));
+  XLSX.utils.book_append_sheet(
+    wb,
+    finalizeSheetLayout(XLSX, unassignedRows, unassignedHeaders),
+    'Unassigned Teams',
+  );
+
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+export async function exportRoomAllocationExcel(
+  input: RoomAllocationWorkbookInput,
+  fileName = 'Innovnexus_Room_Allocation.xlsx',
+): Promise<void> {
+  await yieldPaint();
+  const bytes = await buildRoomAllocationWorkbook(input);
+  triggerXlsxDownload(bytes, fileName.endsWith('.xlsx') ? fileName : `${fileName}.xlsx`);
 }
 
 export function formatIssuesForDisplay(issues: ImportIssue[]): ImportIssue[] {

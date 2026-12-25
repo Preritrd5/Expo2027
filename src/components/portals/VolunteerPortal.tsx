@@ -13,7 +13,7 @@ import {
 import { apiFetch } from '../../lib/api.ts';
 import type { AttendancePdfRow } from '../../lib/pdfUtils.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
-import type { Team, TeamMember } from '../../shared/types.ts';
+import type { Room, Team, TeamMember } from '../../shared/types.ts';
 import {
   Alert,
   AnimatedNumber,
@@ -35,7 +35,7 @@ import { calcAttendancePercentage, getInitials, usePortalFocusSync } from './por
 import { AttendanceRecordsSection } from './volunteer/AttendanceRecordsSection.tsx';
 
 interface LoadedTeam {
-  team: Team & { leaderName: string };
+  team: Team & { leaderName: string; room?: Room | null };
   members: TeamMember[];
 }
 
@@ -596,6 +596,9 @@ export const VolunteerPortal: React.FC<{
                     </Badge>
                     <Badge variant="neutral" className="font-mono">
                       Room {loaded.team.roomNo || 'Pending'}
+                      {loaded.team.room
+                        ? ` · ${loaded.team.room.building}, ${loaded.team.room.floor}`
+                        : ''}
                     </Badge>
                     <Badge variant="success" className="font-mono tabular-nums">
                       {loadedPresentCount}/{loaded.members.length} Present

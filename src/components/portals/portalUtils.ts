@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { calculateEvaluation } from '../../shared/evaluationUtils.ts';
 import type { EvaluationCriterion } from '../../shared/types.ts';
 
 /**
@@ -46,6 +47,18 @@ export function getInitials(fullName?: string): string {
   const parts = clean.split(/\s+/).filter(Boolean);
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase();
+}
+
+export function formatDateTime(iso?: string): string {
+  if (!iso) return '—';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return iso;
+  return dt.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export function calcAttendancePercentage(present: number, total: number): number {
@@ -106,6 +119,7 @@ export interface CriterionScoreParseResult {
 export function parseCriterionScoreInput(
   raw: string,
   maxMarks: number,
+  allowDecimals = true,
 ): CriterionScoreParseResult {
   const trimmed = raw.trim();
   if (trimmed === '') {
@@ -121,7 +135,10 @@ export function parseCriterionScoreInput(
   if (num > maxMarks) {
     return { valid: false, value: null, error: `Maximum allowed is ${maxMarks}.` };
   }
-  return { valid: true, value: num, error: null };
+  if (!allowDecimals && !Number.isInteger(num)) {
+    return { valid: false, value: null, error: 'Whole numbers only.' };
+  }
+  return { valid: true, value: Math.round(num * 100) / 100, error: null };
 }
 
 export interface LiveEvaluationSummary {
@@ -138,40 +155,21 @@ export interface LiveEvaluationSummary {
 export function computeLiveEvaluationSummary(
   criteria: EvaluationCriterion[],
   draftScores: Record<string, string>,
+  allowDecimals = true,
 ): LiveEvaluationSummary {
-  let totalScore = 0;
-  let maxTotal = 0;
-  let completedCount = 0;
-  let hasErrors = false;
-  const criterionErrors: Record<string, string | null> = {};
-  const cleanScores: Record<string, number> = {};
-
-  for (const c of criteria) {
-    maxTotal += c.maxMarks;
-    const raw = draftScores[c.id] ?? '';
-    const parsed = parseCriterionScoreInput(raw, c.maxMarks);
-    criterionErrors[c.id] = parsed.error;
-    if (parsed.valid && parsed.value !== null) {
-      completedCount += 1;
-      totalScore += parsed.value;
-      cleanScores[c.id] = parsed.value;
-    } else {
-      hasErrors = true;
-    }
-  }
-
-  const roundedTotal = Math.round(totalScore * 100) / 100;
-  const percentage =
-    maxTotal > 0 ? Math.min(100, Math.round((roundedTotal / maxTotal) * 100)) : 0;
+  const calc = calculateEvaluation(criteria, draftScores, {
+    allowDecimals,
+    requireComplete: true,
+  });
 
   return {
-    totalScore: roundedTotal,
-    maxTotal,
-    completedCount,
-    remainingCount: Math.max(0, criteria.length - completedCount),
-    percentage,
-    hasErrors,
-    criterionErrors,
-    cleanScores,
+    totalScore: calc.totalAwarded,
+    maxTotal: calc.totalMaximum,
+    completedCount: calc.completedCriteria,
+    remainingCount: calc.remainingCriteria,
+    percentage: calc.percentage,
+    hasErrors: calc.hasErrors,
+    criterionErrors: calc.criterionErrors,
+    cleanScores: calc.cleanScores,
   };
 }

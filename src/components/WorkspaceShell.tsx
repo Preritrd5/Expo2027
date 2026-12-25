@@ -22,11 +22,15 @@ import {
   FolderKanban,
   QrCode,
   ClipboardList,
+  FileEdit,
+  CheckCircle2,
+  UserCircle,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { navigate, useNoIndexMeta } from '../lib/router.tsx';
+import { navigate, useNoIndexMeta, usePathname } from '../lib/router.tsx';
 import { ROLE_LABELS, type UserRole } from '../shared/types.ts';
 import type { AdminNavigationHint, AdminTab } from './portals/AdminPortal.tsx';
+import type { JudgeTab } from './portals/JudgePortal.tsx';
 import { getInitials } from './portals/portalUtils.ts';
 import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
 import {
@@ -98,9 +102,36 @@ const ROLE_SECTION_NAV: Record<
   ],
   judge: [
     { id: 'jdg-overview', label: 'Judge Overview', icon: LayoutDashboard },
-    { id: 'jdg-projects', label: 'Assigned Projects', icon: ClipboardCheck },
+    { id: 'jdg-evaluate', label: 'Evaluate Teams', icon: ClipboardCheck },
+    { id: 'jdg-drafts', label: 'Saved Drafts', icon: FileEdit },
+    { id: 'jdg-completed', label: 'Completed Evaluations', icon: CheckCircle2 },
+    { id: 'jdg-profile', label: 'Profile', icon: UserCircle },
   ],
 };
+
+const JUDGE_NAV_TO_TAB: Record<string, JudgeTab> = {
+  'jdg-overview': 'overview',
+  'jdg-evaluate': 'evaluate',
+  'jdg-drafts': 'drafts',
+  'jdg-completed': 'completed',
+  'jdg-profile': 'profile',
+};
+
+const JUDGE_TAB_TO_PATH: Record<JudgeTab, string> = {
+  overview: '/judge/dashboard',
+  evaluate: '/judge/evaluate',
+  drafts: '/judge/drafts',
+  completed: '/judge/completed',
+  profile: '/judge/profile',
+};
+
+function resolveJudgeTabFromPath(pathname: string): JudgeTab {
+  if (pathname === '/judge/evaluate') return 'evaluate';
+  if (pathname === '/judge/drafts') return 'drafts';
+  if (pathname === '/judge/completed') return 'completed';
+  if (pathname === '/judge/profile') return 'profile';
+  return 'overview';
+}
 
 const SIDEBAR_STORAGE_KEY = 'innovnexus-sidebar-collapsed';
 
@@ -161,10 +192,14 @@ let toastSeq = 1;
 
 export const WorkspaceShell: React.FC = () => {
   const { user, logout } = useAuth();
+  const pathname = usePathname();
   const reducedMotion = usePrefersReducedMotion();
 
   const [adminTab, setAdminTab] = useState<AdminTab>('overview');
   const [navigationHint, setNavigationHint] = useState<AdminNavigationHint | null>(null);
+  const [judgeSelectedTeamId, setJudgeSelectedTeamId] = useState<string | null>(null);
+  const [pendingJudgeTab, setPendingJudgeTab] = useState<JudgeTab | null>(null);
+  const judgeLeaveGuardRef = useRef<((targetTab: JudgeTab) => boolean) | null>(null);
   const [activeSectionId, setActiveSectionId] = useState<string>('');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -189,8 +224,8 @@ export const WorkspaceShell: React.FC = () => {
   useNoIndexMeta(user?.role === 'admin');
 
   const handleSignOut = () => {
-    const exitTarget = user?.role === 'admin' ? '/admin/login' : '/';
-    void logout();
+    const exitTarget = user?.role ? `/${user.role}/login` : '/';
+    void logout('local');
     navigate(exitTarget, { replace: true });
   };
 
@@ -282,18 +317,74 @@ export const WorkspaceShell: React.FC = () => {
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
+  const judgeTab = useMemo(() => resolveJudgeTabFromPath(pathname), [pathname]);
+
+  const navigateJudge = useCallback((tab: JudgeTab, teamId?: string | null) => {
+    if (judgeTab !== tab && judgeLeaveGuardRef.current && !judgeLeaveGuardRef.current(tab)) {
+      setDrawerOpen(false);
+      return;
+    }
+    if (teamId !== undefined) {
+      setJudgeSelectedTeamId(teamId);
+    }
+    setPendingJudgeTab(null);
+    setDrawerOpen(false);
+    const targetPath = JUDGE_TAB_TO_PATH[tab];
+    if (window.location.pathname !== targetPath) {
+      navigate(targetPath);
+    }
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [judgeTab]);
+
+  const forceNavigateJudge = useCallback((tab: JudgeTab, teamId?: string | null) => {
+    if (teamId !== undefined) {
+      setJudgeSelectedTeamId(teamId);
+    }
+    setPendingJudgeTab(null);
+    setDrawerOpen(false);
+    const targetPath = JUDGE_TAB_TO_PATH[tab];
+    if (window.location.pathname !== targetPath) {
+      navigate(targetPath);
+    }
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const registerJudgeLeaveGuard = useCallback(
+    (guard: ((targetTab: JudgeTab) => boolean) | null) => {
+      judgeLeaveGuardRef.current = guard;
+    },
+    [],
+  );
+
   if (!user) return null;
 
   const userInitials = getInitials(user.fullName);
   const portalLabel =
     user.role === 'admin' ? 'Admin Workspace' : `${ROLE_LABELS[user.role]} Portal`;
-  const activeNavId = user.role === 'admin' ? adminTab : activeSectionId;
+  const activeNavId =
+    user.role === 'admin'
+      ? adminTab
+      : user.role === 'judge'
+        ? `jdg-${judgeTab}`
+        : activeSectionId;
   const activeNavLabel =
     roleNavItems.find((n) => n.id === activeNavId)?.label ?? portalLabel;
 
   const handleNavSelect = (id: string) => {
     if (user.role === 'admin') {
       navigateAdmin(id as AdminTab);
+      return;
+    }
+    if (user.role === 'judge') {
+      const targetTab = JUDGE_NAV_TO_TAB[id];
+      if (targetTab) {
+        if (judgeTab !== targetTab && judgeLeaveGuardRef.current && !judgeLeaveGuardRef.current(targetTab)) {
+          setPendingJudgeTab(targetTab);
+          setDrawerOpen(false);
+          return;
+        }
+        navigateJudge(targetTab);
+      }
       return;
     }
     setActiveSectionId(id);
@@ -628,7 +719,19 @@ export const WorkspaceShell: React.FC = () => {
                 >
                   {user.role === 'student' && <StudentPortal onToast={notify} />}
                   {user.role === 'volunteer' && <VolunteerPortal onToast={notify} />}
-                  {user.role === 'judge' && <JudgePortal onToast={notify} />}
+                  {user.role === 'judge' && (
+                    <JudgePortal
+                      activeTab={judgeTab}
+                      requestedTeamId={judgeSelectedTeamId}
+                      pendingNavigationTab={pendingJudgeTab}
+                      onClearRequestedTeam={() => setJudgeSelectedTeamId(null)}
+                      onClearPendingNavigation={() => setPendingJudgeTab(null)}
+                      onNavigate={navigateJudge}
+                      onForceNavigate={forceNavigateJudge}
+                      onRegisterLeaveGuard={registerJudgeLeaveGuard}
+                      onToast={notify}
+                    />
+                  )}
                 </Suspense>
               </ErrorBoundary>
             )}

@@ -495,7 +495,7 @@ export const StudentPortal: React.FC<{
                 Room {team.roomNo}
               </Badge>
               <p className="text-sm text-[var(--text-muted)] truncate">
-                {team.room ? `${team.room.building}` : 'Room Assigned'}
+                {team.room ? `${team.room.building} · ${team.room.floor}` : 'Room Assigned'}
               </p>
             </>
           ) : (
