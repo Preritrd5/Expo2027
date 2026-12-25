@@ -119,15 +119,25 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
   process.env.INNOVNEXUS_TEST_MEMORY = '1';
 
   const { resetDbCacheForTests, ensureDbLoaded } = await import('../server/store.ts');
-  const { signToken, hashPassword, generateId } = await import('../server/auth.ts');
+  const { hashPassword, generateId } = await import('../server/auth.ts');
+  const { seedTestSupabaseUser, signInWithSupabasePassword } = await import('../server/services/supabaseAuth.ts');
+  const { bindTabSession } = await import('../server/services/sessionService.ts');
   const { createApp } = await import('../server/app.ts');
 
   resetDbCacheForTests();
   const db = await ensureDbLoaded();
 
   const adminId = generateId('usr');
+  const adminAuthId = await seedTestSupabaseUser({
+    email: 'admin@expo.edu',
+    password: 'AdminPass99!',
+    fullName: 'Chief Admin',
+    appUserId: adminId,
+  });
   db.users.push({
     id: adminId,
+    authUserId: adminAuthId,
+    authProvider: 'supabase',
     email: 'admin@expo.edu',
     passwordHash: hashPassword('AdminPass99!'),
     role: 'admin',
@@ -138,20 +148,24 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     accountStatus: 'activated',
     createdAt: new Date().toISOString(),
   });
-  const adminToken = signToken({
-    sub: adminId,
-    email: 'admin@expo.edu',
-    role: 'admin',
-    isDemo: false,
-  });
+  const adminLogin = await signInWithSupabasePassword('admin@expo.edu', 'AdminPass99!');
+  await bindTabSession({ sessionId: adminLogin.sessionId, userId: adminId, role: 'admin' });
+  const adminToken = adminLogin.accessToken;
 
   // Register Student Leader (Team 1), Volunteer, and Judge for cross-portal sync verification
   const stuUserId = generateId('usr');
   const volUserId = generateId('usr');
   const judgeUserId = generateId('usr');
+  const [stuAuthId, volAuthId, judgeAuthId] = await Promise.all([
+    seedTestSupabaseUser({ email: 'lead1@expo.edu', password: 'StudentPass99!', fullName: 'Leader 1', appUserId: stuUserId }),
+    seedTestSupabaseUser({ email: 'vol@expo.edu', password: 'VolPass99!', fullName: 'Desk Vol', appUserId: volUserId }),
+    seedTestSupabaseUser({ email: 'judge.room@expo.edu', password: 'JudgePass99!', fullName: 'Panel Judge', appUserId: judgeUserId }),
+  ]);
   db.users.push(
     {
       id: stuUserId,
+      authUserId: stuAuthId,
+      authProvider: 'supabase',
       email: 'lead1@expo.edu',
       passwordHash: hashPassword('StudentPass99!'),
       role: 'student',
@@ -164,6 +178,8 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     },
     {
       id: volUserId,
+      authUserId: volAuthId,
+      authProvider: 'supabase',
       email: 'vol@expo.edu',
       passwordHash: hashPassword('VolPass99!'),
       role: 'volunteer',
@@ -176,6 +192,8 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     },
     {
       id: judgeUserId,
+      authUserId: judgeAuthId,
+      authProvider: 'supabase',
       email: 'judge.room@expo.edu',
       passwordHash: hashPassword('JudgePass99!'),
       role: 'judge',
@@ -258,9 +276,19 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     });
   }
 
-  const stuToken = signToken({ sub: stuUserId, email: 'lead1@expo.edu', role: 'student', isDemo: false });
-  const volToken = signToken({ sub: volUserId, email: 'vol@expo.edu', role: 'volunteer', isDemo: false });
-  const judgeToken = signToken({ sub: judgeUserId, email: 'judge.room@expo.edu', role: 'judge', isDemo: false });
+  const [stuLogin, volLogin, judgeLogin] = await Promise.all([
+    signInWithSupabasePassword('lead1@expo.edu', 'StudentPass99!'),
+    signInWithSupabasePassword('vol@expo.edu', 'VolPass99!'),
+    signInWithSupabasePassword('judge.room@expo.edu', 'JudgePass99!'),
+  ]);
+  await Promise.all([
+    bindTabSession({ sessionId: stuLogin.sessionId, userId: stuUserId, role: 'student' }),
+    bindTabSession({ sessionId: volLogin.sessionId, userId: volUserId, role: 'volunteer' }),
+    bindTabSession({ sessionId: judgeLogin.sessionId, userId: judgeUserId, role: 'judge' }),
+  ]);
+  const stuToken = stuLogin.accessToken;
+  const volToken = volLogin.accessToken;
+  const judgeToken = judgeLogin.accessToken;
 
   const app = createApp();
   const srv = app.listen(0);

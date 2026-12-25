@@ -24,6 +24,9 @@ export type InvitationDeliveryStatus =
 
 export interface User {
   id: string;
+  authUserId?: string;
+  authProvider?: 'supabase' | 'legacy_pending' | 'demo';
+  migratedToSupabaseAt?: string;
   email: string;
   passwordHash: string;
   role: UserRole;

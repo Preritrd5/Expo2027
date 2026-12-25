@@ -1322,7 +1322,7 @@ export const AdminJudges: React.FC<{
                           <Button
                             size="sm"
                             variant="ghost"
-                            disabled={r.evalCount === 0}
+                            disabled={r.evalCount === 0 && (r.reopenedCount ?? 0) === 0}
                             onClick={() => setDetailRow(r)}
                           >
                             <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1380,7 +1380,7 @@ export const AdminJudges: React.FC<{
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={r.evalCount === 0}
+                        disabled={r.evalCount === 0 && (r.reopenedCount ?? 0) === 0}
                         onClick={() => setDetailRow(r)}
                       >
                         <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />

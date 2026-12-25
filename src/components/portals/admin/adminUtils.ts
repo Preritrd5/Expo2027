@@ -63,11 +63,32 @@ export interface AdminJudge extends Judge {
   accountStatus?: UserAccountStatus;
 }
 
+export interface EvalRevisionEntry {
+  revision?: number;
+  action?: 'submitted' | 'reopened' | 'resubmitted';
+  actorEmail?: string;
+  actorName?: string;
+  reason?: string;
+  scores: Record<string, number>;
+  totalScore: number;
+  maxTotal: number;
+  percentage: number;
+  remarks?: string;
+  comments?: string;
+  suggestions?: string;
+  timestamp?: string;
+  submittedAt?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenReason?: string;
+}
+
 export interface EvalSubmissionDetail {
   evaluationId?: string;
   judgeId?: string;
   judgeName: string;
   judgeEmail?: string;
+  status?: string;
   scores?: Record<string, number>;
   totalScore: number;
   maxTotal: number;
@@ -75,20 +96,12 @@ export interface EvalSubmissionDetail {
   comments: string;
   suggestions?: string;
   submittedAt?: string;
+  reopenedAt?: string;
+  reopenedBy?: string;
+  reopenedReason?: string;
   revisionCount?: number;
   criteriaSnapshot?: Array<{ id: string; name: string; maxMarks: number }>;
-  history?: Array<{
-    scores: Record<string, number>;
-    totalScore: number;
-    maxTotal: number;
-    percentage: number;
-    comments: string;
-    suggestions?: string;
-    submittedAt: string;
-    reopenedAt?: string;
-    reopenedBy?: string;
-    reopenReason?: string;
-  }>;
+  history?: EvalRevisionEntry[];
 }
 
 export interface EvalRow {
@@ -113,6 +126,7 @@ export interface EvalRow {
   avgPercentage?: number;
   officialRank?: number | null;
   details: EvalSubmissionDetail[];
+  reopenedDetails?: EvalSubmissionDetail[];
 }
 
 export interface AdminEvaluationSubmission {
@@ -263,6 +277,54 @@ export function calcRate(part: number, total: number): number {
 export function computeAttentionItems(overview: OverviewPayload): AttentionItem[] {
   const { stats } = overview;
   const items: AttentionItem[] = [];
+
+  if (stats.totalRooms === 0) {
+    items.push({
+      id: 'setup-rooms',
+      title: 'No expo rooms registered',
+      description: 'Add rooms manually or import the Rooms Excel template before team placement.',
+      count: 0,
+      severity: 'warning',
+      actionLabel: 'Add Rooms',
+      hint: { tab: 'rooms', openModal: 'add-room' },
+    });
+  }
+
+  if (stats.totalTeams === 0) {
+    items.push({
+      id: 'setup-teams',
+      title: 'No project teams registered yet',
+      description: 'Register teams manually or import the Team Registration workbook to begin the expo.',
+      count: 0,
+      severity: 'warning',
+      actionLabel: 'Add Team',
+      hint: { tab: 'teams', openModal: 'add-team' },
+    });
+  }
+
+  if (stats.totalJudges === 0) {
+    items.push({
+      id: 'setup-judges',
+      title: 'No judges assigned yet',
+      description: 'Register internal or external judges and assign them to expo rooms.',
+      count: 0,
+      severity: 'info',
+      actionLabel: 'Add Judge',
+      hint: { tab: 'judges', openModal: 'add-judge' },
+    });
+  }
+
+  if (stats.totalVolunteers === 0) {
+    items.push({
+      id: 'setup-volunteers',
+      title: 'No check-in volunteers registered',
+      description: 'Add volunteer accounts so the check-in desk can scan participant QR passes.',
+      count: 0,
+      severity: 'info',
+      actionLabel: 'Add Volunteer',
+      hint: { tab: 'volunteers', openModal: 'add-volunteer' },
+    });
+  }
 
   const unassignedTeams = Math.max(0, stats.totalTeams - stats.assignedTeams);
   if (unassignedTeams > 0) {

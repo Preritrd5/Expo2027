@@ -1,9 +1,14 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import { setAuthRuntimeHooks } from './auth.ts';
 import apiRoutes from './routes/apiRoutes.ts';
-import { ensureDbLoaded } from './store.ts';
+import { ensureDbLoaded, isAccountRoleOperational, resolveAppUserByAuthId } from './store.ts';
 
 export function createApp() {
+  setAuthRuntimeHooks({
+    resolveAppUserByAuthId,
+    validateAccountRole: isAccountRoleOperational,
+  });
   const app = express();
   app.set('trust proxy', 1);
 

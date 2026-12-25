@@ -98,7 +98,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
           credentials: 'same-origin',
-          body: JSON.stringify({ refreshToken }),
+          body: JSON.stringify({
+          refreshToken,
+          activeRole: tabSessionManager.readStoredSession()?.user?.role,
+        }),
         });
         if (epochAtStart !== authEpochRef.current) return null;
         if (!res.ok) {
@@ -109,7 +112,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (epochAtStart !== authEpochRef.current) return null;
         currentRefreshTokenRef.current = data.refreshToken ?? null;
         currentExpiresAtRef.current = data.expiresAt ?? null;
-        setAuthToken(data.token);
+        setAuthToken(data.token, data.user.role);
         tabSessionManager.saveSession({
           sid: data.sid ?? data.user.sid,
           token: data.token,
@@ -199,7 +202,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Hydrate ONLY this tab's own Bearer token & refresh lifecycle (never fallback to shared browser cookies)
       currentRefreshTokenRef.current = stored.refreshToken ?? null;
       currentExpiresAtRef.current = stored.expiresAt ?? null;
-      setAuthToken(stored.token);
+      setAuthToken(stored.token, stored.user.role);
 
       try {
         const me = await apiFetch<{ user: PublicUserSession }>('/api/auth/me');
@@ -259,7 +262,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Isolate tab session exclusively inside this tab's sessionStorage namespace
       currentRefreshTokenRef.current = res.refreshToken ?? null;
       currentExpiresAtRef.current = res.expiresAt ?? null;
-      setAuthToken(res.token);
+      setAuthToken(res.token, res.user.role);
       tabSessionManager.saveSession({
         sid: res.sid ?? res.user.sid,
         token: res.token,

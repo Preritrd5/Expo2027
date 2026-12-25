@@ -197,9 +197,60 @@ export const AdminEvaluationDetailModal: React.FC<{
                         </span>
                       ) : null}
                     </div>
+
+                    {d.history && d.history.length > 1 && (
+                      <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1.5">
+                        <p className="text-[11px] font-semibold text-[var(--text-muted)]">
+                          Audit Revision Trail ({d.history.length})
+                        </p>
+                        {d.history.map((h, hIdx) => (
+                          <div
+                            key={`${d.evaluationId}-h-${hIdx}`}
+                            className="text-[11px] text-[var(--text-secondary)] flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface)]"
+                          >
+                            <span>
+                              Rev #{h.revision ?? hIdx + 1}{' '}
+                              <strong className="uppercase">{h.action ?? 'submitted'}</strong>
+                              {h.reason || h.reopenReason ? ` — "${h.reason || h.reopenReason}"` : ''}
+                              {h.actorEmail ? ` by ${h.actorEmail}` : ''}
+                            </span>
+                            <span className="font-mono">
+                              {h.totalScore}/{h.maxTotal} · {formatDateTime(h.timestamp || h.submittedAt)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 );
               })}
+
+              {(row.reopenedDetails?.length ?? 0) > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                  <p className="type-overline text-[var(--status-warning-text)]">
+                    Reopened Evaluations Awaiting Resubmission ({row.reopenedDetails!.length})
+                  </p>
+                  {row.reopenedDetails!.map((rd, idx) => (
+                    <div
+                      key={rd.evaluationId ?? `reopened-${idx}`}
+                      className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-amber-400/40 space-y-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-[var(--text-heading)]">
+                          {rd.judgeName}
+                        </span>
+                        <Badge variant="warning">Reopened · Previous: {rd.totalScore}/{rd.maxTotal}</Badge>
+                      </div>
+                      {rd.reopenedReason && (
+                        <p className="text-[var(--text-secondary)]">
+                          <strong>Reason:</strong> {rd.reopenedReason}
+                          {rd.reopenedBy ? ` (${rd.reopenedBy})` : ''}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

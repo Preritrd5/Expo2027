@@ -21,6 +21,7 @@ import type {
 import { createSeedDatabase } from './seed.ts';
 import { generateId, hashPassword } from './auth.ts';
 import { resetAuthSessionsForTests } from './services/sessionService.ts';
+import { resetSupabaseAuthForTests } from './services/supabaseAuth.ts';
 
 export function getUserRoles(user: User): UserRole[] {
   const disabled = new Set(user.disabledRoles ?? []);
@@ -157,11 +158,23 @@ function isMemoryTestMode(): boolean {
 }
 
 let dbState: ExpoDatabase | null = null;
+let lastFetchedAt = 0;
+let inflightFetch: Promise<ExpoDatabase> | null = null;
 let saveChain: Promise<void> = Promise.resolve();
+let mutationQueue: Promise<unknown> = Promise.resolve();
+
+const MICRO_CACHE_TTL_MS = 400;
 
 export function resetDbCacheForTests(): void {
   dbState = null;
+  lastFetchedAt = 0;
+  inflightFetch = null;
   resetAuthSessionsForTests();
+  resetSupabaseAuthForTests();
+}
+
+export function invalidateDbCache(): void {
+  lastFetchedAt = 0;
 }
 
 function toIso(val: unknown): string {
@@ -235,6 +248,9 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
 
   const users: User[] = usersRes.rows.map((r) => ({
     id: r.id,
+    authUserId: r.auth_user_id ?? undefined,
+    authProvider: r.auth_provider ?? undefined,
+    migratedToSupabaseAt: toOptIso(r.migrated_to_supabase_at),
     email: r.email,
     passwordHash: r.password_hash,
     role: r.role,
@@ -500,16 +516,21 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
     if (db.users.length > 0) {
       await client.query(
         `INSERT INTO public.users (
-           id, email, password_hash, role, authorized_roles, disabled_roles,
+           id, auth_user_id, auth_provider, migrated_to_supabase_at,
+           email, password_hash, role, authorized_roles, disabled_roles,
            full_name, phone, email_verified, is_demo, is_active,
            account_status, invitation_status, invited_at, invitation_error, created_at
          )
          SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::jsonb[], $6::jsonb[],
-           $7::text[], $8::text[], $9::boolean[], $10::boolean[], $11::boolean[],
-           $12::text[], $13::text[], $14::timestamptz[], $15::text[], $16::timestamptz[]
+           $1::text[], $2::uuid[], $3::text[], $4::timestamptz[],
+           $5::text[], $6::text[], $7::text[], $8::jsonb[], $9::jsonb[],
+           $10::text[], $11::text[], $12::boolean[], $13::boolean[], $14::boolean[],
+           $15::text[], $16::text[], $17::timestamptz[], $18::text[], $19::timestamptz[]
          )
          ON CONFLICT (id) DO UPDATE SET
+           auth_user_id = EXCLUDED.auth_user_id,
+           auth_provider = EXCLUDED.auth_provider,
+           migrated_to_supabase_at = EXCLUDED.migrated_to_supabase_at,
            email = EXCLUDED.email,
            password_hash = EXCLUDED.password_hash,
            role = EXCLUDED.role,
@@ -526,6 +547,9 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
            invitation_error = EXCLUDED.invitation_error`,
         [
           db.users.map((u) => u.id),
+          db.users.map((u) => u.authUserId ?? null),
+          db.users.map((u) => u.authProvider ?? (u.isDemo ? 'demo' : u.authUserId ? 'supabase' : 'legacy_pending')),
+          db.users.map((u) => u.migratedToSupabaseAt ?? null),
           db.users.map((u) => u.email),
           db.users.map((u) => u.passwordHash),
           db.users.map((u) => u.role),
@@ -945,10 +969,42 @@ export async function ensureDbLoaded(forceRefresh = false): Promise<ExpoDatabase
 
   // Wait for any in-flight save before loading fresh Postgres state
   await saveChain;
-  if (!dbState || forceRefresh) {
-    dbState = await fetchDatabaseFromPostgres();
+
+  const isFresh = dbState !== null && Date.now() - lastFetchedAt < MICRO_CACHE_TTL_MS;
+  if (dbState && (!forceRefresh || isFresh)) {
+    return dbState;
   }
-  return dbState;
+
+  if (inflightFetch) {
+    return inflightFetch;
+  }
+
+  inflightFetch = fetchDatabaseFromPostgres()
+    .then((loaded) => {
+      dbState = loaded;
+      lastFetchedAt = Date.now();
+      return loaded;
+    })
+    .finally(() => {
+      inflightFetch = null;
+    });
+
+  return inflightFetch;
+}
+
+export async function runDbMutation<T>(fn: (db: ExpoDatabase) => Promise<T> | T): Promise<T> {
+  const run = mutationQueue.then(async () => {
+    if (!isMemoryTestMode()) {
+      lastFetchedAt = 0;
+    }
+    const db = await ensureDbLoaded(true);
+    return fn(db);
+  });
+  mutationQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
 export function getDb(): ExpoDatabase {
@@ -967,9 +1023,74 @@ export function saveDb(): Promise<void> {
   if (isMemoryTestMode()) return Promise.resolve();
 
   const snapshot = dbState;
-  const run = saveChain.then(() => persistDatabaseToPostgres(snapshot));
+  const run = saveChain
+    .then(() => persistDatabaseToPostgres(snapshot))
+    .then(() => {
+      lastFetchedAt = Date.now();
+    })
+    .catch((err) => {
+      lastFetchedAt = 0;
+      throw err;
+    });
   saveChain = run.catch(() => {});
   return run;
+}
+
+export function resolveAppUserByAuthId(authUserId: string): User | null {
+  if (!dbState || !authUserId) return null;
+  return (
+    dbState.users.find(
+      (u) => !u.isDemo && u.authUserId === authUserId,
+    ) ?? null
+  );
+}
+
+export function isAccountRoleOperational(
+  userId: string,
+  role: UserRole,
+): { ok: boolean; status?: number; error?: string } {
+  if (!dbState) {
+    return { ok: true };
+  }
+  const db = dbState;
+  const user = db.users.find((u) => u.id === userId);
+  if (!user || user.isDemo) {
+    return { ok: false, status: 401, error: 'Account unavailable or removed.' };
+  }
+  if (!user.isActive || user.accountStatus === 'disabled' || user.disabledRoles?.includes(role)) {
+    return { ok: false, status: 403, error: 'Portal access for this account has been disabled.' };
+  }
+  if (!userHasRole(user, role)) {
+    return { ok: false, status: 403, error: 'Access denied for this role.' };
+  }
+  const emailLower = user.email.trim().toLowerCase();
+  if (role === 'student') {
+    const member = db.members.find(
+      (m) => m.isLeader && (m.userId === user.id || m.email.toLowerCase() === emailLower),
+    );
+    const team = member ? db.teams.find((t) => t.id === member.teamId) : undefined;
+    if (!member || !team || team.isActive === false) {
+      return { ok: false, status: 403, error: 'Assigned student team record is unavailable.' };
+    }
+    if (team.studentAccessDisabled) {
+      return { ok: false, status: 403, error: 'Student portal access has been disabled.' };
+    }
+  } else if (role === 'volunteer') {
+    const vol = (db.volunteers ?? []).find(
+      (v) => v.userId === user.id || v.email.toLowerCase() === emailLower,
+    );
+    if (!vol || !vol.isActive) {
+      return { ok: false, status: 403, error: 'Volunteer portal access has been disabled or removed.' };
+    }
+  } else if (role === 'judge') {
+    const judge = db.judges.find(
+      (j) => j.userId === user.id || j.email.toLowerCase() === emailLower,
+    );
+    if (!judge || judge.isActive === false) {
+      return { ok: false, status: 403, error: 'Judge portal access has been disabled or removed.' };
+    }
+  }
+  return { ok: true };
 }
 
 export function buildPublicSession(

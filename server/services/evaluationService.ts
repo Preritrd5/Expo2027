@@ -615,7 +615,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         ? Number(((avgPercentage / 100) * referenceMax).toFixed(2))
         : 0;
 
-    const details = teamSubmitted.map((e) => {
+    const buildDetailItem = (e: Evaluation) => {
       const j = judgeById.get(e.judgeId);
       const pct =
         typeof e.percentage === 'number'
@@ -627,6 +627,8 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         evaluationId: e.id,
         judgeId: e.judgeId,
         judgeName: j?.fullName ?? 'Judge',
+        judgeEmail: j?.email,
+        status: e.status ?? 'submitted',
         totalScore: e.totalScore,
         maxTotal: e.maxTotal,
         percentage: pct,
@@ -634,10 +636,17 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         comments: e.comments,
         suggestions: e.suggestions ?? '',
         submittedAt: e.submittedAt ?? e.updatedAt,
+        reopenedAt: e.reopenedAt,
+        reopenedBy: e.reopenedBy,
+        reopenedReason: e.reopenedReason,
         revisionCount: e.revisionCount ?? 1,
         criteriaSnapshot: e.criteriaSnapshot ?? buildCriteriaSnapshot(activeCriteria),
+        history: e.history ?? [],
       };
-    });
+    };
+
+    const details = teamSubmitted.map(buildDetailItem);
+    const reopenedDetails = teamReopened.map(buildDetailItem);
 
     return {
       teamId: t.id,
@@ -660,6 +669,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       avgPercentage: avgPercentage ?? 0,
       status,
       details,
+      reopenedDetails,
     };
   });
 

@@ -3,6 +3,13 @@ import type { CertificateTemplateSettings, Team, TeamMember } from '../shared/ty
 import { generateQrDataUrl, triggerBlobDownload } from './qrUtils.ts';
 export { generateQrDataUrl, triggerBlobDownload };
 
+function detectJsPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
+  const lower = dataUrl.slice(0, 40).toLowerCase();
+  if (lower.includes('image/jpeg') || lower.includes('image/jpg')) return 'JPEG';
+  if (lower.includes('image/webp')) return 'WEBP';
+  return 'PNG';
+}
+
 export async function buildStudentCertificatePdf(
   student: TeamMember,
   team: Team,
@@ -15,7 +22,14 @@ export async function buildStudentCertificatePdf(
 
   if (settings.backgroundDataUrl) {
     try {
-      doc.addImage(settings.backgroundDataUrl, 'PNG', 0, 0, w, h);
+      doc.addImage(
+        settings.backgroundDataUrl,
+        detectJsPdfImageFormat(settings.backgroundDataUrl),
+        0,
+        0,
+        w,
+        h,
+      );
     } catch {
       drawFrame(doc, w, h, settings);
     }
@@ -26,12 +40,17 @@ export async function buildStudentCertificatePdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(2, 132, 199);
-  doc.text(settings.clubName.toUpperCase(), w / 2, 32, { align: 'center' });
+  doc.text(settings.clubName.toUpperCase(), w / 2, 29, { align: 'center' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(settings.eventName || 'Innovnexus Project Expo', w / 2, 35, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9);
   doc.setTextColor(71, 85, 105);
-  doc.text(settings.issuerLine, w / 2, 38, { align: 'center' });
+  doc.text(settings.issuerLine, w / 2, 40.5, { align: 'center' });
 
   doc.setFont('times', 'bold');
   doc.setFontSize(34);
@@ -82,7 +101,14 @@ export async function buildStudentCertificatePdf(
     const cx = startX + i * spacing;
     if (sig.signatureDataUrl) {
       try {
-        doc.addImage(sig.signatureDataUrl, 'PNG', cx - 18, 148, 36, 13);
+        doc.addImage(
+          sig.signatureDataUrl,
+          detectJsPdfImageFormat(sig.signatureDataUrl),
+          cx - 18,
+          148,
+          36,
+          13,
+        );
       } catch {
         // skip invalid image
       }

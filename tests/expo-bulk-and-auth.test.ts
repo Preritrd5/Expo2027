@@ -318,29 +318,37 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
   process.env.MAIL_WEBHOOK_URL = `http://127.0.0.1:${mailPort}`;
 
   const { resetDbCacheForTests, ensureDbLoaded } = await import('../server/store.ts');
-  const { signToken, hashPassword, generateId } = await import('../server/auth.ts');
+  const { hashPassword, generateId } = await import('../server/auth.ts');
+  const { seedTestSupabaseUser, signInWithSupabasePassword } = await import('../server/services/supabaseAuth.ts');
+  const { bindTabSession } = await import('../server/services/sessionService.ts');
   const { createApp } = await import('../server/app.ts');
 
   resetDbCacheForTests();
   const db = await ensureDbLoaded();
   const adminId = generateId('usr');
+  const adminAuthId = await seedTestSupabaseUser({
+    email: 'chief.admin@campus.edu',
+    password: 'AdminSecure99!',
+    fullName: 'Chief Admin',
+    appUserId: adminId,
+  });
   db.users.push({
     id: adminId,
+    authUserId: adminAuthId,
+    authProvider: 'supabase',
     email: 'chief.admin@campus.edu',
     passwordHash: hashPassword('AdminSecure99!'),
     role: 'admin',
+    authorizedRoles: ['admin'],
     fullName: 'Chief Admin',
     isActive: true,
     accountStatus: 'activated',
     createdAt: new Date().toISOString(),
   });
 
-  const adminToken = signToken({
-    sub: adminId,
-    email: 'chief.admin@campus.edu',
-    role: 'admin',
-    isDemo: false,
-  });
+  const adminLogin = await signInWithSupabasePassword('chief.admin@campus.edu', 'AdminSecure99!');
+  await bindTabSession({ sessionId: adminLogin.sessionId, userId: adminId, role: 'admin' });
+  const adminToken = adminLogin.accessToken;
 
   const app = createApp();
   const srv = app.listen(0);

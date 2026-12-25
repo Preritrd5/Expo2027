@@ -1,12 +1,18 @@
 // Tab-isolated runtime token manager (backed by per-tab sessionStorage via AuthContext/tabSession, never cookies or localStorage)
 let authToken: string | null = null;
+let activeRole: string | null = null;
 let refreshHandler: (() => Promise<string | null>) | null = null;
 let shouldProactiveRefreshHandler: (() => boolean) | null = null;
 let unauthorizedHandler: (() => void) | null = null;
 let activeAuthEpoch = 0;
 
-export function setAuthToken(token: string | null): void {
+export function setAuthToken(token: string | null, role?: string | null): void {
   authToken = token;
+  if (token === null) {
+    activeRole = null;
+  } else if (role !== undefined) {
+    activeRole = role;
+  }
 }
 
 export function getAuthToken(): string | null {
@@ -98,6 +104,9 @@ async function executeApiFetch<T = unknown>(
   if (authToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
+  if (authToken && activeRole && !headers.has('X-Active-Role')) {
+    headers.set('X-Active-Role', activeRole);
+  }
   if (rest.body && typeof rest.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -165,6 +174,9 @@ async function executeApiFetch<T = unknown>(
     if (newToken) {
       const retryHeaders = new Headers(rest.headers);
       retryHeaders.set('Authorization', `Bearer ${newToken}`);
+      if (activeRole) {
+        retryHeaders.set('X-Active-Role', activeRole);
+      }
       return executeApiFetch<T>(
         path,
         { ...options, headers: retryHeaders },

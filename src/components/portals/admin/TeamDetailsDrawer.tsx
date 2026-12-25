@@ -5,6 +5,7 @@ import {
   Edit2,
   KeyRound,
   MapPin,
+  Plus,
   QrCode,
   ShieldAlert,
   ShieldCheck,
@@ -12,7 +13,8 @@ import {
   Users,
   XCircle,
 } from 'lucide-react';
-import { Badge, Button, Modal } from '../../ui/Primitives.tsx';
+import { Badge, Button, Modal, inputClass } from '../../ui/Primitives.tsx';
+import type { TeamMember } from '../../../shared/types.ts';
 import { getAccountStatusDisplay, type AdminTeam } from './adminUtils.ts';
 
 export const TeamDetailsDrawer: React.FC<{
@@ -24,6 +26,16 @@ export const TeamDetailsDrawer: React.FC<{
   onRequestDelete: (team: AdminTeam) => void;
   onChangeLeader: (team: AdminTeam, memberId: string) => Promise<void>;
   onToggleLeaderAccess: (team: AdminTeam, enabled: boolean) => Promise<void>;
+  onAddMember?: (
+    team: AdminTeam,
+    draft: { studentCode: string; fullName: string; email: string; phone: string },
+  ) => Promise<boolean>;
+  onUpdateMember?: (
+    team: AdminTeam,
+    memberId: string,
+    patch: { studentCode: string; fullName: string; email: string; phone: string },
+  ) => Promise<boolean>;
+  onRemoveMember?: (team: AdminTeam, memberId: string) => Promise<boolean>;
   togglingCert: boolean;
 }> = ({
   team,
@@ -34,20 +46,36 @@ export const TeamDetailsDrawer: React.FC<{
   onRequestDelete,
   onChangeLeader,
   onToggleLeaderAccess,
+  onAddMember,
+  onUpdateMember,
+  onRemoveMember,
   togglingCert,
 }) => {
   const [selectedLeaderId, setSelectedLeaderId] = useState('');
   const [leaderActionBusy, setLeaderActionBusy] = useState<
     'change' | 'access' | null
   >(null);
+  const [addingMember, setAddingMember] = useState(false);
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [memberBusy, setMemberBusy] = useState(false);
+  const [memberForm, setMemberForm] = useState({
+    studentCode: '',
+    fullName: '',
+    email: '',
+    phone: '',
+  });
 
   useEffect(() => {
     if (team) {
       const currentLeader = team.members.find((m) => m.isLeader);
       setSelectedLeaderId(currentLeader?.id ?? team.leaderId ?? '');
       setLeaderActionBusy(null);
+      setAddingMember(false);
+      setEditingMemberId(null);
+      setMemberBusy(false);
+      setMemberForm({ studentCode: '', fullName: '', email: '', phone: '' });
     }
-  }, [team]);
+  }, [team?.id]);
 
   const currentLeader = team?.members.find((m) => m.isLeader);
   const invBadge = team
@@ -217,55 +245,236 @@ export const TeamDetailsDrawer: React.FC<{
 
           {/* Team Members */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <h4 className="type-card-title text-sm">Team Members ({team.members.length})</h4>
-              <span className="type-caption">Leader: {team.leaderName || '—'}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="type-card-title text-sm">Team Members ({team.members.length}/8)</h4>
+              <div className="flex items-center gap-2">
+                <span className="type-caption">Leader: {team.leaderName || '—'}</span>
+                {onAddMember && team.members.length < 8 && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={memberBusy}
+                    onClick={() => {
+                      setEditingMemberId(null);
+                      setMemberForm({ studentCode: '', fullName: '', email: '', phone: '' });
+                      setAddingMember((v) => !v);
+                    }}
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    {addingMember ? 'Cancel' : 'Add Participant'}
+                  </Button>
+                )}
+              </div>
             </div>
+
+            {addingMember && onAddMember && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (memberBusy) return;
+                  setMemberBusy(true);
+                  const ok = await onAddMember(team, memberForm);
+                  setMemberBusy(false);
+                  if (ok) {
+                    setAddingMember(false);
+                    setMemberForm({ studentCode: '', fullName: '', email: '', phone: '' });
+                  }
+                }}
+                className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] space-y-2.5"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    required
+                    value={memberForm.studentCode}
+                    onChange={(e) => setMemberForm({ ...memberForm, studentCode: e.target.value })}
+                    placeholder="SRN / Student ID"
+                    aria-label="New participant SRN"
+                    className={inputClass}
+                  />
+                  <input
+                    required
+                    value={memberForm.fullName}
+                    onChange={(e) => setMemberForm({ ...memberForm, fullName: e.target.value })}
+                    placeholder="Full Name"
+                    aria-label="New participant full name"
+                    className={inputClass}
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={memberForm.email}
+                    onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
+                    placeholder="Email Address"
+                    aria-label="New participant email"
+                    className={inputClass}
+                  />
+                  <input
+                    value={memberForm.phone}
+                    onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })}
+                    placeholder="Phone (optional)"
+                    aria-label="New participant phone"
+                    className={inputClass}
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={memberBusy}
+                    onClick={() => setAddingMember(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" variant="primary" loading={memberBusy}>
+                    Save Participant
+                  </Button>
+                </div>
+              </form>
+            )}
+
             <div className="space-y-2">
-              {team.members.map((m) => (
+              {team.members.map((m: TeamMember) => (
                 <div
                   key={m.id}
-                  className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] space-y-2"
                 >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-medium text-[var(--text-primary)]">
-                        {m.fullName}
-                      </span>
-                      <Badge variant={m.isLeader ? 'accent' : 'neutral'}>
-                        {m.isLeader ? 'Leader · Portal Access' : 'Participant'}
-                      </Badge>
+                  {editingMemberId === m.id && onUpdateMember ? (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        if (memberBusy) return;
+                        setMemberBusy(true);
+                        const ok = await onUpdateMember(team, m.id, memberForm);
+                        setMemberBusy(false);
+                        if (ok) setEditingMemberId(null);
+                      }}
+                      className="space-y-2"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <input
+                          required
+                          value={memberForm.studentCode}
+                          onChange={(e) => setMemberForm({ ...memberForm, studentCode: e.target.value })}
+                          aria-label={`Edit ${m.fullName} SRN`}
+                          className={inputClass}
+                        />
+                        <input
+                          required
+                          value={memberForm.fullName}
+                          onChange={(e) => setMemberForm({ ...memberForm, fullName: e.target.value })}
+                          aria-label={`Edit ${m.fullName} name`}
+                          className={inputClass}
+                        />
+                        <input
+                          type="email"
+                          required
+                          value={memberForm.email}
+                          onChange={(e) => setMemberForm({ ...memberForm, email: e.target.value })}
+                          aria-label={`Edit ${m.fullName} email`}
+                          className={inputClass}
+                        />
+                        <input
+                          value={memberForm.phone}
+                          onChange={(e) => setMemberForm({ ...memberForm, phone: e.target.value })}
+                          aria-label={`Edit ${m.fullName} phone`}
+                          placeholder="Phone"
+                          className={inputClass}
+                        />
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={memberBusy}
+                          onClick={() => setEditingMemberId(null)}
+                        >
+                          Cancel
+                        </Button>
+                        <Button type="submit" size="sm" variant="primary" loading={memberBusy}>
+                          Save Member
+                        </Button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium text-[var(--text-primary)]">
+                            {m.fullName}
+                          </span>
+                          <Badge variant={m.isLeader ? 'accent' : 'neutral'}>
+                            {m.isLeader ? 'Leader · Portal Access' : 'Participant'}
+                          </Badge>
+                        </div>
+                        <p className="type-mono-id text-[var(--text-muted)] truncate">
+                          {m.studentCode} · {m.email}
+                          {m.phone ? ` · ${m.phone}` : ''}
+                        </p>
+                        {m.present && (m.markedAt || m.markedBy) && (
+                          <p className="text-[11px] text-[var(--text-subtle)]">
+                            Checked in
+                            {m.markedAt
+                              ? ` at ${new Date(m.markedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}`
+                              : ''}
+                            {m.markedBy ? ` by ${m.markedBy}` : ''}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {m.present ? (
+                          <Badge variant="success">
+                            <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                            Present
+                          </Badge>
+                        ) : (
+                          <Badge variant="neutral">
+                            <XCircle className="w-3 h-3" aria-hidden="true" />
+                            Pending
+                          </Badge>
+                        )}
+                        {onUpdateMember && (
+                          <button
+                            type="button"
+                            disabled={memberBusy}
+                            aria-label={`Edit participant ${m.fullName}`}
+                            title="Edit participant"
+                            onClick={() => {
+                              setAddingMember(false);
+                              setEditingMemberId(m.id);
+                              setMemberForm({
+                                studentCode: m.studentCode,
+                                fullName: m.fullName,
+                                email: m.email,
+                                phone: m.phone || '',
+                              });
+                            }}
+                            className="min-w-[30px] min-h-[30px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-interactive)] cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                        {onRemoveMember && !m.isLeader && !m.present && team.members.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={memberBusy}
+                            aria-label={`Remove participant ${m.fullName}`}
+                            title="Remove participant"
+                            onClick={async () => {
+                              setMemberBusy(true);
+                              await onRemoveMember(team, m.id);
+                              setMemberBusy(false);
+                            }}
+                            className="min-w-[30px] min-h-[30px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <p className="type-mono-id text-[var(--text-muted)] truncate">
-                      {m.studentCode} · {m.email}
-                      {m.phone ? ` · ${m.phone}` : ''}
-                    </p>
-                    {m.present && (m.markedAt || m.markedBy) && (
-                      <p className="text-[11px] text-[var(--text-subtle)]">
-                        Checked in
-                        {m.markedAt
-                          ? ` at ${new Date(m.markedAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}`
-                          : ''}
-                        {m.markedBy ? ` by ${m.markedBy}` : ''}
-                      </p>
-                    )}
-                  </div>
-                  <div className="shrink-0">
-                    {m.present ? (
-                      <Badge variant="success">
-                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                        Present
-                      </Badge>
-                    ) : (
-                      <Badge variant="neutral">
-                        <XCircle className="w-3 h-3" aria-hidden="true" />
-                        Pending
-                      </Badge>
-                    )}
-                  </div>
+                  )}
                 </div>
               ))}
             </div>

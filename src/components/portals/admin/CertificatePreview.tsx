@@ -105,7 +105,7 @@ const CertificateSheet: React.FC<{
 
       {/* Certificate Typography Layout matching buildStudentCertificatePdf */}
       <div className="relative z-10 h-full flex flex-col justify-between px-[8%] py-[6.5%] text-center">
-        <div className="space-y-[1.2%]">
+        <div className="space-y-[1%]">
           <p
             className="uppercase font-bold tracking-[0.14em]"
             style={{ color: '#0284C7', fontSize: 'clamp(7px, 1.05vw, 11px)' }}
@@ -113,7 +113,13 @@ const CertificateSheet: React.FC<{
             {(settings.clubName || 'INNOVEDGE CLUB').toUpperCase()}
           </p>
           <p
-            style={{ color: '#475569', fontSize: 'clamp(6px, 0.9vw, 9.5px)' }}
+            className="font-semibold"
+            style={{ color: '#0F172A', fontSize: 'clamp(6.5px, 0.98vw, 10.5px)' }}
+          >
+            {settings.eventName || 'Innovnexus Project Expo'}
+          </p>
+          <p
+            style={{ color: '#475569', fontSize: 'clamp(6px, 0.85vw, 9px)' }}
           >
             {settings.issuerLine || 'Project Expo'}
           </p>

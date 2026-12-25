@@ -35,6 +35,8 @@ import { calcAttendancePercentage, getInitials, usePortalFocusSync } from './por
 import { AttendanceRecordsSection } from './volunteer/AttendanceRecordsSection.tsx';
 
 interface LoadedTeam {
+  matchedBy?: 'team' | 'student';
+  matchedStudentId?: string | null;
   team: Team & { leaderName: string; room?: Room | null };
   members: TeamMember[];
 }
@@ -182,7 +184,14 @@ export const VolunteerPortal: React.FC<{
       });
       if (epoch !== lookupEpochRef.current) return;
       setLoaded(res);
-      setSelectedIds(new Set(res.members.filter((m) => !m.present).map((m) => m.id)));
+      if (res.matchedBy === 'student' && res.matchedStudentId) {
+        const matchedMember = res.members.find((m) => m.id === res.matchedStudentId);
+        setSelectedIds(
+          matchedMember && !matchedMember.present ? new Set([matchedMember.id]) : new Set(),
+        );
+      } else {
+        setSelectedIds(new Set(res.members.filter((m) => !m.present).map((m) => m.id)));
+      }
       if (fromCamera) {
         setScannerState('idle');
       }
@@ -733,6 +742,9 @@ export const VolunteerPortal: React.FC<{
                               {m.fullName}
                             </p>
                             {m.isLeader && <Badge variant="accent">Leader</Badge>}
+                            {loaded.matchedStudentId === m.id && (
+                              <Badge variant="info">Scanned Pass</Badge>
+                            )}
                           </div>
                           <p className="type-mono-id text-[var(--text-muted)]">{m.studentCode}</p>
                         </div>

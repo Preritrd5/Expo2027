@@ -995,7 +995,7 @@ export const StudentPortal: React.FC<{
                 disabled={pwBusy}
                 autoComplete="new-password"
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (min 6)"
+                placeholder="New password (min 8 chars)"
                 aria-label="New password"
                 className={inputClass}
               />

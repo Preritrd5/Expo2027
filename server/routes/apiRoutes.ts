@@ -3,27 +3,43 @@ import { z } from 'zod';
 import {
   clearSessionCookie,
   generateId,
-  hashPassword,
   requireAuth,
   requireRole,
-  setSessionCookie,
-  signToken,
   verifyAdminPasscode,
-  verifyPassword,
-  verifyToken,
   type AuthedRequest,
 } from '../auth.ts';
 import {
-  issueSessionPair,
+  REFRESH_BINDING_TTL_MS,
+  bindTabSession,
+  getTabSessionBinding,
   revokeAllSessionsForUser,
   revokeSessionById,
   revokeUserRoleSessions,
-  rotateRefreshSession,
 } from '../services/sessionService.ts';
-import { buildPublicSession, getDb, saveDb, userHasRole } from '../store.ts';
+import {
+  SupabaseAuthError,
+  deleteSupabaseAuthUser,
+  extractSessionIdFromJwt,
+  provisionSupabaseAuthUser,
+  refreshSupabaseSession,
+  signInWithSupabasePassword,
+  signOutSupabaseSession,
+  updateSupabaseUserPassword,
+  verifySupabaseJwt,
+} from '../services/supabaseAuth.ts';
+import {
+  buildPublicSession,
+  getDb,
+  resolveAppUserByAuthId,
+  runDbMutation,
+  saveDb,
+  userHasRole,
+} from '../store.ts';
 import {
   AuthWorkflowError,
+  SUPABASE_AUTH_SENTINEL_HASH,
   createDirectAccount,
+  migrateLegacyUserToSupabase,
   requestPasswordRecovery,
   validateNewPasswordPolicy,
   verifyPasswordRecoveryOtp,
@@ -38,13 +54,18 @@ import {
 } from '../services/registrationService.ts';
 import {
   TeamCreationError,
+  addTeamMemberAtomic,
   computeRoleAccountStatus,
   createTeamsWithParticipants,
   ensureDatabaseShape,
   hashActivationToken,
   importedTeamsToDrafts,
+  invalidatePendingChallengesFor,
+  removeTeamMemberAtomic,
   replaceTeamLeader,
+  revokeUserRoleAuthorization,
   setTeamLeaderPortalAccess,
+  updateTeamMemberAtomic,
 } from '../services/teamService.ts';
 import {
   normalizeAssignedRooms,
@@ -233,10 +254,6 @@ router.post('/auth/login', async (req, res) => {
     res.status(403).json({ error: 'Portal access for this account has been disabled.' });
     return;
   }
-  if (!verifyPassword(parsed.data.password, user.passwordHash)) {
-    res.status(401).json({ error: 'Invalid email or password.' });
-    return;
-  }
   if (!userHasRole(user, targetRole)) {
     res.status(401).json({ error: 'Invalid credentials for this portal.' });
     return;
@@ -291,27 +308,47 @@ router.post('/auth/login', async (req, res) => {
     }
   }
 
-  const session = buildPublicSession(user.id, targetRole)!;
-  const pair = await issueSessionPair({
-    userId: user.id,
-    email: user.email,
-    role: targetRole,
-  });
-  // Clear any legacy shared browser cookie so independent tabs never share/overwrite sessions
-  clearSessionCookie(res, req);
-  res.json({
-    token: pair.token,
-    refreshToken: pair.refreshToken,
-    expiresAt: pair.expiresAt,
-    sid: pair.sid,
-    user: { ...session, sid: pair.sid },
-  });
+  try {
+    // Transparent credential migration for legacy custom-auth users on first Supabase login
+    if (!user.authUserId) {
+      await migrateLegacyUserToSupabase(user, parsed.data.password);
+    }
+    const tokens = await signInWithSupabasePassword(email, parsed.data.password);
+    if (tokens.authUserId !== user.authUserId) {
+      res.status(401).json({ error: 'Authentication identity mismatch.' });
+      return;
+    }
+    await bindTabSession({
+      sessionId: tokens.sessionId,
+      userId: user.id,
+      role: targetRole,
+      expiresAtMs: Date.now() + REFRESH_BINDING_TTL_MS,
+    });
+
+    const session = buildPublicSession(user.id, targetRole)!;
+    clearSessionCookie(res, req);
+    res.json({
+      token: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresAt: tokens.expiresAt,
+      sid: tokens.sessionId,
+      activeRole: targetRole,
+      user: { ...session, sid: tokens.sessionId },
+    });
+  } catch (err) {
+    if (err instanceof AuthWorkflowError || err instanceof SupabaseAuthError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(401).json({ error: 'Invalid email or password.' });
+  }
 });
 
 router.post('/auth/refresh', async (req, res) => {
   const parsed = z
     .object({
       refreshToken: z.string().min(10).max(4096),
+      activeRole: z.enum(['student', 'volunteer', 'judge', 'admin']).optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) {
@@ -320,19 +357,71 @@ router.post('/auth/refresh', async (req, res) => {
   }
   const db = getDb();
   try {
-    const rotated = await rotateRefreshSession(parsed.data.refreshToken, (userId, role) =>
-      resolveActivePublicSession(db, userId, role),
-    );
+    const refreshed = await refreshSupabaseSession(parsed.data.refreshToken);
+    const appUser = resolveAppUserByAuthId(refreshed.authUserId);
+    if (!appUser || appUser.isDemo) {
+      await signOutSupabaseSession({
+        accessToken: refreshed.accessToken,
+        authUserId: refreshed.authUserId,
+        scope: 'local',
+      });
+      res.status(403).json({ error: 'Portal access unavailable or unregistered.' });
+      return;
+    }
+
+    const binding = await getTabSessionBinding(refreshed.sessionId);
+    if (binding.found && !binding.active) {
+      await signOutSupabaseSession({
+        accessToken: refreshed.accessToken,
+        authUserId: refreshed.authUserId,
+        scope: 'local',
+      });
+      res.status(401).json({ error: 'Session expired or signed out.' });
+      return;
+    }
+
+    const headerRole = req.headers['x-active-role'];
+    const requestedRole =
+      parsed.data.activeRole ??
+      (typeof headerRole === 'string' &&
+      (headerRole === 'admin' ||
+        headerRole === 'student' ||
+        headerRole === 'volunteer' ||
+        headerRole === 'judge')
+        ? headerRole
+        : undefined);
+    const resolvedRole = binding.role ?? requestedRole ?? appUser.role;
+
+    const activeSession = resolveActivePublicSession(db, appUser.id, resolvedRole);
+    if (!activeSession) {
+      await revokeSessionById(refreshed.sessionId);
+      await signOutSupabaseSession({
+        accessToken: refreshed.accessToken,
+        authUserId: refreshed.authUserId,
+        scope: 'local',
+      });
+      res.status(403).json({ error: 'Portal access unavailable or disabled.' });
+      return;
+    }
+
+    await bindTabSession({
+      sessionId: refreshed.sessionId,
+      userId: appUser.id,
+      role: resolvedRole,
+      expiresAtMs: Date.now() + REFRESH_BINDING_TTL_MS,
+    });
+
     clearSessionCookie(res, req);
     res.json({
-      token: rotated.token,
-      refreshToken: rotated.refreshToken,
-      expiresAt: rotated.expiresAt,
-      sid: rotated.sid,
-      user: rotated.user,
+      token: refreshed.accessToken,
+      refreshToken: refreshed.refreshToken,
+      expiresAt: refreshed.expiresAt,
+      sid: refreshed.sessionId,
+      activeRole: resolvedRole,
+      user: { ...activeSession, sid: refreshed.sessionId },
     });
   } catch (err) {
-    if (err instanceof AuthWorkflowError) {
+    if (err instanceof AuthWorkflowError || err instanceof SupabaseAuthError) {
       res.status(err.status).json({ error: err.message });
       return;
     }
@@ -348,7 +437,6 @@ router.post('/auth/logout', async (req, res) => {
     })
     .safeParse(req.body ?? {});
   const scope = parsed.success ? parsed.data.scope : 'local';
-  const refreshToken = parsed.success ? parsed.data.refreshToken : undefined;
 
   const authHeader = req.headers.authorization;
   const bearerToken =
@@ -356,14 +444,18 @@ router.post('/auth/logout', async (req, res) => {
       ? authHeader.slice('Bearer '.length).trim()
       : null;
 
-  const accessPayload = bearerToken ? verifyToken(bearerToken) : null;
-  const refreshPayload = refreshToken ? verifyToken(refreshToken) : null;
-  const sid = accessPayload?.sid || refreshPayload?.sid;
-  const userId = accessPayload?.sub || refreshPayload?.sub;
+  const claims = bearerToken ? await verifySupabaseJwt(bearerToken).catch(() => null) : null;
+  const sid = claims?.sessionId || (bearerToken ? extractSessionIdFromJwt(bearerToken) : null);
+  const appUser = claims?.authUserId ? resolveAppUserByAuthId(claims.authUserId) : null;
 
   try {
-    if (scope === 'global' && userId) {
-      await revokeAllSessionsForUser(userId);
+    await signOutSupabaseSession({
+      accessToken: bearerToken,
+      authUserId: claims?.authUserId ?? appUser?.authUserId ?? null,
+      scope,
+    });
+    if (scope === 'global' && appUser) {
+      await revokeAllSessionsForUser(appUser.id);
     } else if (sid) {
       await revokeSessionById(sid);
     }
@@ -525,12 +617,34 @@ router.post('/auth/reset-password', async (req, res) => {
     return;
   }
 
-  user.passwordHash = hashPassword(parsed.data.password);
-  record.usedAt = new Date().toISOString();
-  await saveDb();
-  await revokeAllSessionsForUser(user.id);
-  clearSessionCookie(res, req);
-  res.json({ ok: true });
+  try {
+    if (user.authUserId) {
+      await updateSupabaseUserPassword(user.authUserId, parsed.data.password);
+    } else {
+      const provisioned = await provisionSupabaseAuthUser({
+        email: user.email,
+        password: parsed.data.password,
+        fullName: user.fullName,
+        appUserId: user.id,
+      });
+      user.authUserId = provisioned.authUserId;
+      user.authProvider = 'supabase';
+      user.migratedToSupabaseAt = new Date().toISOString();
+    }
+    user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+    record.usedAt = new Date().toISOString();
+    await saveDb();
+    await signOutSupabaseSession({ authUserId: user.authUserId, scope: 'global' });
+    await revokeAllSessionsForUser(user.id);
+    clearSessionCookie(res, req);
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof SupabaseAuthError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update password.' });
+  }
 });
 
 router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
@@ -553,13 +667,34 @@ router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res
   }
   const db = getDb();
   const user = db.users.find((u) => u.id === req.auth!.sub);
-  if (!user || !user.isActive || !verifyPassword(parsed.data.currentPassword, user.passwordHash)) {
-    res.status(401).json({ error: 'Current password is incorrect.' });
+  if (!user || !user.isActive || !user.authUserId) {
+    res.status(401).json({ error: 'Current password is incorrect or account unavailable.' });
     return;
   }
-  user.passwordHash = hashPassword(parsed.data.newPassword);
-  await saveDb();
-  res.json({ ok: true });
+  try {
+    const check = await signInWithSupabasePassword(user.email, parsed.data.currentPassword).catch(
+      () => null,
+    );
+    if (!check || check.authUserId !== user.authUserId) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    await signOutSupabaseSession({
+      accessToken: check.accessToken,
+      authUserId: check.authUserId,
+      scope: 'local',
+    });
+    await updateSupabaseUserPassword(user.authUserId, parsed.data.newPassword);
+    user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+    await saveDb();
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof SupabaseAuthError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update password.' });
+  }
 });
 
 router.post('/auth/claim-admin', async (req, res) => {
@@ -587,34 +722,72 @@ router.post('/auth/claim-admin', async (req, res) => {
   }
 
   const email = parsed.data.email.trim().toLowerCase();
-  if (db.users.some((u) => u.email.toLowerCase() === email)) {
+  if (db.users.some((u) => !u.isDemo && u.email.toLowerCase() === email)) {
     res.status(409).json({ error: 'Email already registered. Please sign in.' });
     return;
   }
-  const userId = generateId('usr');
-  db.users.push({
-    id: userId,
-    email,
-    passwordHash: hashPassword(parsed.data.password),
-    role: 'admin',
-    fullName: parsed.data.fullName.trim(),
-    isDemo: false,
-    isActive: true,
-    createdAt: new Date().toISOString(),
-  });
-  db.meta.adminClaimed = true;
-  await saveDb();
 
-  const session = buildPublicSession(userId)!;
-  const pair = await issueSessionPair({ userId, email, role: 'admin' });
-  clearSessionCookie(res, req);
-  res.status(201).json({
-    token: pair.token,
-    refreshToken: pair.refreshToken,
-    expiresAt: pair.expiresAt,
-    sid: pair.sid,
-    user: { ...session, sid: pair.sid },
-  });
+  const userId = generateId('usr');
+  const fullName = parsed.data.fullName.trim();
+  const nowIso = new Date().toISOString();
+  let authUserId: string | null = null;
+
+  try {
+    const provisioned = await provisionSupabaseAuthUser({
+      email,
+      password: parsed.data.password,
+      fullName,
+      appUserId: userId,
+    });
+    authUserId = provisioned.authUserId;
+
+    db.users.push({
+      id: userId,
+      authUserId,
+      authProvider: 'supabase',
+      migratedToSupabaseAt: nowIso,
+      email,
+      passwordHash: SUPABASE_AUTH_SENTINEL_HASH,
+      role: 'admin',
+      authorizedRoles: ['admin'],
+      fullName,
+      isDemo: false,
+      isActive: true,
+      accountStatus: 'activated',
+      createdAt: nowIso,
+    });
+    db.meta.adminClaimed = true;
+    await saveDb();
+
+    const tokens = await signInWithSupabasePassword(email, parsed.data.password);
+    await bindTabSession({
+      sessionId: tokens.sessionId,
+      userId,
+      role: 'admin',
+      expiresAtMs: Date.now() + REFRESH_BINDING_TTL_MS,
+    });
+
+    const session = buildPublicSession(userId, 'admin')!;
+    clearSessionCookie(res, req);
+    res.status(201).json({
+      token: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresAt: tokens.expiresAt,
+      sid: tokens.sessionId,
+      activeRole: 'admin',
+      user: { ...session, sid: tokens.sessionId },
+    });
+  } catch (err) {
+    if (authUserId) {
+      db.users = db.users.filter((u) => u.id !== userId);
+      await deleteSupabaseAuthUser(authUserId);
+    }
+    if (err instanceof SupabaseAuthError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not complete administrator setup.' });
+  }
 });
 
 router.post('/auth/demo-session', (_req, res) => {
@@ -770,18 +943,24 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
   const db = getDb();
   const raw = parsed.data.code.trim().toUpperCase();
 
+  let matchedStudentId: string | null = null;
   let team = db.teams.find(
     (t) =>
-      t.qrToken.toUpperCase() === raw ||
-      t.teamCode.toUpperCase() === raw ||
-      t.teamName.toUpperCase() === raw,
+      t.isActive !== false &&
+      (t.qrToken.toUpperCase() === raw ||
+        t.teamCode.toUpperCase() === raw ||
+        t.teamName.toUpperCase() === raw),
   );
   if (!team) {
     const student = db.members.find(
       (m) => m.qrToken.toUpperCase() === raw || m.studentCode.toUpperCase() === raw,
     );
     if (student) {
-      team = db.teams.find((t) => t.id === student.teamId);
+      const candidateTeam = db.teams.find((t) => t.id === student.teamId && t.isActive !== false);
+      if (candidateTeam) {
+        team = candidateTeam;
+        matchedStudentId = student.id;
+      }
     }
   }
   if (!team) {
@@ -795,6 +974,8 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
     ? db.rooms.find((r) => r.roomNo.toUpperCase() === canonicalRoom.toUpperCase()) ?? null
     : null;
   res.json({
+    matchedBy: matchedStudentId ? 'student' : 'team',
+    matchedStudentId,
     team: { ...team, roomNo: canonicalRoom, room: roomObj, leaderName: leader?.fullName ?? '' },
     members,
   });
@@ -803,7 +984,7 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
 router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 'admin'), async (req: AuthedRequest, res) => {
   if (!ensureVolunteerOperationalAccess(req, res)) return;
   const schema = z.object({
-    studentIds: z.array(z.string()).min(1).max(20),
+    studentIds: z.array(z.string().min(1)).min(1).max(20),
     present: z.boolean().default(true),
   });
   const parsed = schema.safeParse(req.body);
@@ -811,26 +992,38 @@ router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 
     res.status(400).json({ error: 'Select at least one team member.' });
     return;
   }
-  const db = getDb();
-  const actor = db.users.find((u) => u.id === req.auth!.sub)?.fullName || req.auth!.email;
-  const now = new Date().toISOString();
-  const ids = new Set(parsed.data.studentIds);
-  let updated = 0;
+  try {
+    const out = await runDbMutation(async (db) => {
+      const actor = db.users.find((u) => u.id === req.auth!.sub)?.fullName || req.auth!.email;
+      const now = new Date().toISOString();
+      const ids = new Set(parsed.data.studentIds);
+      const activeTeamIds = new Set(
+        db.teams.filter((t) => t.isActive !== false).map((t) => t.id),
+      );
+      let updated = 0;
 
-  for (const m of db.members) {
-    if (ids.has(m.id)) {
-      if (m.present !== parsed.data.present) {
-        m.present = parsed.data.present;
-        m.markedAt = parsed.data.present ? now : undefined;
-        m.markedBy = parsed.data.present ? actor : undefined;
-        updated += 1;
+      for (const m of db.members) {
+        if (ids.has(m.id) && activeTeamIds.has(m.teamId)) {
+          if (m.present !== parsed.data.present) {
+            m.present = parsed.data.present;
+            m.markedAt = parsed.data.present ? now : undefined;
+            m.markedBy = parsed.data.present ? actor : undefined;
+            updated += 1;
+          }
+        }
       }
-    }
+      if (updated > 0) {
+        await saveDb();
+      }
+      return {
+        updated,
+        members: db.members.filter((m) => ids.has(m.id) && activeTeamIds.has(m.teamId)),
+      };
+    });
+    res.json(out);
+  } catch {
+    res.status(500).json({ error: 'Could not update attendance.' });
   }
-  if (updated > 0) {
-    await saveDb();
-  }
-  res.json({ updated, members: db.members.filter((m) => ids.has(m.id)) });
 });
 
 router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
@@ -1095,32 +1288,51 @@ router.post('/admin/teams', requireAuth, requireRole('admin'), async (req, res) 
     res.status(400).json({ error: 'Please complete all team and student fields.' });
     return;
   }
-  const db = getDb();
   try {
-    const result = await createTeamsWithParticipants(
-      db,
-      [
-        {
-          teamName: parsed.data.teamName,
-          projectTitle: parsed.data.projectTitle,
-          projectDescription: parsed.data.projectDescription,
-          department: parsed.data.department,
-          semester: parsed.data.semester,
-          section: parsed.data.section,
-          subject: parsed.data.subject,
-          className: parsed.data.className,
-          roomNo: resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms),
-          members: parsed.data.members.map((m) => ({
-            studentCode: m.studentCode,
-            fullName: m.fullName,
-            email: m.email,
-            phone: m.phone,
-            isLeader: m.isLeader,
-          })),
-        },
-      ],
-      resolveAppOrigin(req),
-    );
+    const result = await runDbMutation(async (db) => {
+      const targetRoomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
+      if (targetRoomNo) {
+        const room = db.rooms.find(
+          (r) => r.isActive !== false && r.roomNo.trim().toUpperCase() === targetRoomNo,
+        );
+        if (!room) {
+          throw new TeamCreationError(`Room ${targetRoomNo} does not exist.`, 404);
+        }
+        const occupied = db.teams.filter(
+          (t) => t.isActive !== false && resolveCanonicalRoomNo(t.roomNo, db.rooms) === targetRoomNo,
+        ).length;
+        if (occupied >= room.capacity) {
+          throw new TeamCreationError(
+            `Room ${targetRoomNo} is at full capacity (${room.capacity}).`,
+            409,
+          );
+        }
+      }
+      return createTeamsWithParticipants(
+        db,
+        [
+          {
+            teamName: parsed.data.teamName,
+            projectTitle: parsed.data.projectTitle,
+            projectDescription: parsed.data.projectDescription,
+            department: parsed.data.department,
+            semester: parsed.data.semester,
+            section: parsed.data.section,
+            subject: parsed.data.subject,
+            className: parsed.data.className,
+            roomNo: targetRoomNo,
+            members: parsed.data.members.map((m) => ({
+              studentCode: m.studentCode,
+              fullName: m.fullName,
+              email: m.email,
+              phone: m.phone,
+              isLeader: m.isLeader,
+            })),
+          },
+        ],
+        resolveAppOrigin(req),
+      );
+    });
     res.status(201).json({
       team: result.teams[0],
       invitation: result.invitations[0] ?? null,
@@ -1151,36 +1363,66 @@ router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, 
     res.status(400).json({ error: 'Invalid team update payload.' });
     return;
   }
-  const db = getDb();
-  const team = db.teams.find((t) => t.id === req.params.id);
-  if (!team) {
-    res.status(404).json({ error: 'Team not found.' });
-    return;
-  }
-  if (parsed.data.teamName !== undefined) team.teamName = parsed.data.teamName.trim();
-  if (parsed.data.projectTitle !== undefined) team.projectTitle = parsed.data.projectTitle.trim();
-  if (parsed.data.projectDescription !== undefined) team.projectDescription = parsed.data.projectDescription.trim();
-  if (parsed.data.department !== undefined) team.department = parsed.data.department.trim().toUpperCase();
-  if (parsed.data.section !== undefined) team.section = parsed.data.section.trim().toUpperCase();
-  if (parsed.data.subject !== undefined) team.subject = parsed.data.subject.trim();
-  if (parsed.data.className !== undefined) team.className = parsed.data.className.trim();
-  if (parsed.data.roomNo !== undefined) {
-    team.roomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
-  }
-  if (parsed.data.certificateApproved !== undefined) {
-    team.certificateApproved = parsed.data.certificateApproved;
-    team.certificateApprovedAt = parsed.data.certificateApproved ? new Date().toISOString() : undefined;
-  }
+  try {
+    const team = await runDbMutation(async (db) => {
+      const targetTeam = db.teams.find((t) => t.id === req.params.id);
+      if (!targetTeam) {
+        throw new TeamCreationError('Team not found.', 404);
+      }
+      if (parsed.data.roomNo !== undefined) {
+        const nextRoomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
+        if (nextRoomNo) {
+          const room = db.rooms.find(
+            (r) => r.isActive !== false && r.roomNo.trim().toUpperCase() === nextRoomNo,
+          );
+          if (!room) {
+            throw new TeamCreationError(`Room ${nextRoomNo} does not exist.`, 404);
+          }
+          const occupied = db.teams.filter(
+            (t) =>
+              t.isActive !== false &&
+              t.id !== targetTeam.id &&
+              resolveCanonicalRoomNo(t.roomNo, db.rooms) === nextRoomNo,
+          ).length;
+          if (occupied >= room.capacity) {
+            throw new TeamCreationError(
+              `Room ${nextRoomNo} is at full capacity (${room.capacity}).`,
+              409,
+            );
+          }
+        }
+        targetTeam.roomNo = nextRoomNo;
+      }
+      if (parsed.data.teamName !== undefined) targetTeam.teamName = parsed.data.teamName.trim();
+      if (parsed.data.projectTitle !== undefined) targetTeam.projectTitle = parsed.data.projectTitle.trim();
+      if (parsed.data.projectDescription !== undefined) targetTeam.projectDescription = parsed.data.projectDescription.trim();
+      if (parsed.data.department !== undefined) targetTeam.department = parsed.data.department.trim().toUpperCase();
+      if (parsed.data.section !== undefined) targetTeam.section = parsed.data.section.trim().toUpperCase();
+      if (parsed.data.subject !== undefined) targetTeam.subject = parsed.data.subject.trim();
+      if (parsed.data.className !== undefined) targetTeam.className = parsed.data.className.trim();
+      if (parsed.data.certificateApproved !== undefined) {
+        targetTeam.certificateApproved = parsed.data.certificateApproved;
+        targetTeam.certificateApprovedAt = parsed.data.certificateApproved ? new Date().toISOString() : undefined;
+      }
 
-  // Keep member metadata synced with team section/dept/subject/class
-  for (const m of db.members.filter((x) => x.teamId === team.id)) {
-    m.department = team.department;
-    m.section = team.section;
-    m.subject = team.subject;
-    m.className = team.className;
+      // Keep member metadata synced with team section/dept/subject/class
+      for (const m of db.members.filter((x) => x.teamId === targetTeam.id)) {
+        m.department = targetTeam.department;
+        m.section = targetTeam.section;
+        m.subject = targetTeam.subject;
+        m.className = targetTeam.className;
+      }
+      await saveDb();
+      return targetTeam;
+    });
+    res.json({ team });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update team.' });
   }
-  await saveDb();
-  res.json({ team });
 });
 
 router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('admin'), async (req, res) => {
@@ -1202,27 +1444,128 @@ router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('adm
 });
 
 router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const db = getDb();
-  const idx = db.teams.findIndex((t) => t.id === req.params.id);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Team not found.' });
-    return;
-  }
-  const team = db.teams[idx];
-  const teamMembers = db.members.filter((m) => m.teamId === team.id);
-  const hasAttendance = teamMembers.some((m) => m.present);
-  const hasEvaluations = db.evaluations.some((e) => e.teamId === team.id);
-  if (hasAttendance || hasEvaluations || team.certificateApproved) {
-    res.status(409).json({
-      error:
-        'Cannot delete team with recorded attendance, submitted evaluations, or released certificates.',
+  try {
+    const revokeUserIds = await runDbMutation(async (db) => {
+      const idx = db.teams.findIndex((t) => t.id === req.params.id);
+      if (idx === -1) {
+        throw new TeamCreationError('Team not found.', 404);
+      }
+      const team = db.teams[idx];
+      const teamMembers = db.members.filter((m) => m.teamId === team.id);
+      const hasAttendance = teamMembers.some((m) => m.present);
+      const hasEvaluations = db.evaluations.some((e) => e.teamId === team.id);
+      if (hasAttendance || hasEvaluations || team.certificateApproved) {
+        throw new TeamCreationError(
+          'Cannot delete team with recorded attendance, submitted evaluations, or released certificates.',
+          409,
+        );
+      }
+      const toRevoke: string[] = [];
+      for (const m of teamMembers) {
+        if (m.isLeader) {
+          invalidatePendingChallengesFor(db, m.email, 'student', team.id);
+          const u =
+            (m.userId ? db.users.find((x) => x.id === m.userId) : undefined) ??
+            db.users.find((x) => !x.isDemo && x.email.toLowerCase() === m.email.toLowerCase());
+          if (u) {
+            const leadsOther = db.members.some(
+              (other) => other.teamId !== team.id && other.isLeader && (other.userId === u.id || other.email.toLowerCase() === u.email.toLowerCase()),
+            );
+            if (!leadsOther) {
+              revokeUserRoleAuthorization(db, u.id, 'student');
+              toRevoke.push(u.id);
+            }
+          }
+        }
+      }
+      db.teams.splice(idx, 1);
+      db.members = db.members.filter((m) => m.teamId !== team.id);
+      await saveDb();
+      return toRevoke;
     });
+    for (const uid of revokeUserIds) {
+      await revokeUserRoleSessions(uid, 'student');
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not delete team.' });
+  }
+});
+
+router.post('/admin/teams/:id/members', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      studentCode: z.string().trim().min(2).max(40),
+      fullName: z.string().trim().min(2).max(120),
+      email: z.string().trim().email().max(160),
+      phone: z.string().trim().max(40).optional().default(''),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide a valid SRN, full name, and email address.' });
     return;
   }
-  db.teams.splice(idx, 1);
-  db.members = db.members.filter((m) => m.teamId !== team.id);
-  await saveDb();
-  res.json({ ok: true });
+  try {
+    const member = await runDbMutation((db) =>
+      addTeamMemberAtomic(db, req.params.id, parsed.data),
+    );
+    res.status(201).json({ member });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not add team participant.' });
+  }
+});
+
+router.patch('/admin/teams/:id/members/:memberId', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      studentCode: z.string().trim().min(2).max(40).optional(),
+      fullName: z.string().trim().min(2).max(120).optional(),
+      email: z.string().trim().email().max(160).optional(),
+      phone: z.string().trim().max(40).optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide valid participant details.' });
+    return;
+  }
+  try {
+    const out = await runDbMutation((db) =>
+      updateTeamMemberAtomic(db, req.params.id, req.params.memberId, parsed.data),
+    );
+    if (out.previousLeaderUserId) {
+      await revokeUserRoleSessions(out.previousLeaderUserId, 'student');
+    }
+    res.json({ member: out.member });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update participant.' });
+  }
+});
+
+router.delete('/admin/teams/:id/members/:memberId', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    await runDbMutation((db) =>
+      removeTeamMemberAtomic(db, req.params.id, req.params.memberId),
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not remove participant.' });
+  }
 });
 
 router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async (req, res) => {
@@ -1307,6 +1650,11 @@ router.post('/admin/teams/:id/change-leader', requireAuth, requireRole('admin'),
     return;
   }
   const db = getDb();
+  const team = db.teams.find((t) => t.id === req.params.id);
+  const prevLeader = team
+    ? db.members.find((m) => m.teamId === team.id && m.isLeader)
+    : undefined;
+  const prevUserId = prevLeader?.userId;
   try {
     const out = await replaceTeamLeader(
       db,
@@ -1314,6 +1662,14 @@ router.post('/admin/teams/:id/change-leader', requireAuth, requireRole('admin'),
       parsed.data.memberId,
       resolveAppOrigin(req),
     );
+    if (prevUserId) {
+      const stillLeadsAnother = db.members.some(
+        (m) => m.isLeader && m.userId === prevUserId,
+      );
+      if (!stillLeadsAnother) {
+        await revokeUserRoleSessions(prevUserId, 'student');
+      }
+    }
     res.json(out);
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -1653,39 +2009,63 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
     res.status(400).json({ error: 'Invalid judge update.' });
     return;
   }
-  const db = getDb();
-  const judge = db.judges.find((j) => j.id === req.params.id);
-  if (!judge) {
-    res.status(404).json({ error: 'Judge not found.' });
-    return;
-  }
-  if (parsed.data.email !== undefined) {
-    const cleanEmail = normalizeEmail(parsed.data.email);
-    if (db.judges.some((j) => j.id !== judge.id && normalizeEmail(j.email) === cleanEmail)) {
-      res.status(409).json({ error: `Another judge already uses email "${cleanEmail}".` });
+  try {
+    const out = await runDbMutation(async (db) => {
+      const judge = db.judges.find((j) => j.id === req.params.id);
+      if (!judge) {
+        throw new TeamCreationError('Judge not found.', 404);
+      }
+      let revokeUserId: string | undefined;
+      if (parsed.data.email !== undefined) {
+        const cleanEmail = normalizeEmail(parsed.data.email);
+        if (db.judges.some((j) => j.id !== judge.id && normalizeEmail(j.email) === cleanEmail)) {
+          throw new TeamCreationError(`Another judge already uses email "${cleanEmail}".`, 409);
+        }
+        if (cleanEmail !== judge.email.toLowerCase()) {
+          if (judge.userId) {
+            revokeUserId = judge.userId;
+            revokeUserRoleAuthorization(db, judge.userId, 'judge');
+            judge.userId = undefined;
+          }
+          invalidatePendingChallengesFor(db, judge.email, 'judge');
+          const matchedUser = db.users.find(
+            (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && userHasRole(u, 'judge'),
+          );
+          if (matchedUser) judge.userId = matchedUser.id;
+        }
+        judge.email = cleanEmail;
+      }
+      if (parsed.data.fullName !== undefined) judge.fullName = normalizeText(parsed.data.fullName);
+      if (parsed.data.phone !== undefined) judge.phone = normalizePhone(parsed.data.phone);
+      if (parsed.data.designation !== undefined) judge.designation = normalizeText(parsed.data.designation);
+      if (parsed.data.organization !== undefined) judge.organization = normalizeText(parsed.data.organization);
+      if (parsed.data.department !== undefined) judge.department = normalizeText(parsed.data.department);
+      if (parsed.data.expertise !== undefined || parsed.data.specialization !== undefined) {
+        const exp = normalizeText(parsed.data.expertise ?? parsed.data.specialization ?? 'Project Evaluation');
+        judge.expertise = exp;
+        judge.specialization = exp;
+      }
+      if (parsed.data.assignedRooms) {
+        judge.assignedRooms = normalizeAssignedRooms(parsed.data.assignedRooms, db.rooms);
+      }
+      if (parsed.data.assignedTeamIds) {
+        judge.assignedTeamIds = parsed.data.assignedTeamIds;
+      }
+      judge.updatedAt = new Date().toISOString();
+      await saveDb();
+      return { judge: enrichAdminJudge(db, judge), revokeUserId };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'judge');
+    }
+    res.json({ judge: out.judge });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
-    judge.email = cleanEmail;
+    res.status(500).json({ error: 'Could not update judge.' });
   }
-  if (parsed.data.fullName !== undefined) judge.fullName = normalizeText(parsed.data.fullName);
-  if (parsed.data.phone !== undefined) judge.phone = normalizePhone(parsed.data.phone);
-  if (parsed.data.designation !== undefined) judge.designation = normalizeText(parsed.data.designation);
-  if (parsed.data.organization !== undefined) judge.organization = normalizeText(parsed.data.organization);
-  if (parsed.data.department !== undefined) judge.department = normalizeText(parsed.data.department);
-  if (parsed.data.expertise !== undefined || parsed.data.specialization !== undefined) {
-    const exp = normalizeText(parsed.data.expertise ?? parsed.data.specialization ?? 'Project Evaluation');
-    judge.expertise = exp;
-    judge.specialization = exp;
-  }
-  if (parsed.data.assignedRooms) {
-    judge.assignedRooms = normalizeAssignedRooms(parsed.data.assignedRooms, db.rooms);
-  }
-  if (parsed.data.assignedTeamIds) {
-    judge.assignedTeamIds = parsed.data.assignedTeamIds;
-  }
-  judge.updatedAt = new Date().toISOString();
-  await saveDb();
-  res.json({ judge: enrichAdminJudge(db, judge) });
 });
 
 router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), async (req, res) => {
@@ -1771,22 +2151,41 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), asyn
 });
 
 router.delete('/admin/judges/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const db = getDb();
-  const idx = db.judges.findIndex((j) => j.id === req.params.id);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Judge not found.' });
-    return;
-  }
-  const judge = db.judges[idx];
-  if (db.evaluations.some((e) => e.judgeId === judge.id)) {
-    res.status(409).json({
-      error: 'Cannot delete a judge who has submitted project evaluations. Disable judge access instead.',
+  try {
+    const revokeUserId = await runDbMutation(async (db) => {
+      const idx = db.judges.findIndex((j) => j.id === req.params.id);
+      if (idx === -1) {
+        throw new TeamCreationError('Judge not found.', 404);
+      }
+      const judge = db.judges[idx];
+      if (db.evaluations.some((e) => e.judgeId === judge.id)) {
+        throw new TeamCreationError(
+          'Cannot delete a judge who has submitted project evaluations. Disable judge access instead.',
+          409,
+        );
+      }
+      invalidatePendingChallengesFor(db, judge.email, 'judge');
+      const judgeUser =
+        (judge.userId ? db.users.find((u) => u.id === judge.userId) : undefined) ??
+        db.users.find((u) => !u.isDemo && u.email.toLowerCase() === judge.email.toLowerCase());
+      if (judgeUser) {
+        revokeUserRoleAuthorization(db, judgeUser.id, 'judge');
+      }
+      db.judges.splice(idx, 1);
+      await saveDb();
+      return judgeUser?.id;
     });
-    return;
+    if (revokeUserId) {
+      await revokeUserRoleSessions(revokeUserId, 'judge');
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not remove judge.' });
   }
-  db.judges.splice(idx, 1);
-  await saveDb();
-  res.json({ ok: true });
 });
 
 router.get('/admin/evaluations', requireAuth, requireRole('admin'), (_req, res) => {
@@ -1999,39 +2398,63 @@ router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), async (
     res.status(400).json({ error: 'Invalid volunteer update payload.' });
     return;
   }
-  const db = ensureDatabaseShape(getDb());
-  const vol = db.volunteers!.find((v) => v.id === req.params.id);
-  if (!vol) {
-    res.status(404).json({ error: 'Volunteer not found.' });
-    return;
-  }
-  if (parsed.data.email !== undefined) {
-    const cleanEmail = normalizeEmail(parsed.data.email);
-    if (db.volunteers!.some((v) => v.id !== vol.id && normalizeEmail(v.email) === cleanEmail)) {
-      res.status(409).json({ error: `Email "${cleanEmail}" is already registered.` });
+  try {
+    const out = await runDbMutation(async (db) => {
+      ensureDatabaseShape(db);
+      const vol = db.volunteers!.find((v) => v.id === req.params.id);
+      if (!vol) {
+        throw new TeamCreationError('Volunteer not found.', 404);
+      }
+      let revokeUserId: string | undefined;
+      if (parsed.data.email !== undefined) {
+        const cleanEmail = normalizeEmail(parsed.data.email);
+        if (db.volunteers!.some((v) => v.id !== vol.id && normalizeEmail(v.email) === cleanEmail)) {
+          throw new TeamCreationError(`Email "${cleanEmail}" is already registered.`, 409);
+        }
+        if (cleanEmail !== vol.email.toLowerCase()) {
+          if (vol.userId) {
+            revokeUserId = vol.userId;
+            revokeUserRoleAuthorization(db, vol.userId, 'volunteer');
+            vol.userId = undefined;
+          }
+          invalidatePendingChallengesFor(db, vol.email, 'volunteer');
+          const matchedUser = db.users.find(
+            (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && userHasRole(u, 'volunteer'),
+          );
+          if (matchedUser) vol.userId = matchedUser.id;
+        }
+        vol.email = cleanEmail;
+      }
+      if (parsed.data.srn !== undefined) {
+        const cleanSrn = normalizeSrn(parsed.data.srn);
+        if (db.volunteers!.some((v) => v.id !== vol.id && normalizeSrn(v.studentCode) === cleanSrn)) {
+          throw new TeamCreationError(`SRN "${cleanSrn}" is already registered.`, 409);
+        }
+        vol.studentCode = cleanSrn;
+      }
+      if (parsed.data.fullName !== undefined) vol.fullName = normalizeText(parsed.data.fullName);
+      if (parsed.data.phone !== undefined) vol.phone = normalizePhone(parsed.data.phone);
+      if (parsed.data.department !== undefined) vol.department = normalizeText(parsed.data.department).toUpperCase();
+      if (parsed.data.semester !== undefined) vol.semester = parsed.data.semester;
+      if (parsed.data.section !== undefined) vol.section = normalizeText(parsed.data.section).toUpperCase();
+      vol.className = vol.semester
+        ? generateClassName(vol.semester, vol.department, vol.section)
+        : `${vol.department}-${vol.section}`;
+      vol.updatedAt = new Date().toISOString();
+      await saveDb();
+      return { volunteer: vol, revokeUserId };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'volunteer');
+    }
+    res.json({ volunteer: out.volunteer });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
-    vol.email = cleanEmail;
+    res.status(500).json({ error: 'Could not update volunteer.' });
   }
-  if (parsed.data.srn !== undefined) {
-    const cleanSrn = normalizeSrn(parsed.data.srn);
-    if (db.volunteers!.some((v) => v.id !== vol.id && normalizeSrn(v.studentCode) === cleanSrn)) {
-      res.status(409).json({ error: `SRN "${cleanSrn}" is already registered.` });
-      return;
-    }
-    vol.studentCode = cleanSrn;
-  }
-  if (parsed.data.fullName !== undefined) vol.fullName = normalizeText(parsed.data.fullName);
-  if (parsed.data.phone !== undefined) vol.phone = normalizePhone(parsed.data.phone);
-  if (parsed.data.department !== undefined) vol.department = normalizeText(parsed.data.department).toUpperCase();
-  if (parsed.data.semester !== undefined) vol.semester = parsed.data.semester;
-  if (parsed.data.section !== undefined) vol.section = normalizeText(parsed.data.section).toUpperCase();
-  vol.className = vol.semester
-    ? generateClassName(vol.semester, vol.department, vol.section)
-    : `${vol.department}-${vol.section}`;
-  vol.updatedAt = new Date().toISOString();
-  await saveDb();
-  res.json({ volunteer: vol });
 });
 
 router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), async (req, res) => {
@@ -2122,30 +2545,49 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
 });
 
 router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), async (req, res) => {
-  const db = ensureDatabaseShape(getDb());
-  const idx = db.volunteers!.findIndex((v) => v.id === req.params.id);
-  if (idx === -1) {
-    res.status(404).json({ error: 'Volunteer not found.' });
-    return;
-  }
-  const vol = db.volunteers![idx];
-  const hasHistory = db.members.some(
-    (m) =>
-      m.present &&
-      m.markedBy &&
-      (m.markedBy.trim().toLowerCase() === vol.fullName.trim().toLowerCase() ||
-        m.markedBy.trim().toLowerCase() === vol.email.trim().toLowerCase()),
-  );
-  if (hasHistory) {
-    res.status(409).json({
-      error:
-        'Cannot remove a volunteer with recorded attendance check-ins. Disable volunteer access instead.',
+  try {
+    const revokeUserId = await runDbMutation(async (db) => {
+      ensureDatabaseShape(db);
+      const idx = db.volunteers!.findIndex((v) => v.id === req.params.id);
+      if (idx === -1) {
+        throw new TeamCreationError('Volunteer not found.', 404);
+      }
+      const vol = db.volunteers![idx];
+      const hasHistory = db.members.some(
+        (m) =>
+          m.present &&
+          m.markedBy &&
+          (m.markedBy.trim().toLowerCase() === vol.fullName.trim().toLowerCase() ||
+            m.markedBy.trim().toLowerCase() === vol.email.trim().toLowerCase()),
+      );
+      if (hasHistory) {
+        throw new TeamCreationError(
+          'Cannot remove a volunteer with recorded attendance check-ins. Disable volunteer access instead.',
+          409,
+        );
+      }
+      invalidatePendingChallengesFor(db, vol.email, 'volunteer');
+      const volUser =
+        (vol.userId ? db.users.find((u) => u.id === vol.userId) : undefined) ??
+        db.users.find((u) => !u.isDemo && u.email.toLowerCase() === vol.email.toLowerCase());
+      if (volUser) {
+        revokeUserRoleAuthorization(db, volUser.id, 'volunteer');
+      }
+      db.volunteers!.splice(idx, 1);
+      await saveDb();
+      return volUser?.id;
     });
-    return;
+    if (revokeUserId) {
+      await revokeUserRoleSessions(revokeUserId, 'volunteer');
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not remove volunteer.' });
   }
-  db.volunteers!.splice(idx, 1);
-  await saveDb();
-  res.json({ ok: true });
 });
 
 // Admin Certificate Settings

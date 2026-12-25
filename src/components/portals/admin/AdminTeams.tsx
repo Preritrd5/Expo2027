@@ -425,6 +425,57 @@ export const AdminTeams: React.FC<{
     }
   };
 
+  const handleAddMember = async (
+    team: AdminTeam,
+    draft: { studentCode: string; fullName: string; email: string; phone: string },
+  ): Promise<boolean> => {
+    try {
+      await apiFetch(`/api/admin/teams/${team.id}/members`, {
+        method: 'POST',
+        body: JSON.stringify(draft),
+      });
+      onToast('success', `Added ${draft.fullName.trim()} to ${team.teamName}.`);
+      await load();
+      return true;
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not add participant.');
+      return false;
+    }
+  };
+
+  const handleUpdateMember = async (
+    team: AdminTeam,
+    memberId: string,
+    patch: { studentCode: string; fullName: string; email: string; phone: string },
+  ): Promise<boolean> => {
+    try {
+      await apiFetch(`/api/admin/teams/${team.id}/members/${memberId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      onToast('success', `Updated participant ${patch.fullName.trim()}.`);
+      await load();
+      return true;
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not update participant.');
+      return false;
+    }
+  };
+
+  const handleRemoveMember = async (team: AdminTeam, memberId: string): Promise<boolean> => {
+    try {
+      await apiFetch(`/api/admin/teams/${team.id}/members/${memberId}`, {
+        method: 'DELETE',
+      });
+      onToast('success', `Removed participant from ${team.teamName}.`);
+      await load();
+      return true;
+    } catch (err) {
+      onToast('error', err instanceof Error ? err.message : 'Could not remove participant.');
+      return false;
+    }
+  };
+
   const [exportingExcel, setExportingExcel] = useState(false);
   const [templateBusy, setTemplateBusy] = useState(false);
 
@@ -884,6 +935,9 @@ export const AdminTeams: React.FC<{
         onRequestDelete={(t) => setDeleteTarget(t)}
         onChangeLeader={handleChangeLeader}
         onToggleLeaderAccess={handleToggleLeaderAccess}
+        onAddMember={handleAddMember}
+        onUpdateMember={handleUpdateMember}
+        onRemoveMember={handleRemoveMember}
         togglingCert={Boolean(detailsTeam && togglingCertId === detailsTeam.id)}
       />
 

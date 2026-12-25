@@ -82,7 +82,7 @@ test('TESTS 1–13: Six simultaneous independent sessions, per-tab refresh, dupl
 
   const { resetDbCacheForTests, ensureDbLoaded } = await import('../server/store.ts');
   const { hashPassword, generateId } = await import('../server/auth.ts');
-  const { issueSessionPair } = await import('../server/services/sessionService.ts');
+  const { issueExpiredTestTokens } = await import('../server/services/supabaseAuth.ts');
   const { createApp } = await import('../server/app.ts');
 
   resetDbCacheForTests();
@@ -532,10 +532,11 @@ test('TESTS 1–13: Six simultaneous independent sessions, per-tab refresh, dupl
     assert.equal(switchedMe.user.email, 'vol@expo.edu');
 
     // TEST 13: Access token expiration in one isolated session leaves all other sessions active, and expired session returns 401
-    const expiredPair = await issueSessionPair(
-      { userId: judgeBUserId, email: 'judge.b@expo.edu', role: 'judge' },
-      { accessTtlMs: -5000, refreshTtlMs: -5000 },
-    );
+    const judgeBAppUser = db.users.find((u) => u.id === judgeBUserId)!;
+    const expiredPair = issueExpiredTestTokens({
+      authUserId: judgeBAppUser.authUserId!,
+      email: 'judge.b@expo.edu',
+    });
     assert.equal((await fetch(`${base}/auth/me`, { headers: { Authorization: `Bearer ${expiredPair.token}` } })).status, 401);
     assert.equal(
       (

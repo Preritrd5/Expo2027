@@ -6,10 +6,19 @@ import type {
   VerificationChallenge,
 } from '../../src/shared/types.ts';
 import { normalizeEmail, normalizeText } from '../../src/shared/teamImportSchema.ts';
-import { generateId, hashPassword, verifyPassword } from '../auth.ts';
+import { generateId, getServerSigningSecret, verifyPassword } from '../auth.ts';
 import { dispatchTransactionalEmail, isEmailDeliveryConfigured } from '../mailer.ts';
 import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
+import {
+  SupabaseAuthError,
+  deleteSupabaseAuthUser,
+  provisionSupabaseAuthUser,
+  signInWithSupabasePassword,
+  signOutSupabaseSession,
+} from './supabaseAuth.ts';
 import { issueTokenForUser } from './teamService.ts';
+
+export const SUPABASE_AUTH_SENTINEL_HASH = '__SUPABASE_AUTH__';
 
 export const OTP_TTL_MS = 1000 * 60 * 10; // 10 minutes
 export const OTP_COOLDOWN_MS = 1000 * 45; // 45 seconds
@@ -17,10 +26,24 @@ export const OTP_MAX_ATTEMPTS = 5;
 export const OTP_MAX_RESENDS = 5;
 export const PASSWORD_MIN_LENGTH = 8;
 
-const OTP_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+const OTP_SECRET = getServerSigningSecret();
+const signupLocks = new Map<string, Promise<unknown>>();
+
+function withEmailSignupLock<T>(email: string, fn: () => Promise<T>): Promise<T> {
+  const key = email.trim().toLowerCase();
+  const prev = signupLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.then(
+    () => {
+      if (signupLocks.get(key) === tail) signupLocks.delete(key);
+    },
+    () => {
+      if (signupLocks.get(key) === tail) signupLocks.delete(key);
+    },
+  );
+  signupLocks.set(key, tail);
+  return next;
+}
 
 export type PublicSignupRole = 'student' | 'volunteer' | 'judge';
 
@@ -180,10 +203,59 @@ export function checkDirectSignupEligibility(
 }
 
 /**
+ * Migrates a pre-existing `legacy_pending` custom-auth user into Supabase Native Auth
+ * using their verified working password (never decrypting hashes or using shared defaults).
+ */
+export async function migrateLegacyUserToSupabase(
+  user: User,
+  plainPassword: string,
+): Promise<void> {
+  if (user.authUserId) return;
+  if (!verifyPassword(plainPassword, user.passwordHash)) {
+    throw new AuthWorkflowError('Invalid email or password.', 401);
+  }
+  try {
+    const provisioned = await provisionSupabaseAuthUser({
+      email: user.email,
+      password: plainPassword,
+      fullName: user.fullName,
+      appUserId: user.id,
+    });
+    user.authUserId = provisioned.authUserId;
+    user.authProvider = 'supabase';
+    user.migratedToSupabaseAt = new Date().toISOString();
+    user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+    await saveDb();
+  } catch (err) {
+    if (err instanceof SupabaseAuthError && err.status === 409) {
+      const verified = await signInWithSupabasePassword(user.email, plainPassword).catch(() => null);
+      if (!verified) {
+        throw new AuthWorkflowError('Invalid email or password.', 401);
+      }
+      await signOutSupabaseSession({
+        accessToken: verified.accessToken,
+        authUserId: verified.authUserId,
+        scope: 'local',
+      });
+      user.authUserId = verified.authUserId;
+      user.authProvider = 'supabase';
+      user.migratedToSupabaseAt = new Date().toISOString();
+      user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+      await saveDb();
+      return;
+    }
+    if (err instanceof SupabaseAuthError) {
+      throw new AuthWorkflowError(err.message, err.status);
+    }
+    throw err;
+  }
+}
+
+/**
  * Single-page administrator-preapproved Sign Up handler.
  * Validates matching registered name + email + active role eligibility,
- * prevents duplicates/password overwrites, and directly creates/links an
- * active login account for the authorized role (no OTP or secondary approval).
+ * prevents duplicates/password overwrites, provisions a confirmed identity in
+ * Supabase Native Auth, and atomically links it to the pre-registered profile.
  */
 export async function createDirectAccount(
   db: ExpoDatabase,
@@ -201,108 +273,160 @@ export async function createDirectAccount(
   role: PublicSignupRole;
   message: string;
 }> {
-  ensureDbShape(db);
-  const email = normalizeEmail(params.email);
-  const cleanName = normalizeText(params.fullName);
+  return withEmailSignupLock(normalizeEmail(params.email), async () => {
+    ensureDbShape(db);
+    const email = normalizeEmail(params.email);
+    const cleanName = normalizeText(params.fullName);
 
-  if (cleanName.length < 2 || cleanName.length > 120) {
-    throw new AuthWorkflowError('Enter your registered full name (2–120 characters).', 400);
-  }
-  const pwErr = validateNewPasswordPolicy(params.password);
-  if (pwErr) {
-    throw new AuthWorkflowError(pwErr, 400);
-  }
-
-  const eligibility = checkDirectSignupEligibility(db, params.role, cleanName, email);
-  if (!eligibility.eligible) {
-    switch (eligibility.reason) {
-      case 'regular_member':
-        throw new AuthWorkflowError(
-          'Student Portal access is restricted to designated team leaders. Regular team members keep individual QR passes and certificates without separate portal logins.',
-          403,
-        );
-      case 'disabled':
-        throw new AuthWorkflowError(
-          'Registration access for this role has been disabled. Contact your event administrator.',
-          403,
-        );
-      case 'already_activated':
-        throw new AuthWorkflowError(
-          'An account has already been created for this registration. Please sign in or use Forgot Password.',
-          409,
-        );
-      case 'admin_conflict':
-        throw new AuthWorkflowError(
-          'This email belongs to an administrator account.',
-          403,
-        );
-      default:
-        throw new AuthWorkflowError(
-          'No matching active registration was found for the entered name, email, and role. Verify your details or contact your event administrator.',
-          403,
-        );
+    if (cleanName.length < 2 || cleanName.length > 120) {
+      throw new AuthWorkflowError('Enter your registered full name (2–120 characters).', 400);
     }
-  }
-
-  const nowIso = new Date().toISOString();
-  let targetUser: User;
-
-  if (eligibility.existingUser) {
-    const existing = eligibility.existingUser;
-    if (!verifyPassword(params.password, existing.passwordHash)) {
-      throw new AuthWorkflowError(
-        'An account already uses this email. Enter your existing account password to link this newly registered role.',
-        401,
-      );
+    const pwErr = validateNewPasswordPolicy(params.password);
+    if (pwErr) {
+      throw new AuthWorkflowError(pwErr, 400);
     }
-    const roles = new Set<UserRole>([existing.role, ...(existing.authorizedRoles ?? [])]);
-    roles.add(params.role);
-    existing.authorizedRoles = Array.from(roles);
-    existing.disabledRoles = (existing.disabledRoles ?? []).filter((r) => r !== params.role);
-    existing.isActive = true;
-    existing.accountStatus = 'activated';
-    existing.invitationStatus = 'activated';
-    targetUser = existing;
-  } else {
-    targetUser = {
-      id: generateId('usr'),
+
+    const eligibility = checkDirectSignupEligibility(db, params.role, cleanName, email);
+    if (!eligibility.eligible) {
+      switch (eligibility.reason) {
+        case 'regular_member':
+          throw new AuthWorkflowError(
+            'Student Portal access is restricted to designated team leaders. Regular team members keep individual QR passes and certificates without separate portal logins.',
+            403,
+          );
+        case 'disabled':
+          throw new AuthWorkflowError(
+            'Registration access for this role has been disabled. Contact your event administrator.',
+            403,
+          );
+        case 'already_activated':
+          throw new AuthWorkflowError(
+            'An account has already been created for this registration. Please sign in or use Forgot Password.',
+            409,
+          );
+        case 'admin_conflict':
+          throw new AuthWorkflowError(
+            'This email belongs to an administrator account.',
+            403,
+          );
+        default:
+          throw new AuthWorkflowError(
+            'No matching active registration was found for the entered name, email, and role. Verify your details or contact your event administrator.',
+            403,
+          );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    let targetUser: User;
+    let newlyProvisionedAuthId: string | null = null;
+
+    if (eligibility.existingUser) {
+      const existing = eligibility.existingUser;
+      if (existing.authUserId) {
+        const verified = await signInWithSupabasePassword(email, params.password).catch(() => null);
+        if (!verified || verified.authUserId !== existing.authUserId) {
+          throw new AuthWorkflowError(
+            'An account already uses this email. Enter your existing account password to link this newly registered role.',
+            401,
+          );
+        }
+        await signOutSupabaseSession({
+          accessToken: verified.accessToken,
+          authUserId: verified.authUserId,
+          scope: 'local',
+        });
+      } else {
+        try {
+          await migrateLegacyUserToSupabase(existing, params.password);
+        } catch (err) {
+          if (err instanceof AuthWorkflowError && err.status === 401) {
+            throw new AuthWorkflowError(
+              'An account already uses this email. Enter your existing account password to link this newly registered role.',
+              401,
+            );
+          }
+          throw err;
+        }
+      }
+
+      const roles = new Set<UserRole>([existing.role, ...(existing.authorizedRoles ?? [])]);
+      roles.add(params.role);
+      existing.authorizedRoles = Array.from(roles);
+      existing.disabledRoles = (existing.disabledRoles ?? []).filter((r) => r !== params.role);
+      existing.isActive = true;
+      existing.accountStatus = 'activated';
+      existing.invitationStatus = 'activated';
+      targetUser = existing;
+    } else {
+      const appUserId = generateId('usr');
+      let provisioned: { authUserId: string; email: string };
+      try {
+        provisioned = await provisionSupabaseAuthUser({
+          email,
+          password: params.password,
+          fullName: eligibility.fullName || cleanName,
+          appUserId,
+        });
+      } catch (err) {
+        if (err instanceof SupabaseAuthError) {
+          throw new AuthWorkflowError(err.message, err.status);
+        }
+        throw err;
+      }
+
+      newlyProvisionedAuthId = provisioned.authUserId;
+      targetUser = {
+        id: appUserId,
+        authUserId: provisioned.authUserId,
+        authProvider: 'supabase',
+        migratedToSupabaseAt: nowIso,
+        email,
+        passwordHash: SUPABASE_AUTH_SENTINEL_HASH,
+        role: params.role,
+        authorizedRoles: [params.role],
+        fullName: eligibility.fullName || cleanName,
+        phone: eligibility.phone,
+        emailVerified: false,
+        isDemo: false,
+        isActive: true,
+        accountStatus: 'activated',
+        invitationStatus: 'activated',
+        createdAt: nowIso,
+      };
+      db.users.push(targetUser);
+    }
+
+    if (params.role === 'student') {
+      const member = db.members.find((m) => m.id === eligibility.registrationId && m.isLeader);
+      if (member) member.userId = targetUser.id;
+    } else if (params.role === 'volunteer') {
+      const vol = (db.volunteers ?? []).find((v) => v.id === eligibility.registrationId);
+      if (vol) vol.userId = targetUser.id;
+    } else {
+      const judge = db.judges.find((j) => j.id === eligibility.registrationId);
+      if (judge) judge.userId = targetUser.id;
+    }
+
+    try {
+      await saveDb();
+    } catch (err) {
+      if (newlyProvisionedAuthId) {
+        db.users = db.users.filter((u) => u.id !== targetUser.id);
+        await deleteSupabaseAuthUser(newlyProvisionedAuthId);
+      }
+      throw err;
+    }
+
+    return {
+      ok: true,
+      status: 'activated',
+      fullName: targetUser.fullName,
       email,
-      passwordHash: hashPassword(params.password),
       role: params.role,
-      authorizedRoles: [params.role],
-      fullName: eligibility.fullName || cleanName,
-      phone: eligibility.phone,
-      emailVerified: false,
-      isDemo: false,
-      isActive: true,
-      accountStatus: 'activated',
-      invitationStatus: 'activated',
-      createdAt: nowIso,
+      message: 'Account created successfully. Please sign in.',
     };
-    db.users.push(targetUser);
-  }
-
-  if (params.role === 'student') {
-    const member = db.members.find((m) => m.id === eligibility.registrationId && m.isLeader);
-    if (member) member.userId = targetUser.id;
-  } else if (params.role === 'volunteer') {
-    const vol = (db.volunteers ?? []).find((v) => v.id === eligibility.registrationId);
-    if (vol) vol.userId = targetUser.id;
-  } else {
-    const judge = db.judges.find((j) => j.id === eligibility.registrationId);
-    if (judge) judge.userId = targetUser.id;
-  }
-
-  await saveDb();
-
-  return {
-    ok: true,
-    status: 'activated',
-    fullName: targetUser.fullName,
-    email,
-    role: params.role,
-    message: 'Account created successfully. Please sign in.',
-  };
+  });
 }
 
 function getLatestActiveChallenge(

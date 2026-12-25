@@ -1,51 +1,30 @@
 import crypto from 'crypto';
 import type { Request, Response, NextFunction } from 'express';
-import type { UserRole } from '../src/shared/types.ts';
-import { isSessionActive } from './services/sessionService.ts';
+import type { User, UserRole } from '../src/shared/types.ts';
+import { getTabSessionBinding } from './services/sessionService.ts';
+import { verifySupabaseJwt } from './services/supabaseAuth.ts';
 
-const SESSION_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : process.env.VERCEL
-      ? crypto
-          .createHash('sha256')
-          .update(
-            process.env.VERCEL_PROJECT_ID ||
-              process.env.ADMIN_PASSCODE ||
-              process.env.ADMIN_PASSWORD ||
-              'innovnexus-vercel-session-secret',
-          )
-          .digest('hex')
-      : crypto.randomBytes(32).toString('hex');
-
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 12;
-export const SESSION_COOKIE_NAME = 'inx_session';
-
-export function parseSessionCookie(cookieHeader: string | undefined): string | null {
-  if (!cookieHeader) return null;
-  const parts = cookieHeader.split(';');
-  for (const part of parts) {
-    const eq = part.indexOf('=');
-    if (eq === -1) continue;
-    const name = part.slice(0, eq).trim();
-    if (name === SESSION_COOKIE_NAME) {
-      const val = part.slice(eq + 1).trim();
-      return val ? decodeURIComponent(val) : null;
-    }
+export function getServerSigningSecret(): string {
+  const configured = process.env.SESSION_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return configured;
   }
-  return null;
+  const serverKey =
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    process.env.ADMIN_PASSCODE?.trim() ||
+    process.env.ADMIN_PASSWORD?.trim() ||
+    process.env.VERCEL_PROJECT_ID?.trim();
+  if (serverKey) {
+    return crypto
+      .createHash('sha256')
+      .update(`innovnexus-signing-key:${serverKey}`)
+      .digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
 }
 
-export function setSessionCookie(res: Response, token: string, req: Request): void {
-  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
-  res.cookie(SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: Boolean(isSecure),
-    path: '/',
-    maxAge: TOKEN_TTL_MS,
-  });
-}
+export const SESSION_COOKIE_NAME = 'inx_session';
 
 export function clearSessionCookie(res: Response, req: Request): void {
   const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
@@ -58,13 +37,12 @@ export function clearSessionCookie(res: Response, req: Request): void {
 }
 
 export interface TokenPayload {
-  sub: string;
+  sub: string; // public.users.id (TEXT application user ID)
+  authUserId: string; // Supabase auth.users.id (UUID)
   email: string;
   role: UserRole;
   isDemo?: boolean;
-  sid?: string;
-  tokenType?: 'access' | 'refresh';
-  gen?: number;
+  sid?: string; // Supabase auth.sessions.id
   exp: number;
 }
 
@@ -72,6 +50,10 @@ export interface AuthedRequest extends Request {
   auth?: TokenPayload;
 }
 
+/**
+ * Legacy scrypt password utilities retained strictly for verifying pre-migration
+ * custom password hashes during one-time transparent migration into Supabase Native Auth.
+ */
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -98,34 +80,27 @@ export function verifyAdminPasscode(input: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-export function signToken(
-  payload: Omit<TokenPayload, 'exp'>,
-  options?: { expiresInMs?: number },
-): string {
-  const ttl = options?.expiresInMs ?? TOKEN_TTL_MS;
-  const fullPayload: TokenPayload = { ...payload, exp: Date.now() + ttl };
-  const encoded = Buffer.from(JSON.stringify(fullPayload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  return `${encoded}.${sig}`;
+export type AuthUserResolver = (
+  authUserId: string,
+) => User | null;
+
+export type AccountActiveValidator = (
+  userId: string,
+  role: UserRole,
+) => { ok: boolean; status?: number; error?: string };
+
+let authUserResolver: AuthUserResolver | null = null;
+let accountActiveValidator: AccountActiveValidator | null = null;
+
+export function setAuthRuntimeHooks(hooks: {
+  resolveAppUserByAuthId: AuthUserResolver;
+  validateAccountRole: AccountActiveValidator;
+} | null): void {
+  authUserResolver = hooks?.resolveAppUserByAuthId ?? null;
+  accountActiveValidator = hooks?.validateAccountRole ?? null;
 }
 
-export function verifyToken(token: string): TokenPayload | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [encoded, sig] = parts;
-  if (!encoded || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(encoded).digest('base64url');
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expectedSig);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as TokenPayload;
-    if (!parsed.sub || !parsed.role || !parsed.exp || parsed.exp < Date.now()) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
+const VALID_ROLES = new Set<UserRole>(['admin', 'student', 'volunteer', 'judge']);
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const header = req.headers.authorization;
@@ -135,32 +110,75 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const payload = verifyToken(bearerToken);
-  if (!payload || payload.tokenType === 'refresh') {
-    res.status(401).json({ error: 'Session expired or invalid' });
-    return;
-  }
-  if (payload.isDemo) {
-    res.status(403).json({ error: 'Demo sessions are disabled.' });
-    return;
-  }
 
-  if (payload.sid) {
-    void isSessionActive(payload.sid)
-      .then((active) => {
-        if (!active) {
+  void (async () => {
+    const claims = await verifySupabaseJwt(bearerToken);
+    if (!claims) {
+      res.status(401).json({ error: 'Session expired or invalid' });
+      return;
+    }
+
+    const appUser = authUserResolver ? authUserResolver(claims.authUserId) : null;
+    if (!appUser || appUser.isDemo) {
+      res.status(403).json({
+        error: 'No authorized application registration is linked to this authentication identity.',
+      });
+      return;
+    }
+
+    let resolvedRole: UserRole = appUser.role;
+    const requestedHeaderRole = req.headers['x-active-role'];
+    const clientRequestedRole =
+      typeof requestedHeaderRole === 'string' && VALID_ROLES.has(requestedHeaderRole as UserRole)
+        ? (requestedHeaderRole as UserRole)
+        : undefined;
+
+    if (claims.sessionId) {
+      const binding = await getTabSessionBinding(claims.sessionId);
+      if (binding.found) {
+        if (!binding.active) {
           res.status(401).json({ error: 'Session expired or signed out' });
           return;
         }
-        req.auth = payload;
-        next();
-      })
-      .catch(next);
-    return;
-  }
+        if (binding.userId && binding.userId !== appUser.id) {
+          res.status(401).json({ error: 'Session identity mismatch' });
+          return;
+        }
+        if (binding.role) {
+          if (clientRequestedRole && clientRequestedRole !== binding.role) {
+            res.status(403).json({ error: 'Session role mismatch for this browser tab.' });
+            return;
+          }
+          resolvedRole = binding.role;
+        }
+      } else if (clientRequestedRole) {
+        resolvedRole = clientRequestedRole;
+      }
+    } else if (clientRequestedRole) {
+      resolvedRole = clientRequestedRole;
+    }
 
-  req.auth = payload;
-  next();
+    if (accountActiveValidator) {
+      const check = accountActiveValidator(appUser.id, resolvedRole);
+      if (!check.ok) {
+        res.status(check.status ?? 403).json({
+          error: check.error ?? 'Portal access for this account has been disabled or revoked.',
+        });
+        return;
+      }
+    }
+
+    req.auth = {
+      sub: appUser.id,
+      authUserId: claims.authUserId,
+      email: appUser.email,
+      role: resolvedRole,
+      isDemo: false,
+      sid: claims.sessionId ?? undefined,
+      exp: claims.expMs,
+    };
+    next();
+  })().catch(next);
 }
 
 export function requireRole(...allowed: UserRole[]) {

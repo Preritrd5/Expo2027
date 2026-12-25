@@ -471,29 +471,37 @@ test('End-to-end Room-Based Evaluation Integration: A-412 (10 teams × 3 judges 
   process.env.INNOVNEXUS_TEST_MEMORY = '1';
 
   const { resetDbCacheForTests, ensureDbLoaded } = await import('../server/store.ts');
-  const { signToken, hashPassword, generateId } = await import('../server/auth.ts');
+  const { hashPassword, generateId } = await import('../server/auth.ts');
+  const { seedTestSupabaseUser, signInWithSupabasePassword } = await import('../server/services/supabaseAuth.ts');
+  const { bindTabSession } = await import('../server/services/sessionService.ts');
   const { createApp } = await import('../server/app.ts');
 
   resetDbCacheForTests();
   const db = await ensureDbLoaded();
 
   const adminId = generateId('usr');
+  const adminAuthId = await seedTestSupabaseUser({
+    email: 'admin@expo.edu',
+    password: 'AdminExpo99!',
+    fullName: 'Expo Admin',
+    appUserId: adminId,
+  });
   db.users.push({
     id: adminId,
+    authUserId: adminAuthId,
+    authProvider: 'supabase',
     email: 'admin@expo.edu',
     passwordHash: hashPassword('AdminExpo99!'),
     role: 'admin',
+    authorizedRoles: ['admin'],
     fullName: 'Expo Admin',
     isActive: true,
     accountStatus: 'activated',
     createdAt: new Date().toISOString(),
   });
-  const adminToken = signToken({
-    sub: adminId,
-    email: 'admin@expo.edu',
-    role: 'admin',
-    isDemo: false,
-  });
+  const adminLogin = await signInWithSupabasePassword('admin@expo.edu', 'AdminExpo99!');
+  await bindTabSession({ sessionId: adminLogin.sessionId, userId: adminId, role: 'admin' });
+  const adminToken = adminLogin.accessToken;
 
   // Reset default criteria to clean 5 × 10 = 50 marks rubric
   db.criteria = [

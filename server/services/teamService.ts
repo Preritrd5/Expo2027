@@ -517,6 +517,197 @@ export async function setTeamLeaderPortalAccess(
   };
 }
 
+export async function addTeamMemberAtomic(
+  db: ExpoDatabase,
+  teamId: string,
+  draft: {
+    studentCode: string;
+    fullName: string;
+    email: string;
+    phone?: string;
+  },
+): Promise<TeamMember> {
+  ensureDatabaseShape(db);
+  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+  if (!team) {
+    throw new TeamCreationError('Team not found.', 404);
+  }
+  const currentMembers = db.members.filter((m) => m.teamId === team.id);
+  if (currentMembers.length >= MAX_TEAM_SIZE) {
+    throw new TeamCreationError(
+      `Team "${team.teamName}" already has the maximum of ${MAX_TEAM_SIZE} participants.`,
+      400,
+    );
+  }
+
+  const srnKey = normalizeSrn(draft.studentCode);
+  const emailKey = normalizeEmail(draft.email);
+  const cleanName = normalizeText(draft.fullName);
+  if (srnKey.length < 2) {
+    throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
+  }
+  if (cleanName.length < 2) {
+    throw new TeamCreationError('Provide participant full name (min 2 characters).', 400);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailKey)) {
+    throw new TeamCreationError('Provide a valid participant email address.', 400);
+  }
+
+  if (db.members.some((m) => normalizeSrn(m.studentCode) === srnKey)) {
+    throw new TeamCreationError(`Duplicate participant SRN: ${draft.studentCode}`, 409);
+  }
+  if (db.members.some((m) => normalizeEmail(m.email) === emailKey)) {
+    throw new TeamCreationError(`Duplicate participant email: ${draft.email}`, 409);
+  }
+
+  const member: TeamMember = {
+    id: generateId('st'),
+    teamId: team.id,
+    studentCode: srnKey,
+    fullName: cleanName,
+    email: emailKey,
+    phone: normalizePhone(draft.phone ?? ''),
+    department: team.department,
+    section: team.section,
+    subject: team.subject,
+    className: team.className,
+    isLeader: false,
+    qrToken: `INX-STU-${srnKey}`,
+    present: false,
+  };
+
+  db.members.push(member);
+  await saveDb();
+  return member;
+}
+
+export async function updateTeamMemberAtomic(
+  db: ExpoDatabase,
+  teamId: string,
+  memberId: string,
+  patch: {
+    studentCode?: string;
+    fullName?: string;
+    email?: string;
+    phone?: string;
+  },
+): Promise<{ member: TeamMember; previousLeaderUserId?: string }> {
+  ensureDatabaseShape(db);
+  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+  if (!team) {
+    throw new TeamCreationError('Team not found.', 404);
+  }
+  const member = db.members.find((m) => m.id === memberId && m.teamId === team.id);
+  if (!member) {
+    throw new TeamCreationError('Participant not found in this team.', 404);
+  }
+
+  const nextSrn =
+    patch.studentCode !== undefined ? normalizeSrn(patch.studentCode) : member.studentCode;
+  const nextEmail =
+    patch.email !== undefined ? normalizeEmail(patch.email) : member.email.toLowerCase();
+  const nextName =
+    patch.fullName !== undefined ? normalizeText(patch.fullName) : member.fullName;
+  const nextPhone =
+    patch.phone !== undefined ? normalizePhone(patch.phone) : member.phone;
+
+  if (nextSrn.length < 2) {
+    throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
+  }
+  if (nextName.length < 2) {
+    throw new TeamCreationError('Participant full name must be at least 2 characters.', 400);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
+    throw new TeamCreationError('Provide a valid email address.', 400);
+  }
+
+  if (
+    db.members.some((m) => m.id !== member.id && normalizeSrn(m.studentCode) === nextSrn)
+  ) {
+    throw new TeamCreationError(`SRN "${nextSrn}" is already registered to another participant.`, 409);
+  }
+  if (
+    db.members.some((m) => m.id !== member.id && normalizeEmail(m.email) === nextEmail)
+  ) {
+    throw new TeamCreationError(`Email "${nextEmail}" is already registered to another participant.`, 409);
+  }
+
+  let previousLeaderUserId: string | undefined;
+  const emailChanged = nextEmail !== member.email.toLowerCase();
+  if (emailChanged && member.isLeader) {
+    const adminConflict = db.users.find(
+      (u) => !u.isDemo && u.email.toLowerCase() === nextEmail && u.role === 'admin',
+    );
+    if (adminConflict) {
+      throw new TeamCreationError(
+        `Leader email "${nextEmail}" belongs to an administrator account.`,
+        409,
+      );
+    }
+    if (member.userId) {
+      previousLeaderUserId = member.userId;
+      const stillLeadsAnother = db.members.some(
+        (m) => m.id !== member.id && m.isLeader && m.userId === previousLeaderUserId,
+      );
+      if (!stillLeadsAnother) {
+        revokeUserRoleAuthorization(db, previousLeaderUserId, 'student');
+      }
+      member.userId = undefined;
+    }
+    invalidatePendingChallengesFor(db, member.email, 'student', team.id);
+    const matchingStudentUser = db.users.find(
+      (u) => !u.isDemo && u.email.toLowerCase() === nextEmail && userHasRole(u, 'student'),
+    );
+    if (matchingStudentUser) {
+      member.userId = matchingStudentUser.id;
+    }
+  }
+
+  member.studentCode = nextSrn;
+  member.qrToken = `INX-STU-${nextSrn}`;
+  member.fullName = nextName;
+  member.email = nextEmail;
+  member.phone = nextPhone;
+
+  await saveDb();
+  return { member, previousLeaderUserId };
+}
+
+export async function removeTeamMemberAtomic(
+  db: ExpoDatabase,
+  teamId: string,
+  memberId: string,
+): Promise<void> {
+  ensureDatabaseShape(db);
+  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+  if (!team) {
+    throw new TeamCreationError('Team not found.', 404);
+  }
+  const teamMembers = db.members.filter((m) => m.teamId === team.id);
+  const target = teamMembers.find((m) => m.id === memberId);
+  if (!target) {
+    throw new TeamCreationError('Participant not found in this team.', 404);
+  }
+  if (target.isLeader) {
+    throw new TeamCreationError(
+      'Cannot remove the designated Team Leader. Assign a replacement leader first.',
+      409,
+    );
+  }
+  if (teamMembers.length <= 1) {
+    throw new TeamCreationError('A team must retain at least one registered participant.', 409);
+  }
+  if (target.present) {
+    throw new TeamCreationError(
+      'Cannot remove a participant whose attendance has already been recorded.',
+      409,
+    );
+  }
+
+  db.members = db.members.filter((m) => m.id !== target.id);
+  await saveDb();
+}
+
 export function legacyProvisionUnusedStub(): string {
   return hashPassword(crypto.randomBytes(16).toString('hex'));
 }
