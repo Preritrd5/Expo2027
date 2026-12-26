@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { getPool } from './db.ts';
 import { normalizeAssignedRooms, resolveCanonicalRoomNo } from '../src/shared/evaluationUtils.ts';
 import type {
@@ -57,8 +58,7 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
   }
 
   for (const u of db.users) {
-    if (u.isDemo) continue;
-    if (u.role === 'volunteer' || u.authorizedRoles?.includes('volunteer')) {
+    if (userHasRole(u, 'volunteer')) {
       const emailLower = u.email.trim().toLowerCase();
       const exists = db.volunteers.some(
         (v) => v.userId === u.id || v.email.toLowerCase() === emailLower,
@@ -164,6 +164,7 @@ let saveChain: Promise<void> = Promise.resolve();
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
 const MICRO_CACHE_TTL_MS = 400;
+const mutationContext = new AsyncLocalStorage<ExpoDatabase>();
 
 export function resetDbCacheForTests(): void {
   dbState = null;
@@ -650,6 +651,11 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
     }
 
     if (db.members.length > 0) {
+      // Clear active leader flags within this transaction first so swapping leadership
+      // between two existing members never hits team_members_team_leader_unique mid-upsert.
+      await client.query(
+        'UPDATE public.team_members SET is_leader = false WHERE is_leader = true',
+      );
       await client.query(
         `INSERT INTO public.team_members (
            id, team_id, student_code, user_id, full_name, email, phone,
@@ -993,12 +999,16 @@ export async function ensureDbLoaded(forceRefresh = false): Promise<ExpoDatabase
 }
 
 export async function runDbMutation<T>(fn: (db: ExpoDatabase) => Promise<T> | T): Promise<T> {
+  const activeDb = mutationContext.getStore();
+  if (activeDb) {
+    return fn(activeDb);
+  }
   const run = mutationQueue.then(async () => {
     if (!isMemoryTestMode()) {
       lastFetchedAt = 0;
     }
     const db = await ensureDbLoaded(true);
-    return fn(db);
+    return mutationContext.run(db, () => fn(db));
   });
   mutationQueue = run.then(
     () => undefined,
@@ -1008,6 +1018,10 @@ export async function runDbMutation<T>(fn: (db: ExpoDatabase) => Promise<T> | T)
 }
 
 export function getDb(): ExpoDatabase {
+  const activeDb = mutationContext.getStore();
+  if (activeDb) {
+    return activeDb;
+  }
   if (!dbState) {
     if (isMemoryTestMode()) {
       dbState = ensureDbShape(createSeedDatabase());
@@ -1019,10 +1033,11 @@ export function getDb(): ExpoDatabase {
 }
 
 export function saveDb(): Promise<void> {
-  if (!dbState) return Promise.resolve();
+  const activeDb = mutationContext.getStore() ?? dbState;
+  if (!activeDb) return Promise.resolve();
   if (isMemoryTestMode()) return Promise.resolve();
 
-  const snapshot = dbState;
+  const snapshot = activeDb;
   const run = saveChain
     .then(() => persistDatabaseToPostgres(snapshot))
     .then(() => {

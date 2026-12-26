@@ -14,7 +14,7 @@ import {
   resolveCanonicalRoomNo,
 } from '../../src/shared/evaluationUtils.ts';
 import { generateId } from '../auth.ts';
-import { ensureDbShape, saveDb } from '../store.ts';
+import { ensureDbShape, runDbMutation, saveDb } from '../store.ts';
 import { AuthWorkflowError } from './signupService.ts';
 
 const submissionLocks = new Set<string>();
@@ -177,7 +177,7 @@ function buildCriteriaSnapshot(criteria: EvaluationCriterion[]): EvaluationCrite
 }
 
 export async function saveEvaluationDraft(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   auth: { sub: string; email: string },
   payload: {
     teamId: string;
@@ -186,145 +186,13 @@ export async function saveEvaluationDraft(
     suggestions?: string;
   },
 ): Promise<{ evaluation: Evaluation }> {
-  ensureDbShape(db);
-  const judge = findAuthorizedJudge(db, auth.sub, auth.email);
-  if (!judge) {
-    throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
-  }
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const judge = findAuthorizedJudge(db, auth.sub, auth.email);
+    if (!judge) {
+      throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
+    }
 
-  const team = db.teams.find((t) => t.id === payload.teamId);
-  if (!team || team.isActive === false) {
-    throw new AuthWorkflowError('Team not found.', 404);
-  }
-  if (!isTeamAssignedToJudge(db, judge, team)) {
-    throw new AuthWorkflowError('This team is not assigned to your room or panel.', 403);
-  }
-
-  const evalConfig = getEvaluationConfig(db);
-  if (!evalConfig.published) {
-    throw new AuthWorkflowError(
-      'Evaluation criteria have not been published by the administrator yet.',
-      400,
-    );
-  }
-  const activeCriteria = getActiveCriteria(db);
-  if (activeCriteria.length === 0) {
-    throw new AuthWorkflowError('Evaluation criteria are not configured.', 400);
-  }
-
-  let existing = db.evaluations.find((e) => e.teamId === team.id && e.judgeId === judge.id);
-  if (existing && (existing.status ?? 'submitted') === 'submitted') {
-    throw new AuthWorkflowError(
-      'This evaluation has already been submitted. Request an administrator to reopen it before making edits.',
-      409,
-    );
-  }
-
-  const criteriaToValidate =
-    existing?.status === 'reopened' && existing.criteriaSnapshot?.length
-      ? existing.criteriaSnapshot.map((s) => ({ ...s, isActive: true }))
-      : activeCriteria;
-
-  const calc = calculateEvaluation(criteriaToValidate, payload.scores, {
-    allowDecimals: evalConfig.allowDecimals,
-    requireComplete: false,
-  });
-  if (calc.hasErrors) {
-    const firstErr = Object.values(calc.criterionErrors).find(Boolean);
-    throw new AuthWorkflowError(firstErr || 'Invalid criterion marks entered.', 400);
-  }
-
-  const now = new Date().toISOString();
-  const cleanComments = (payload.comments ?? '').trim().slice(0, 1200);
-  const cleanSuggestions = (payload.suggestions ?? '').trim().slice(0, 800);
-
-  if (existing) {
-    existing.scores = calc.cleanScores;
-    existing.totalScore = calc.totalAwarded;
-    existing.maxTotal = calc.totalMaximum;
-    existing.percentage = calc.percentage;
-    existing.comments = cleanComments;
-    existing.suggestions = cleanSuggestions;
-    existing.updatedAt = now;
-    if (!existing.status) existing.status = 'draft';
-  } else {
-    existing = {
-      id: generateId('ev'),
-      teamId: team.id,
-      judgeId: judge.id,
-      evaluationRound: evalConfig.roundName,
-      criteriaVersion: evalConfig.version,
-      criteriaSnapshot: buildCriteriaSnapshot(activeCriteria),
-      status: 'draft',
-      scores: calc.cleanScores,
-      totalScore: calc.totalAwarded,
-      maxTotal: calc.totalMaximum,
-      percentage: calc.percentage,
-      comments: cleanComments,
-      suggestions: cleanSuggestions,
-      createdAt: now,
-      updatedAt: now,
-      revisionCount: 0,
-      history: [],
-    };
-    db.evaluations.push(existing);
-  }
-
-  await saveDb();
-  return { evaluation: existing };
-}
-
-export async function deleteEvaluationDraft(
-  db: ExpoDatabase,
-  auth: { sub: string; email: string },
-  teamId: string,
-): Promise<void> {
-  ensureDbShape(db);
-  const judge = findAuthorizedJudge(db, auth.sub, auth.email);
-  if (!judge) {
-    throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
-  }
-  const idx = db.evaluations.findIndex((e) => e.teamId === teamId && e.judgeId === judge.id);
-  if (idx === -1) {
-    throw new AuthWorkflowError('Saved draft not found.', 404);
-  }
-  const ev = db.evaluations[idx];
-  if ((ev.status ?? 'submitted') !== 'draft') {
-    throw new AuthWorkflowError(
-      'Submitted or reopened evaluations cannot be deleted.',
-      409,
-    );
-  }
-  db.evaluations.splice(idx, 1);
-  await saveDb();
-}
-
-export async function submitJudgeEvaluation(
-  db: ExpoDatabase,
-  auth: { sub: string; email: string },
-  payload: {
-    teamId: string;
-    scores: Record<string, unknown>;
-    comments?: string;
-    suggestions?: string;
-  },
-): Promise<{ evaluation: Evaluation }> {
-  ensureDbShape(db);
-  const judge = findAuthorizedJudge(db, auth.sub, auth.email);
-  if (!judge) {
-    throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
-  }
-
-  const lockKey = `${judge.id}:${payload.teamId}`;
-  if (submissionLocks.has(lockKey)) {
-    throw new AuthWorkflowError(
-      'Submission already in progress for this team. Please wait.',
-      409,
-    );
-  }
-  submissionLocks.add(lockKey);
-
-  try {
     const team = db.teams.find((t) => t.id === payload.teamId);
     if (!team || team.isActive === false) {
       throw new AuthWorkflowError('Team not found.', 404);
@@ -336,7 +204,7 @@ export async function submitJudgeEvaluation(
     const evalConfig = getEvaluationConfig(db);
     if (!evalConfig.published) {
       throw new AuthWorkflowError(
-        'Evaluation criteria are not published yet. Contact your event administrator.',
+        'Evaluation criteria have not been published by the administrator yet.',
         400,
       );
     }
@@ -348,64 +216,30 @@ export async function submitJudgeEvaluation(
     let existing = db.evaluations.find((e) => e.teamId === team.id && e.judgeId === judge.id);
     if (existing && (existing.status ?? 'submitted') === 'submitted') {
       throw new AuthWorkflowError(
-        'Evaluation already submitted for this team. Only an administrator can reopen submitted evaluations.',
+        'This evaluation has already been submitted. Request an administrator to reopen it before making edits.',
         409,
       );
     }
 
-    const isResubmission = existing?.status === 'reopened';
-    const applicableCriteria =
-      isResubmission && existing?.criteriaSnapshot?.length
+    const criteriaToValidate =
+      existing?.status === 'reopened' && existing.criteriaSnapshot?.length
         ? existing.criteriaSnapshot.map((s) => ({ ...s, isActive: true }))
         : activeCriteria;
 
-    const calc = calculateEvaluation(applicableCriteria, payload.scores, {
+    const calc = calculateEvaluation(criteriaToValidate, payload.scores, {
       allowDecimals: evalConfig.allowDecimals,
-      requireComplete: true,
+      requireComplete: false,
     });
-    if (!calc.isComplete || calc.hasErrors) {
+    if (calc.hasErrors) {
       const firstErr = Object.values(calc.criterionErrors).find(Boolean);
-      throw new AuthWorkflowError(
-        firstErr || 'Complete all evaluation criteria with valid marks before submitting.',
-        400,
-      );
+      throw new AuthWorkflowError(firstErr || 'Invalid criterion marks entered.', 400);
     }
 
     const now = new Date().toISOString();
-    const cleanComments = (payload.comments ?? '').trim().slice(0, 1200);
-    const cleanSuggestions = (payload.suggestions ?? '').trim().slice(0, 800);
+    const cleanComments = (payload.comments ?? '').trim().slice(0, 2000);
+    const cleanSuggestions = (payload.suggestions ?? '').trim().slice(0, 2000);
 
     if (existing) {
-      const prevRevision = existing.history?.length
-        ? existing.history[existing.history.length - 1]
-        : undefined;
-      const nextRevNum = (existing.revisionCount ?? 0) + 1;
-      const rev: EvaluationRevision = {
-        revision: nextRevNum,
-        action: isResubmission ? 'resubmitted' : 'submitted',
-        actorEmail: judge.email,
-        actorName: judge.fullName,
-        ...(isResubmission && prevRevision
-          ? {
-              previousScores: prevRevision.scores,
-              previousTotal: prevRevision.totalScore,
-              previousMaxTotal: prevRevision.maxTotal,
-            }
-          : {}),
-        scores: calc.cleanScores,
-        totalScore: calc.totalAwarded,
-        maxTotal: calc.totalMaximum,
-        percentage: calc.percentage,
-        remarks: cleanComments,
-        suggestions: cleanSuggestions,
-        timestamp: now,
-      };
-      existing.criteriaVersion = existing.criteriaVersion ?? evalConfig.version;
-      if (!existing.criteriaSnapshot?.length) {
-        existing.criteriaSnapshot = buildCriteriaSnapshot(applicableCriteria);
-      }
-      existing.evaluationRound = existing.evaluationRound ?? evalConfig.roundName;
-      existing.status = 'submitted';
       existing.scores = calc.cleanScores;
       existing.totalScore = calc.totalAwarded;
       existing.maxTotal = calc.totalMaximum;
@@ -413,31 +247,16 @@ export async function submitJudgeEvaluation(
       existing.comments = cleanComments;
       existing.suggestions = cleanSuggestions;
       existing.updatedAt = now;
-      existing.submittedAt = now;
-      existing.revisionCount = nextRevNum;
-      existing.history = [...(existing.history ?? []), rev];
+      if (!existing.status) existing.status = 'draft';
     } else {
-      const rev: EvaluationRevision = {
-        revision: 1,
-        action: 'submitted',
-        actorEmail: judge.email,
-        actorName: judge.fullName,
-        scores: calc.cleanScores,
-        totalScore: calc.totalAwarded,
-        maxTotal: calc.totalMaximum,
-        percentage: calc.percentage,
-        remarks: cleanComments,
-        suggestions: cleanSuggestions,
-        timestamp: now,
-      };
       existing = {
         id: generateId('ev'),
         teamId: team.id,
         judgeId: judge.id,
         evaluationRound: evalConfig.roundName,
         criteriaVersion: evalConfig.version,
-        criteriaSnapshot: buildCriteriaSnapshot(applicableCriteria),
-        status: 'submitted',
+        criteriaSnapshot: buildCriteriaSnapshot(activeCriteria),
+        status: 'draft',
         scores: calc.cleanScores,
         totalScore: calc.totalAwarded,
         maxTotal: calc.totalMaximum,
@@ -446,73 +265,262 @@ export async function submitJudgeEvaluation(
         suggestions: cleanSuggestions,
         createdAt: now,
         updatedAt: now,
-        submittedAt: now,
-        revisionCount: 1,
-        history: [rev],
+        revisionCount: 0,
+        history: [],
       };
       db.evaluations.push(existing);
     }
 
     await saveDb();
     return { evaluation: existing };
-  } finally {
-    submissionLocks.delete(lockKey);
-  }
+  });
+}
+
+export async function deleteEvaluationDraft(
+  _db: ExpoDatabase,
+  auth: { sub: string; email: string },
+  teamId: string,
+): Promise<void> {
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const judge = findAuthorizedJudge(db, auth.sub, auth.email);
+    if (!judge) {
+      throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
+    }
+    const idx = db.evaluations.findIndex((e) => e.teamId === teamId && e.judgeId === judge.id);
+    if (idx === -1) {
+      throw new AuthWorkflowError('Saved draft not found.', 404);
+    }
+    const ev = db.evaluations[idx];
+    if ((ev.status ?? 'submitted') !== 'draft') {
+      throw new AuthWorkflowError(
+        'Submitted or reopened evaluations cannot be deleted.',
+        409,
+      );
+    }
+    db.evaluations.splice(idx, 1);
+    await saveDb();
+  });
+}
+
+export async function submitJudgeEvaluation(
+  _db: ExpoDatabase,
+  auth: { sub: string; email: string },
+  payload: {
+    teamId: string;
+    scores: Record<string, unknown>;
+    comments?: string;
+    suggestions?: string;
+  },
+): Promise<{ evaluation: Evaluation }> {
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const judge = findAuthorizedJudge(db, auth.sub, auth.email);
+    if (!judge) {
+      throw new AuthWorkflowError('Judge profile unavailable or access disabled.', 403);
+    }
+
+    const lockKey = `${judge.id}:${payload.teamId}`;
+    if (submissionLocks.has(lockKey)) {
+      throw new AuthWorkflowError(
+        'Submission already in progress for this team. Please wait.',
+        409,
+      );
+    }
+    submissionLocks.add(lockKey);
+
+    try {
+      const team = db.teams.find((t) => t.id === payload.teamId);
+      if (!team || team.isActive === false) {
+        throw new AuthWorkflowError('Team not found.', 404);
+      }
+      if (!isTeamAssignedToJudge(db, judge, team)) {
+        throw new AuthWorkflowError('This team is not assigned to your room or panel.', 403);
+      }
+
+      const evalConfig = getEvaluationConfig(db);
+      if (!evalConfig.published) {
+        throw new AuthWorkflowError(
+          'Evaluation criteria are not published yet. Contact your event administrator.',
+          400,
+        );
+      }
+      const activeCriteria = getActiveCriteria(db);
+      if (activeCriteria.length === 0) {
+        throw new AuthWorkflowError('Evaluation criteria are not configured.', 400);
+      }
+
+      let existing = db.evaluations.find((e) => e.teamId === team.id && e.judgeId === judge.id);
+      if (existing && (existing.status ?? 'submitted') === 'submitted') {
+        throw new AuthWorkflowError(
+          'Evaluation already submitted for this team. Only an administrator can reopen submitted evaluations.',
+          409,
+        );
+      }
+
+      const isResubmission = existing?.status === 'reopened';
+      const applicableCriteria =
+        isResubmission && existing?.criteriaSnapshot?.length
+          ? existing.criteriaSnapshot.map((s) => ({ ...s, isActive: true }))
+          : activeCriteria;
+
+      const calc = calculateEvaluation(applicableCriteria, payload.scores, {
+        allowDecimals: evalConfig.allowDecimals,
+        requireComplete: true,
+      });
+      if (!calc.isComplete || calc.hasErrors) {
+        const firstErr = Object.values(calc.criterionErrors).find(Boolean);
+        throw new AuthWorkflowError(
+          firstErr || 'Complete all evaluation criteria with valid marks before submitting.',
+          400,
+        );
+      }
+
+      const now = new Date().toISOString();
+      const cleanComments = (payload.comments ?? '').trim().slice(0, 2000);
+      const cleanSuggestions = (payload.suggestions ?? '').trim().slice(0, 2000);
+
+      if (existing) {
+        const prevRevision = existing.history?.length
+          ? existing.history[existing.history.length - 1]
+          : undefined;
+        const nextRevNum = (existing.revisionCount ?? 0) + 1;
+        const rev: EvaluationRevision = {
+          revision: nextRevNum,
+          action: isResubmission ? 'resubmitted' : 'submitted',
+          actorEmail: judge.email,
+          actorName: judge.fullName,
+          ...(isResubmission && prevRevision
+            ? {
+                previousScores: prevRevision.scores,
+                previousTotal: prevRevision.totalScore,
+                previousMaxTotal: prevRevision.maxTotal,
+              }
+            : {}),
+          scores: calc.cleanScores,
+          totalScore: calc.totalAwarded,
+          maxTotal: calc.totalMaximum,
+          percentage: calc.percentage,
+          remarks: cleanComments,
+          suggestions: cleanSuggestions,
+          timestamp: now,
+        };
+        existing.criteriaVersion = existing.criteriaVersion ?? evalConfig.version;
+        if (!existing.criteriaSnapshot?.length) {
+          existing.criteriaSnapshot = buildCriteriaSnapshot(applicableCriteria);
+        }
+        existing.evaluationRound = existing.evaluationRound ?? evalConfig.roundName;
+        existing.status = 'submitted';
+        existing.scores = calc.cleanScores;
+        existing.totalScore = calc.totalAwarded;
+        existing.maxTotal = calc.totalMaximum;
+        existing.percentage = calc.percentage;
+        existing.comments = cleanComments;
+        existing.suggestions = cleanSuggestions;
+        existing.updatedAt = now;
+        existing.submittedAt = now;
+        existing.revisionCount = nextRevNum;
+        existing.history = [...(existing.history ?? []), rev];
+      } else {
+        const rev: EvaluationRevision = {
+          revision: 1,
+          action: 'submitted',
+          actorEmail: judge.email,
+          actorName: judge.fullName,
+          scores: calc.cleanScores,
+          totalScore: calc.totalAwarded,
+          maxTotal: calc.totalMaximum,
+          percentage: calc.percentage,
+          remarks: cleanComments,
+          suggestions: cleanSuggestions,
+          timestamp: now,
+        };
+        existing = {
+          id: generateId('ev'),
+          teamId: team.id,
+          judgeId: judge.id,
+          evaluationRound: evalConfig.roundName,
+          criteriaVersion: evalConfig.version,
+          criteriaSnapshot: buildCriteriaSnapshot(applicableCriteria),
+          status: 'submitted',
+          scores: calc.cleanScores,
+          totalScore: calc.totalAwarded,
+          maxTotal: calc.totalMaximum,
+          percentage: calc.percentage,
+          comments: cleanComments,
+          suggestions: cleanSuggestions,
+          createdAt: now,
+          updatedAt: now,
+          submittedAt: now,
+          revisionCount: 1,
+          history: [rev],
+        };
+        db.evaluations.push(existing);
+      }
+
+      await saveDb();
+      return { evaluation: existing };
+    } finally {
+      submissionLocks.delete(lockKey);
+    }
+  });
 }
 
 export async function reopenEvaluation(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   params: { evaluationId: string; adminEmail: string; reason: string },
 ): Promise<{ evaluation: Evaluation }> {
-  ensureDbShape(db);
-  const cleanReason = params.reason.trim();
-  if (cleanReason.length < 3 || cleanReason.length > 400) {
-    throw new AuthWorkflowError('Provide a reason (3–400 characters) for reopening.', 400);
-  }
-  const ev = db.evaluations.find((e) => e.id === params.evaluationId);
-  if (!ev) {
-    throw new AuthWorkflowError('Evaluation record not found.', 404);
-  }
-  if ((ev.status ?? 'submitted') !== 'submitted') {
-    throw new AuthWorkflowError('Only submitted evaluations can be reopened.', 409);
-  }
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const cleanReason = params.reason.trim();
+    if (cleanReason.length < 3 || cleanReason.length > 600) {
+      throw new AuthWorkflowError('Provide a reason (3–600 characters) for reopening.', 400);
+    }
+    const ev = db.evaluations.find((e) => e.id === params.evaluationId);
+    if (!ev) {
+      throw new AuthWorkflowError('Evaluation record not found.', 404);
+    }
+    if ((ev.status ?? 'submitted') !== 'submitted') {
+      throw new AuthWorkflowError('Only submitted evaluations can be reopened.', 409);
+    }
 
-  const now = new Date().toISOString();
-  const revNum = (ev.revisionCount ?? 1) + 1;
-  const pct =
-    typeof ev.percentage === 'number'
-      ? ev.percentage
-      : ev.maxTotal > 0
-        ? Number(((ev.totalScore / ev.maxTotal) * 100).toFixed(2))
-        : 0;
+    const now = new Date().toISOString();
+    const revNum = (ev.revisionCount ?? 1) + 1;
+    const pct =
+      typeof ev.percentage === 'number'
+        ? ev.percentage
+        : ev.maxTotal > 0
+          ? Number(((ev.totalScore / ev.maxTotal) * 100).toFixed(2))
+          : 0;
 
-  const historyEntry: EvaluationRevision = {
-    revision: revNum,
-    action: 'reopened',
-    actorEmail: params.adminEmail,
-    reason: cleanReason,
-    previousScores: { ...ev.scores },
-    previousTotal: ev.totalScore,
-    previousMaxTotal: ev.maxTotal,
-    scores: { ...ev.scores },
-    totalScore: ev.totalScore,
-    maxTotal: ev.maxTotal,
-    percentage: pct,
-    remarks: ev.comments,
-    suggestions: ev.suggestions,
-    timestamp: now,
-  };
+    const historyEntry: EvaluationRevision = {
+      revision: revNum,
+      action: 'reopened',
+      actorEmail: params.adminEmail,
+      reason: cleanReason,
+      previousScores: { ...ev.scores },
+      previousTotal: ev.totalScore,
+      previousMaxTotal: ev.maxTotal,
+      scores: { ...ev.scores },
+      totalScore: ev.totalScore,
+      maxTotal: ev.maxTotal,
+      percentage: pct,
+      remarks: ev.comments,
+      suggestions: ev.suggestions,
+      timestamp: now,
+    };
 
-  ev.status = 'reopened';
-  ev.reopenedAt = now;
-  ev.reopenedBy = params.adminEmail;
-  ev.reopenedReason = cleanReason;
-  ev.revisionCount = revNum;
-  ev.updatedAt = now;
-  ev.history = [...(ev.history ?? []), historyEntry];
+    ev.status = 'reopened';
+    ev.reopenedAt = now;
+    ev.reopenedBy = params.adminEmail;
+    ev.reopenedReason = cleanReason;
+    ev.revisionCount = revNum;
+    ev.updatedAt = now;
+    ev.history = [...(ev.history ?? []), historyEntry];
 
-  await saveDb();
-  return { evaluation: ev };
+    await saveDb();
+    return { evaluation: ev };
+  });
 }
 
 export type TeamEvalStatus =
@@ -709,8 +717,9 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
     });
 
   // Individual Judge-Team evaluation submissions (including reopened) for Criterion-wise Marks table
+  const activeTeamIds = new Set(activeTeams.map((t) => t.id));
   const submissions = db.evaluations
-    .filter((e) => (e.status ?? 'submitted') !== 'draft')
+    .filter((e) => (e.status ?? 'submitted') !== 'draft' && activeTeamIds.has(e.teamId))
     .map((e) => {
       const t = teamById.get(e.teamId);
       const j = judgeById.get(e.judgeId);
@@ -754,6 +763,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
     .sort((a, b) => (b.submittedAt || b.updatedAt).localeCompare(a.submittedAt || a.updatedAt));
 
   for (const e of db.evaluations) {
+    if (!activeTeamIds.has(e.teamId)) continue;
     const st = e.status ?? 'submitted';
     if (st === 'submitted') submittedEvaluations += 1;
     else if (st === 'draft') savedDrafts += 1;
@@ -903,7 +913,7 @@ function bumpVersionIfLocked(db: ExpoDatabase): void {
 }
 
 export async function upsertCriterion(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   input: {
     id?: string;
     name: string;
@@ -913,128 +923,136 @@ export async function upsertCriterion(
     isActive?: boolean;
   },
 ): Promise<{ criteria: EvaluationCriterion[]; evaluationConfig: EvaluationConfig }> {
-  ensureDbShape(db);
-  const name = input.name.trim();
-  const description = input.description.trim();
-  const maxMarks = Math.round(Number(input.maxMarks));
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const name = input.name.trim();
+    const description = input.description.trim();
+    const maxMarks = Math.round(Number(input.maxMarks));
 
-  if (name.length < 2 || name.length > 80) {
-    throw new AuthWorkflowError('Criterion name must be 2–80 characters.', 400);
-  }
-  if (description.length > 240) {
-    throw new AuthWorkflowError('Description must be 240 characters or fewer.', 400);
-  }
-  if (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > 200) {
-    throw new AuthWorkflowError('Maximum marks must be a whole number from 1 to 200.', 400);
-  }
-
-  bumpVersionIfLocked(db);
-  const cfg = getEvaluationConfig(db);
-
-  if (input.id) {
-    const existing = db.criteria.find((c) => c.id === input.id);
-    if (!existing) {
-      throw new AuthWorkflowError('Criterion not found.', 404);
+    if (name.length < 2 || name.length > 120) {
+      throw new AuthWorkflowError('Criterion name must be 2–120 characters.', 400);
     }
-    existing.name = name;
-    existing.description = description;
-    existing.maxMarks = maxMarks;
-    if (typeof input.sortOrder === 'number') existing.sortOrder = input.sortOrder;
-    if (typeof input.isActive === 'boolean') existing.isActive = input.isActive;
-    existing.configVersion = cfg.version;
-  } else {
-    const maxSort = db.criteria.reduce((m, c) => Math.max(m, c.sortOrder), 0);
-    db.criteria.push({
-      id: generateId('cr'),
-      name,
-      description,
-      maxMarks,
-      sortOrder: typeof input.sortOrder === 'number' ? input.sortOrder : maxSort + 1,
-      isActive: input.isActive ?? true,
-      configVersion: cfg.version,
-    });
-  }
+    if (description.length > 400) {
+      throw new AuthWorkflowError('Description must be 400 characters or fewer.', 400);
+    }
+    if (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > 500) {
+      throw new AuthWorkflowError('Maximum marks must be a whole number from 1 to 500.', 400);
+    }
 
-  await saveDb();
-  return { criteria: getAllCriteria(db), evaluationConfig: cfg };
+    bumpVersionIfLocked(db);
+    const cfg = getEvaluationConfig(db);
+
+    if (input.id) {
+      const existing = db.criteria.find((c) => c.id === input.id);
+      if (!existing) {
+        throw new AuthWorkflowError('Criterion not found.', 404);
+      }
+      existing.name = name;
+      existing.description = description;
+      existing.maxMarks = maxMarks;
+      if (typeof input.sortOrder === 'number') existing.sortOrder = input.sortOrder;
+      if (typeof input.isActive === 'boolean') existing.isActive = input.isActive;
+      existing.configVersion = cfg.version;
+    } else {
+      const maxSort = db.criteria.reduce((m, c) => Math.max(m, c.sortOrder), 0);
+      db.criteria.push({
+        id: generateId('cr'),
+        name,
+        description,
+        maxMarks,
+        sortOrder: typeof input.sortOrder === 'number' ? input.sortOrder : maxSort + 1,
+        isActive: input.isActive ?? true,
+        configVersion: cfg.version,
+      });
+    }
+
+    await saveDb();
+    return { criteria: getAllCriteria(db), evaluationConfig: cfg };
+  });
 }
 
 export async function removeCriterion(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   criterionId: string,
 ): Promise<{ criteria: EvaluationCriterion[]; evaluationConfig: EvaluationConfig }> {
-  ensureDbShape(db);
-  const idx = db.criteria.findIndex((c) => c.id === criterionId);
-  if (idx === -1) {
-    throw new AuthWorkflowError('Criterion not found.', 404);
-  }
-  const usedInHistory = db.evaluations.some(
-    (e) =>
-      (e.status ?? 'submitted') !== 'draft' &&
-      (Object.prototype.hasOwnProperty.call(e.scores, criterionId) ||
-        e.criteriaSnapshot?.some((s) => s.id === criterionId)),
-  );
-  if (usedInHistory) {
-    throw new AuthWorkflowError(
-      'Cannot delete a criterion referenced by existing submitted evaluations. Disable it instead to preserve historical records.',
-      409,
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const idx = db.criteria.findIndex((c) => c.id === criterionId);
+    if (idx === -1) {
+      throw new AuthWorkflowError('Criterion not found.', 404);
+    }
+    const usedInHistory = db.evaluations.some(
+      (e) =>
+        (e.status ?? 'submitted') !== 'draft' &&
+        (Object.prototype.hasOwnProperty.call(e.scores, criterionId) ||
+          e.criteriaSnapshot?.some((s) => s.id === criterionId)),
     );
-  }
-  bumpVersionIfLocked(db);
-  db.criteria.splice(idx, 1);
-  // Re-sequence sortOrder cleanly
-  getAllCriteria(db).forEach((c, i) => {
-    c.sortOrder = i + 1;
+    if (usedInHistory) {
+      throw new AuthWorkflowError(
+        'Cannot delete a criterion referenced by existing submitted evaluations. Disable it instead to preserve historical records.',
+        409,
+      );
+    }
+    bumpVersionIfLocked(db);
+    db.criteria.splice(idx, 1);
+    // Re-sequence sortOrder cleanly
+    getAllCriteria(db).forEach((c, i) => {
+      c.sortOrder = i + 1;
+    });
+    await saveDb();
+    return { criteria: getAllCriteria(db), evaluationConfig: getEvaluationConfig(db) };
   });
-  await saveDb();
-  return { criteria: getAllCriteria(db), evaluationConfig: getEvaluationConfig(db) };
 }
 
 export async function reorderCriteria(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   orderedIds: string[],
 ): Promise<{ criteria: EvaluationCriterion[] }> {
-  ensureDbShape(db);
-  const byId = new Map(db.criteria.map((c) => [c.id, c]));
-  let order = 1;
-  for (const id of orderedIds) {
-    const c = byId.get(id);
-    if (c) {
-      c.sortOrder = order++;
-      byId.delete(id);
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const byId = new Map(db.criteria.map((c) => [c.id, c]));
+    let order = 1;
+    for (const id of orderedIds) {
+      const c = byId.get(id);
+      if (c) {
+        c.sortOrder = order++;
+        byId.delete(id);
+      }
     }
-  }
-  for (const remaining of byId.values()) {
-    remaining.sortOrder = order++;
-  }
-  await saveDb();
-  return { criteria: getAllCriteria(db) };
+    for (const remaining of byId.values()) {
+      remaining.sortOrder = order++;
+    }
+    await saveDb();
+    return { criteria: getAllCriteria(db) };
+  });
 }
 
 export async function updateEvaluationConfig(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   patch: Partial<Pick<EvaluationConfig, 'published' | 'allowDecimals' | 'roundName'>>,
 ): Promise<{ evaluationConfig: EvaluationConfig }> {
-  ensureDbShape(db);
-  const cfg = getEvaluationConfig(db);
-  if (typeof patch.roundName === 'string') {
-    const clean = patch.roundName.trim();
-    if (clean.length < 2 || clean.length > 80) {
-      throw new AuthWorkflowError('Round name must be 2–80 characters.', 400);
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const cfg = getEvaluationConfig(db);
+    if (typeof patch.roundName === 'string') {
+      const clean = patch.roundName.trim();
+      if (clean.length < 2 || clean.length > 120) {
+        throw new AuthWorkflowError('Round name must be 2–120 characters.', 400);
+      }
+      cfg.roundName = clean;
     }
-    cfg.roundName = clean;
-  }
-  if (typeof patch.allowDecimals === 'boolean') {
-    cfg.allowDecimals = patch.allowDecimals;
-  }
-  if (typeof patch.published === 'boolean') {
-    if (patch.published && getActiveCriteria(db).length === 0) {
-      throw new AuthWorkflowError('Add and enable at least one criterion before publishing.', 400);
+    if (typeof patch.allowDecimals === 'boolean') {
+      cfg.allowDecimals = patch.allowDecimals;
     }
-    cfg.published = patch.published;
-    if (patch.published) cfg.publishedAt = new Date().toISOString();
-  }
-  db.meta.evaluationConfig = cfg;
-  await saveDb();
-  return { evaluationConfig: cfg };
+    if (typeof patch.published === 'boolean') {
+      if (patch.published && getActiveCriteria(db).length === 0) {
+        throw new AuthWorkflowError('Add and enable at least one criterion before publishing.', 400);
+      }
+      cfg.published = patch.published;
+      if (patch.published) cfg.publishedAt = new Date().toISOString();
+    }
+    db.meta.evaluationConfig = cfg;
+    await saveDb();
+    return { evaluationConfig: cfg };
+  });
 }

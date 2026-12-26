@@ -9,7 +9,7 @@ import {
 } from '../../src/shared/evaluationUtils.ts';
 import type { ExpoDatabase, Room, Team } from '../../src/shared/types.ts';
 import { generateId } from '../auth.ts';
-import { saveDb } from '../store.ts';
+import { runDbMutation, saveDb } from '../store.ts';
 import { TeamCreationError } from './teamService.ts';
 
 export interface RoomDraft {
@@ -44,12 +44,8 @@ export interface RoomAllocationPreview {
   plan: RoomAllocationPlanItem[];
 }
 
-let roomOpQueue: Promise<unknown> = Promise.resolve();
-
-function withRoomLock<T>(fn: () => Promise<T>): Promise<T> {
-  const next = roomOpQueue.then(fn, fn);
-  roomOpQueue = next.catch(() => {});
-  return next;
+function withRoomLock<T>(fn: (db: ExpoDatabase) => Promise<T>): Promise<T> {
+  return runDbMutation((db) => fn(db));
 }
 
 export function importedRoomsToDrafts(imported: ImportedRoom[]): RoomDraft[] {
@@ -117,10 +113,10 @@ function validateRoomDraftsAgainstDb(
  * Rejects duplicates and rolls back all in-memory additions if persistence fails.
  */
 export async function createRoomsAtomic(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   drafts: RoomDraft[],
 ): Promise<Room[]> {
-  return withRoomLock(async () => {
+  return withRoomLock(async (db) => {
     const clean = validateRoomDraftsAgainstDb(db, drafts);
     const snapshot = [...db.rooms];
     const nowIso = new Date().toISOString();
@@ -151,11 +147,11 @@ export async function createRoomsAtomic(
 }
 
 export async function updateRoomAtomic(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   roomId: string,
   patch: Partial<RoomDraft>,
 ): Promise<Room> {
-  return withRoomLock(async () => {
+  return withRoomLock(async (db) => {
     const room = db.rooms.find((r) => r.id === roomId);
     if (!room) {
       throw new TeamCreationError('Room not found.', 404);
@@ -242,8 +238,8 @@ export async function updateRoomAtomic(
   });
 }
 
-export async function deleteRoomAtomic(db: ExpoDatabase, roomId: string): Promise<void> {
-  return withRoomLock(async () => {
+export async function deleteRoomAtomic(_db: ExpoDatabase, roomId: string): Promise<void> {
+  return withRoomLock(async (db) => {
     const idx = db.rooms.findIndex((r) => r.id === roomId);
     if (idx === -1) {
       throw new TeamCreationError('Room not found.', 404);
@@ -516,14 +512,14 @@ export function planAutoAllocation(
 }
 
 export async function commitAutoAllocation(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   mode: 'department_wise' | 'mixed',
 ): Promise<{
   assigned: number;
   remaining: number;
   preview: RoomAllocationPreview;
 }> {
-  return withRoomLock(async () => {
+  return withRoomLock(async (db) => {
     if (db.rooms.filter((r) => r.isActive !== false).length === 0) {
       throw new TeamCreationError('Add at least one room first.', 400);
     }

@@ -8,7 +8,7 @@ import type {
 import { normalizeEmail, normalizeText } from '../../src/shared/teamImportSchema.ts';
 import { generateId, getServerSigningSecret, verifyPassword } from '../auth.ts';
 import { dispatchTransactionalEmail, isEmailDeliveryConfigured } from '../mailer.ts';
-import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
+import { ensureDbShape, runDbMutation, saveDb, userHasRole } from '../store.ts';
 import {
   SupabaseAuthError,
   deleteSupabaseAuthUser,
@@ -258,7 +258,7 @@ export async function migrateLegacyUserToSupabase(
  * Supabase Native Auth, and atomically links it to the pre-registered profile.
  */
 export async function createDirectAccount(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   params: {
     fullName: string;
     email: string;
@@ -273,10 +273,11 @@ export async function createDirectAccount(
   role: PublicSignupRole;
   message: string;
 }> {
-  return withEmailSignupLock(normalizeEmail(params.email), async () => {
-    ensureDbShape(db);
-    const email = normalizeEmail(params.email);
-    const cleanName = normalizeText(params.fullName);
+  return withEmailSignupLock(normalizeEmail(params.email), () =>
+    runDbMutation(async (db) => {
+      ensureDbShape(db);
+      const email = normalizeEmail(params.email);
+      const cleanName = normalizeText(params.fullName);
 
     if (cleanName.length < 2 || cleanName.length > 120) {
       throw new AuthWorkflowError('Enter your registered full name (2–120 characters).', 400);
@@ -426,7 +427,8 @@ export async function createDirectAccount(
       role: params.role,
       message: 'Account created successfully. Please sign in.',
     };
-  });
+    }),
+  );
 }
 
 function getLatestActiveChallenge(
@@ -448,67 +450,68 @@ function getLatestActiveChallenge(
 }
 
 export async function requestPasswordRecovery(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   params: { email: string; appOrigin: string },
 ): Promise<{ ok: true; delivered: boolean; configured: boolean; message: string }> {
-  ensureDbShape(db);
-  const email = normalizeEmail(params.email);
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const email = normalizeEmail(params.email);
 
-  if (!isEmailDeliveryConfigured()) {
-    throw new AuthWorkflowError(
-      'Password recovery email delivery is unavailable because no server email provider is configured.',
-      503,
-      { deliveryFailed: true },
-    );
-  }
-
-  const now = Date.now();
-  const existingChallenge = getLatestActiveChallenge(db, email, 'password_reset', 'password_reset');
-  if (existingChallenge) {
-    const elapsed = now - new Date(existingChallenge.lastSentAt).getTime();
-    if (elapsed < OTP_COOLDOWN_MS) {
-      const waitSec = Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000);
+    if (!isEmailDeliveryConfigured()) {
       throw new AuthWorkflowError(
-        `Please wait ${waitSec} second(s) before requesting another recovery email.`,
-        429,
-        { retryAfterSeconds: waitSec },
+        'Password recovery email delivery is unavailable because no server email provider is configured.',
+        503,
+        { deliveryFailed: true },
       );
     }
-  }
 
-  const neutralMessage =
-    'If an active account matches that email address, recovery instructions and a verification code have been sent.';
+    const now = Date.now();
+    const existingChallenge = getLatestActiveChallenge(db, email, 'password_reset', 'password_reset');
+    if (existingChallenge) {
+      const elapsed = now - new Date(existingChallenge.lastSentAt).getTime();
+      if (elapsed < OTP_COOLDOWN_MS) {
+        const waitSec = Math.ceil((OTP_COOLDOWN_MS - elapsed) / 1000);
+        throw new AuthWorkflowError(
+          `Please wait ${waitSec} second(s) before requesting another recovery email.`,
+          429,
+          { retryAfterSeconds: waitSec },
+        );
+      }
+    }
 
-  const user = db.users.find(
-    (u) =>
-      !u.isDemo &&
-      u.email.toLowerCase() === email &&
-      u.isActive &&
-      u.accountStatus !== 'disabled' &&
-      u.accountStatus !== 'pending_approval' &&
-      u.accountStatus !== 'pending_activation',
-  );
+    const neutralMessage =
+      'If an active account matches that email address, recovery instructions and a verification code have been sent.';
 
-  if (!user) {
-    return {
-      ok: true,
-      delivered: true,
-      configured: true,
-      message: neutralMessage,
-    };
-  }
+    const user = db.users.find(
+      (u) =>
+        !u.isDemo &&
+        u.email.toLowerCase() === email &&
+        u.isActive &&
+        u.accountStatus !== 'disabled' &&
+        u.accountStatus !== 'pending_approval' &&
+        u.accountStatus !== 'pending_activation',
+    );
 
-  const otp = String(crypto.randomInt(100000, 1000000));
-  const challengeId = generateId('otp');
-  const rawToken = issueTokenForUser(db, user, 'password_reset');
-  const resetUrl = `${params.appOrigin.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    if (!user) {
+      return {
+        ok: true,
+        delivered: true,
+        configured: true,
+        message: neutralMessage,
+      };
+    }
 
-  const mailRes = await dispatchTransactionalEmail({
-    to: user.email,
-    subject: 'Innovnexus Password Recovery',
-    text: `Hello ${user.fullName},\n\nYour Innovnexus password recovery verification code is: ${otp}\n\nOr use this single-use link (expires in 10 minutes / 2 hours):\n${resetUrl}`,
-    html: `<p>Hello ${user.fullName},</p><p>Your Innovnexus password recovery verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${otp}</p><p>Or reset your password using this single-use link:</p><p><a href="${resetUrl}">Reset Password</a></p>`,
-  });
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const challengeId = generateId('otp');
+    const rawToken = issueTokenForUser(db, user, 'password_reset');
+    const resetUrl = `${params.appOrigin.replace(/\/+$/, '')}/reset-password?token=${encodeURIComponent(rawToken)}`;
+
+    const mailRes = await dispatchTransactionalEmail({
+      to: user.email,
+      subject: 'Innovnexus Password Recovery',
+      text: `Hello ${user.fullName},\n\nYour Innovnexus password recovery verification code is: ${otp}\n\nOr use this single-use link (expires in 10 minutes / 2 hours):\n${resetUrl}`,
+      html: `<p>Hello ${user.fullName},</p><p>Your Innovnexus password recovery verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${otp}</p><p>Or reset your password using this single-use link:</p><p><a href="${resetUrl}">Reset Password</a></p>`,
+    });
 
     if (!mailRes.sent) {
       for (const tok of db.activationTokens!) {
@@ -549,55 +552,58 @@ export async function requestPasswordRecovery(
       configured: true,
       message: neutralMessage,
     };
+  });
 }
 
 export async function verifyPasswordRecoveryOtp(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   params: { email: string; code: string },
 ): Promise<{ resetToken: string }> {
-  ensureDbShape(db);
-  const email = normalizeEmail(params.email);
-  const challenge = getLatestActiveChallenge(db, email, 'password_reset', 'password_reset');
+  return runDbMutation(async (db) => {
+    ensureDbShape(db);
+    const email = normalizeEmail(params.email);
+    const challenge = getLatestActiveChallenge(db, email, 'password_reset', 'password_reset');
 
-  if (!challenge || challenge.usedAt) {
-    throw new AuthWorkflowError('Recovery code is invalid or expired.', 400);
-  }
-  if (new Date(challenge.expiresAt).getTime() < Date.now()) {
-    challenge.usedAt = new Date().toISOString();
-    await saveDb();
-    throw new AuthWorkflowError('Recovery code has expired. Request a new code.', 410);
-  }
-  if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-    challenge.usedAt = new Date().toISOString();
-    await saveDb();
-    throw new AuthWorkflowError('Too many invalid recovery attempts. Request a new code.', 429);
-  }
-
-  const submittedHash = hashOtpCode(challenge.id, email, 'password_reset', params.code.trim());
-  if (!timingSafeHexEqual(submittedHash, challenge.codeHash)) {
-    challenge.attempts += 1;
+    if (!challenge || challenge.usedAt) {
+      throw new AuthWorkflowError('Recovery code is invalid or expired.', 400);
+    }
+    if (new Date(challenge.expiresAt).getTime() < Date.now()) {
+      challenge.usedAt = new Date().toISOString();
+      await saveDb();
+      throw new AuthWorkflowError('Recovery code has expired. Request a new code.', 410);
+    }
     if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
       challenge.usedAt = new Date().toISOString();
+      await saveDb();
+      throw new AuthWorkflowError('Too many invalid recovery attempts. Request a new code.', 429);
     }
-    await saveDb();
-    throw new AuthWorkflowError('Invalid verification code.', 400);
-  }
 
-  const user = db.users.find(
-    (u) =>
-      u.id === challenge.registrationId &&
-      !u.isDemo &&
-      u.isActive &&
-      u.accountStatus !== 'disabled',
-  );
-  if (!user) {
+    const submittedHash = hashOtpCode(challenge.id, email, 'password_reset', params.code.trim());
+    if (!timingSafeHexEqual(submittedHash, challenge.codeHash)) {
+      challenge.attempts += 1;
+      if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
+        challenge.usedAt = new Date().toISOString();
+      }
+      await saveDb();
+      throw new AuthWorkflowError('Invalid verification code.', 400);
+    }
+
+    const user = db.users.find(
+      (u) =>
+        u.id === challenge.registrationId &&
+        !u.isDemo &&
+        u.isActive &&
+        u.accountStatus !== 'disabled',
+    );
+    if (!user) {
+      challenge.usedAt = new Date().toISOString();
+      await saveDb();
+      throw new AuthWorkflowError('Account unavailable for password recovery.', 403);
+    }
+
+    const rawResetToken = issueTokenForUser(db, user, 'password_reset');
     challenge.usedAt = new Date().toISOString();
     await saveDb();
-    throw new AuthWorkflowError('Account unavailable for password recovery.', 403);
-  }
-
-  const rawResetToken = issueTokenForUser(db, user, 'password_reset');
-  challenge.usedAt = new Date().toISOString();
-  await saveDb();
-  return { resetToken: rawResetToken };
+    return { resetToken: rawResetToken };
+  });
 }

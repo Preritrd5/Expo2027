@@ -134,14 +134,19 @@ function resolveAppOrigin(req: Request): string {
 // ---------------------------------------------------------------------------
 router.get('/public/overview', (_req, res) => {
   const db = getDb();
+  const activeTeams = db.teams.filter((t) => t.isActive !== false);
+  const activeTeamIds = new Set(activeTeams.map((t) => t.id));
+  const activeMembers = db.members.filter((m) => activeTeamIds.has(m.teamId));
+  const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+  const activeJudges = db.judges.filter((j) => j.isActive !== false);
   res.json({
     config: db.config,
     totals: {
-      teams: db.teams.length,
-      students: db.members.length,
-      rooms: db.rooms.length,
-      judges: db.judges.length,
-      present: db.members.filter((m) => m.present).length,
+      teams: activeTeams.length,
+      students: activeMembers.length,
+      rooms: activeRooms.length,
+      judges: activeJudges.length,
+      present: activeMembers.filter((m) => m.present).length,
     },
   });
 });
@@ -155,7 +160,7 @@ router.get('/auth/status', (_req, res) => {
     demoEnabled: false,
     adminClaimed: db.meta.adminClaimed,
     passcodeConfigured: Boolean(process.env.ADMIN_PASSCODE?.trim()),
-    rooms: db.rooms.map((r) => r.roomNo),
+    rooms: db.rooms.filter((r) => r.isActive !== false).map((r) => r.roomNo),
   });
 });
 
@@ -279,8 +284,13 @@ router.post('/auth/login', async (req, res) => {
       return;
     }
     if (!leaderMember.userId) {
-      leaderMember.userId = user.id;
-      await saveDb();
+      await runDbMutation(async (mutDb) => {
+        const m = mutDb.members.find((x) => x.id === leaderMember.id);
+        if (m && !m.userId) {
+          m.userId = user.id;
+          await saveDb();
+        }
+      });
     }
   } else if (targetRole === 'volunteer') {
     const vol = (db.volunteers ?? []).find(
@@ -291,8 +301,13 @@ router.post('/auth/login', async (req, res) => {
       return;
     }
     if (!vol.userId) {
-      vol.userId = user.id;
-      await saveDb();
+      await runDbMutation(async (mutDb) => {
+        const v = (mutDb.volunteers ?? []).find((x) => x.id === vol.id);
+        if (v && !v.userId) {
+          v.userId = user.id;
+          await saveDb();
+        }
+      });
     }
   } else if (targetRole === 'judge') {
     const judge = db.judges.find(
@@ -303,18 +318,29 @@ router.post('/auth/login', async (req, res) => {
       return;
     }
     if (!judge.userId) {
-      judge.userId = user.id;
-      await saveDb();
+      await runDbMutation(async (mutDb) => {
+        const j = mutDb.judges.find((x) => x.id === judge.id);
+        if (j && !j.userId) {
+          j.userId = user.id;
+          await saveDb();
+        }
+      });
     }
   }
 
   try {
     // Transparent credential migration for legacy custom-auth users on first Supabase login
     if (!user.authUserId) {
-      await migrateLegacyUserToSupabase(user, parsed.data.password);
+      await runDbMutation(async (mutDb) => {
+        const freshUser = mutDb.users.find((u) => u.id === user.id);
+        if (freshUser && !freshUser.authUserId) {
+          await migrateLegacyUserToSupabase(freshUser, parsed.data.password);
+        }
+      });
     }
+    const latestUser = getDb().users.find((u) => u.id === user.id) ?? user;
     const tokens = await signInWithSupabasePassword(email, parsed.data.password);
-    if (tokens.authUserId !== user.authUserId) {
+    if (tokens.authUserId !== latestUser.authUserId) {
       res.status(401).json({ error: 'Authentication identity mismatch.' });
       return;
     }
@@ -598,48 +624,48 @@ router.post('/auth/reset-password', async (req, res) => {
     res.status(400).json({ error: pwErr });
     return;
   }
-  const db = ensureDatabaseShape(getDb());
   const tokenHash = hashActivationToken(parsed.data.token);
-  const record = db.activationTokens!.find(
-    (t) => t.tokenHash === tokenHash && t.kind === 'password_reset',
-  );
-  if (!record || record.usedAt) {
-    res.status(404).json({ error: 'Password reset link is invalid or already used.' });
-    return;
-  }
-  if (new Date(record.expiresAt).getTime() < Date.now()) {
-    res.status(410).json({ error: 'Password reset link has expired. Request a new reset link.' });
-    return;
-  }
-  const user = db.users.find((u) => u.id === record.userId);
-  if (!user || user.isDemo || !user.isActive || user.accountStatus === 'disabled') {
-    res.status(403).json({ error: 'Account unavailable or disabled.' });
-    return;
-  }
-
   try {
-    if (user.authUserId) {
-      await updateSupabaseUserPassword(user.authUserId, parsed.data.password);
-    } else {
-      const provisioned = await provisionSupabaseAuthUser({
-        email: user.email,
-        password: parsed.data.password,
-        fullName: user.fullName,
-        appUserId: user.id,
-      });
-      user.authUserId = provisioned.authUserId;
-      user.authProvider = 'supabase';
-      user.migratedToSupabaseAt = new Date().toISOString();
-    }
-    user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
-    record.usedAt = new Date().toISOString();
-    await saveDb();
-    await signOutSupabaseSession({ authUserId: user.authUserId, scope: 'global' });
-    await revokeAllSessionsForUser(user.id);
+    const resetResult = await runDbMutation(async (db) => {
+      ensureDatabaseShape(db);
+      const record = db.activationTokens!.find(
+        (t) => t.tokenHash === tokenHash && t.kind === 'password_reset',
+      );
+      if (!record || record.usedAt) {
+        throw new AuthWorkflowError('Password reset link is invalid or already used.', 404);
+      }
+      if (new Date(record.expiresAt).getTime() < Date.now()) {
+        throw new AuthWorkflowError('Password reset link has expired. Request a new reset link.', 410);
+      }
+      const user = db.users.find((u) => u.id === record.userId);
+      if (!user || user.isDemo || !user.isActive || user.accountStatus === 'disabled') {
+        throw new AuthWorkflowError('Account unavailable or disabled.', 403);
+      }
+
+      if (user.authUserId) {
+        await updateSupabaseUserPassword(user.authUserId, parsed.data.password);
+      } else {
+        const provisioned = await provisionSupabaseAuthUser({
+          email: user.email,
+          password: parsed.data.password,
+          fullName: user.fullName,
+          appUserId: user.id,
+        });
+        user.authUserId = provisioned.authUserId;
+        user.authProvider = 'supabase';
+        user.migratedToSupabaseAt = new Date().toISOString();
+      }
+      user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+      record.usedAt = new Date().toISOString();
+      await saveDb();
+      return { userId: user.id, authUserId: user.authUserId! };
+    });
+    await signOutSupabaseSession({ authUserId: resetResult.authUserId, scope: 'global' });
+    await revokeAllSessionsForUser(resetResult.userId);
     clearSessionCookie(res, req);
     res.json({ ok: true });
   } catch (err) {
-    if (err instanceof SupabaseAuthError) {
+    if (err instanceof AuthWorkflowError || err instanceof SupabaseAuthError) {
       res.status(err.status).json({ error: err.message });
       return;
     }
@@ -665,31 +691,30 @@ router.post('/auth/change-password', requireAuth, async (req: AuthedRequest, res
     res.status(400).json({ error: pwErr });
     return;
   }
-  const db = getDb();
-  const user = db.users.find((u) => u.id === req.auth!.sub);
-  if (!user || !user.isActive || !user.authUserId) {
-    res.status(401).json({ error: 'Current password is incorrect or account unavailable.' });
-    return;
-  }
   try {
-    const check = await signInWithSupabasePassword(user.email, parsed.data.currentPassword).catch(
-      () => null,
-    );
-    if (!check || check.authUserId !== user.authUserId) {
-      res.status(401).json({ error: 'Current password is incorrect.' });
-      return;
-    }
-    await signOutSupabaseSession({
-      accessToken: check.accessToken,
-      authUserId: check.authUserId,
-      scope: 'local',
+    await runDbMutation(async (db) => {
+      const user = db.users.find((u) => u.id === req.auth!.sub);
+      if (!user || !user.isActive || !user.authUserId) {
+        throw new AuthWorkflowError('Current password is incorrect or account unavailable.', 401);
+      }
+      const check = await signInWithSupabasePassword(user.email, parsed.data.currentPassword).catch(
+        () => null,
+      );
+      if (!check || check.authUserId !== user.authUserId) {
+        throw new AuthWorkflowError('Current password is incorrect.', 401);
+      }
+      await signOutSupabaseSession({
+        accessToken: check.accessToken,
+        authUserId: check.authUserId,
+        scope: 'local',
+      });
+      await updateSupabaseUserPassword(user.authUserId, parsed.data.newPassword);
+      user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+      await saveDb();
     });
-    await updateSupabaseUserPassword(user.authUserId, parsed.data.newPassword);
-    user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
-    await saveDb();
     res.json({ ok: true });
   } catch (err) {
-    if (err instanceof SupabaseAuthError) {
+    if (err instanceof AuthWorkflowError || err instanceof SupabaseAuthError) {
       res.status(err.status).json({ error: err.message });
       return;
     }
@@ -709,80 +734,86 @@ router.post('/auth/claim-admin', async (req, res) => {
     res.status(400).json({ error: 'Enter valid name, email, and password (min 8 characters).' });
     return;
   }
-  const db = getDb();
   const hasPasscode = Boolean(process.env.ADMIN_PASSCODE?.trim());
-  if (hasPasscode) {
-    if (!parsed.data.passcode || !verifyAdminPasscode(parsed.data.passcode)) {
-      res.status(403).json({ error: 'Invalid admin setup passcode.' });
-      return;
-    }
-  } else if (db.meta.adminClaimed) {
-    res.status(403).json({ error: 'Admin account already claimed. Please sign in.' });
+  if (hasPasscode && (!parsed.data.passcode || !verifyAdminPasscode(parsed.data.passcode))) {
+    res.status(403).json({ error: 'Invalid admin setup passcode.' });
     return;
   }
 
   const email = parsed.data.email.trim().toLowerCase();
-  if (db.users.some((u) => !u.isDemo && u.email.toLowerCase() === email)) {
-    res.status(409).json({ error: 'Email already registered. Please sign in.' });
-    return;
-  }
-
-  const userId = generateId('usr');
   const fullName = parsed.data.fullName.trim();
-  const nowIso = new Date().toISOString();
-  let authUserId: string | null = null;
 
   try {
-    const provisioned = await provisionSupabaseAuthUser({
-      email,
-      password: parsed.data.password,
-      fullName,
-      appUserId: userId,
-    });
-    authUserId = provisioned.authUserId;
+    const claimed = await runDbMutation(async (db) => {
+      if (!hasPasscode && db.meta.adminClaimed) {
+        throw new AuthWorkflowError('Admin account already claimed. Please sign in.', 403);
+      }
+      if (db.users.some((u) => !u.isDemo && u.email.toLowerCase() === email)) {
+        throw new AuthWorkflowError('Email already registered. Please sign in.', 409);
+      }
 
-    db.users.push({
-      id: userId,
-      authUserId,
-      authProvider: 'supabase',
-      migratedToSupabaseAt: nowIso,
-      email,
-      passwordHash: SUPABASE_AUTH_SENTINEL_HASH,
-      role: 'admin',
-      authorizedRoles: ['admin'],
-      fullName,
-      isDemo: false,
-      isActive: true,
-      accountStatus: 'activated',
-      createdAt: nowIso,
-    });
-    db.meta.adminClaimed = true;
-    await saveDb();
+      const userId = generateId('usr');
+      const nowIso = new Date().toISOString();
+      let authUserId: string | null = null;
 
-    const tokens = await signInWithSupabasePassword(email, parsed.data.password);
-    await bindTabSession({
-      sessionId: tokens.sessionId,
-      userId,
-      role: 'admin',
-      expiresAtMs: Date.now() + REFRESH_BINDING_TTL_MS,
+      try {
+        const provisioned = await provisionSupabaseAuthUser({
+          email,
+          password: parsed.data.password,
+          fullName,
+          appUserId: userId,
+        });
+        authUserId = provisioned.authUserId;
+
+        db.users.push({
+          id: userId,
+          authUserId,
+          authProvider: 'supabase',
+          migratedToSupabaseAt: nowIso,
+          email,
+          passwordHash: SUPABASE_AUTH_SENTINEL_HASH,
+          role: 'admin',
+          authorizedRoles: ['admin'],
+          fullName,
+          isDemo: false,
+          isActive: true,
+          accountStatus: 'activated',
+          createdAt: nowIso,
+        });
+        db.meta.adminClaimed = true;
+        await saveDb();
+
+        const tokens = await signInWithSupabasePassword(email, parsed.data.password);
+        await bindTabSession({
+          sessionId: tokens.sessionId,
+          userId,
+          role: 'admin',
+          expiresAtMs: Date.now() + REFRESH_BINDING_TTL_MS,
+        });
+
+        const session = buildPublicSession(userId, 'admin')!;
+        return { tokens, session };
+      } catch (err) {
+        if (authUserId) {
+          db.users = db.users.filter((u) => u.id !== userId);
+          db.meta.adminClaimed = db.users.some((u) => !u.isDemo && u.role === 'admin');
+          await deleteSupabaseAuthUser(authUserId);
+        }
+        throw err;
+      }
     });
 
-    const session = buildPublicSession(userId, 'admin')!;
     clearSessionCookie(res, req);
     res.status(201).json({
-      token: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresAt: tokens.expiresAt,
-      sid: tokens.sessionId,
+      token: claimed.tokens.accessToken,
+      refreshToken: claimed.tokens.refreshToken,
+      expiresAt: claimed.tokens.expiresAt,
+      sid: claimed.tokens.sessionId,
       activeRole: 'admin',
-      user: { ...session, sid: tokens.sessionId },
+      user: { ...claimed.session, sid: claimed.tokens.sessionId },
     });
   } catch (err) {
-    if (authUserId) {
-      db.users = db.users.filter((u) => u.id !== userId);
-      await deleteSupabaseAuthUser(authUserId);
-    }
-    if (err instanceof SupabaseAuthError) {
+    if (err instanceof AuthWorkflowError || err instanceof SupabaseAuthError) {
       res.status(err.status).json({ error: err.message });
       return;
     }
@@ -840,8 +871,13 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
     return;
   }
   if (!member.userId && user?.role === 'student') {
-    member.userId = user.id;
-    await saveDb();
+    await runDbMutation(async (mutDb) => {
+      const targetMember = mutDb.members.find((m) => m.id === member.id);
+      if (targetMember && !targetMember.userId) {
+        targetMember.userId = user.id;
+        await saveDb();
+      }
+    });
   }
   const team = db.teams.find((t) => t.id === member.teamId);
   if (!team || team.isActive === false) {
@@ -893,28 +929,36 @@ router.patch('/student/team', requireAuth, requireRole('student'), async (req: A
     res.status(400).json({ error: 'Provide a valid team name and project title.' });
     return;
   }
-  const db = getDb();
-  const member = db.members.find(
-    (m) =>
-      m.isLeader &&
-      (m.userId === req.auth!.sub || m.email.toLowerCase() === req.auth!.email.toLowerCase()),
-  );
-  if (!member) {
-    res.status(404).json({ error: 'No team is linked to your email yet.' });
-    return;
+  try {
+    const team = await runDbMutation(async (db) => {
+      const member = db.members.find(
+        (m) =>
+          m.isLeader &&
+          (m.userId === req.auth!.sub || m.email.toLowerCase() === req.auth!.email.toLowerCase()),
+      );
+      if (!member) {
+        throw new TeamCreationError('No team is linked to your email yet.', 404);
+      }
+      const targetTeam = db.teams.find((t) => t.id === member.teamId && t.isActive !== false);
+      if (!targetTeam || targetTeam.studentAccessDisabled) {
+        throw new TeamCreationError('Team editing is unavailable.', 403);
+      }
+      targetTeam.teamName = parsed.data.teamName.trim();
+      targetTeam.projectTitle = parsed.data.projectTitle.trim();
+      if (typeof parsed.data.projectDescription === 'string') {
+        targetTeam.projectDescription = parsed.data.projectDescription.trim();
+      }
+      await saveDb();
+      return targetTeam;
+    });
+    res.json({ team });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update team details.' });
   }
-  const team = db.teams.find((t) => t.id === member.teamId);
-  if (!team || team.studentAccessDisabled) {
-    res.status(403).json({ error: 'Team editing is unavailable.' });
-    return;
-  }
-  team.teamName = parsed.data.teamName.trim();
-  team.projectTitle = parsed.data.projectTitle.trim();
-  if (typeof parsed.data.projectDescription === 'string') {
-    team.projectDescription = parsed.data.projectDescription.trim();
-  }
-  await saveDb();
-  res.json({ team });
 });
 
 function ensureVolunteerOperationalAccess(req: AuthedRequest, res: import('express').Response): boolean {
@@ -1029,11 +1073,13 @@ router.post('/volunteer/mark-attendance', requireAuth, requireRole('volunteer', 
 router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', 'admin'), (req: AuthedRequest, res) => {
   if (!ensureVolunteerOperationalAccess(req, res)) return;
   const db = getDb();
-  const teamById = new Map(db.teams.map((t) => [t.id, t]));
-  const rows = db.members
+  const activeTeams = db.teams.filter((t) => t.isActive !== false);
+  const activeTeamById = new Map(activeTeams.map((t) => [t.id, t]));
+  const activeMembers = db.members.filter((m) => activeTeamById.has(m.teamId));
+  const rows = activeMembers
     .filter((m) => m.present)
     .map((m) => {
-      const team = teamById.get(m.teamId);
+      const team = activeTeamById.get(m.teamId);
       return {
         studentId: m.id,
         studentCode: m.studentCode,
@@ -1056,7 +1102,7 @@ router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', '
 
   res.json({
     eventTitle: `${db.config.title} — ${db.config.clubName}`,
-    totalEnrolled: db.members.length,
+    totalEnrolled: activeMembers.length,
     totalPresent: rows.length,
     rows,
   });
@@ -1143,11 +1189,16 @@ router.post('/judge/evaluations', requireAuth, requireRole('judge'), handleJudge
 // ---------------------------------------------------------------------------
 router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => {
   const db = getDb();
-  const totalTeams = db.teams.length;
-  const totalStudents = db.members.length;
+  const activeTeams = db.teams.filter((t) => t.isActive !== false);
+  const activeTeamIds = new Set(activeTeams.map((t) => t.id));
+  const activeMembers = db.members.filter((m) => activeTeamIds.has(m.teamId));
+  const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+
+  const totalTeams = activeTeams.length;
+  const totalStudents = activeMembers.length;
   let presentStudents = 0;
   const memberStatsByTeam = new Map<string, { students: number; present: number }>();
-  for (const m of db.members) {
+  for (const m of activeMembers) {
     if (m.present) presentStudents += 1;
     const stats = memberStatsByTeam.get(m.teamId) ?? { students: 0, present: 0 };
     stats.students += 1;
@@ -1159,10 +1210,11 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
   let certificatesApproved = 0;
   const roomTeamCounts = new Map<string, number>();
   const deptMap = new Map<string, { department: string; teams: number; students: number; present: number }>();
-  for (const t of db.teams) {
-    if (t.roomNo) {
+  for (const t of activeTeams) {
+    const canonicalRoom = resolveCanonicalRoomNo(t.roomNo, activeRooms);
+    if (canonicalRoom) {
       assignedTeams += 1;
-      roomTeamCounts.set(t.roomNo, (roomTeamCounts.get(t.roomNo) ?? 0) + 1);
+      roomTeamCounts.set(canonicalRoom, (roomTeamCounts.get(canonicalRoom) ?? 0) + 1);
     }
     if (t.certificateApproved) certificatesApproved += 1;
     const tStats = memberStatsByTeam.get(t.id);
@@ -1175,12 +1227,12 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
 
   const evaluatedTeamIds = new Set(
     db.evaluations
-      .filter((e) => (e.status ?? 'submitted') === 'submitted')
+      .filter((e) => (e.status ?? 'submitted') === 'submitted' && activeTeamIds.has(e.teamId))
       .map((e) => e.teamId),
   );
-  const roomStats = db.rooms.map((r) => ({
+  const roomStats = activeRooms.map((r) => ({
     roomNo: r.roomNo,
-    assigned: roomTeamCounts.get(r.roomNo) ?? 0,
+    assigned: roomTeamCounts.get(resolveCanonicalRoomNo(r.roomNo, activeRooms)) ?? 0,
     capacity: r.capacity,
   }));
 
@@ -1193,7 +1245,7 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
       totalStudents,
       presentStudents,
       absentStudents: totalStudents - presentStudents,
-      totalRooms: db.rooms.length,
+      totalRooms: activeRooms.length,
       assignedTeams,
       totalJudges: db.judges.length,
       totalVolunteers,
@@ -1208,6 +1260,7 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
 // Admin Teams CRUD
 router.get('/admin/teams', requireAuth, requireRole('admin'), (_req, res) => {
   const db = getDb();
+  const activeTeams = db.teams.filter((t) => t.isActive !== false);
   const membersByTeam = new Map<string, typeof db.members>();
   for (const m of db.members) {
     const list = membersByTeam.get(m.teamId);
@@ -1222,7 +1275,7 @@ router.get('/admin/teams', requireAuth, requireRole('admin'), (_req, res) => {
     else evalsByTeam.set(e.teamId, [e]);
   }
 
-  const teams = db.teams.map((t) => {
+  const teams = activeTeams.map((t) => {
     const members = membersByTeam.get(t.id) ?? [];
     const leader = members.find((m) => m.isLeader) ?? members[0];
     const teamEvals = evalsByTeam.get(t.id) ?? [];
@@ -1431,16 +1484,25 @@ router.post('/admin/teams/:id/certificate-toggle', requireAuth, requireRole('adm
     res.status(400).json({ error: 'Invalid toggle payload.' });
     return;
   }
-  const db = getDb();
-  const team = db.teams.find((t) => t.id === req.params.id);
-  if (!team) {
-    res.status(404).json({ error: 'Team not found.' });
-    return;
+  try {
+    const team = await runDbMutation(async (db) => {
+      const t = db.teams.find((x) => x.id === req.params.id && x.isActive !== false);
+      if (!t) {
+        throw new TeamCreationError('Team not found.', 404);
+      }
+      t.certificateApproved = parsed.data.approved;
+      t.certificateApprovedAt = parsed.data.approved ? new Date().toISOString() : undefined;
+      await saveDb();
+      return t;
+    });
+    res.json({ team });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update certificate status.' });
   }
-  team.certificateApproved = parsed.data.approved;
-  team.certificateApprovedAt = parsed.data.approved ? new Date().toISOString() : undefined;
-  await saveDb();
-  res.json({ team });
 });
 
 router.delete('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, res) => {
@@ -1595,7 +1657,6 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
     return;
   }
 
-  const db = getDb();
   const normalizedRawRows: RawSheetImportRow[] = parsed.data.rows.map((r) => ({
     rowNumber: r.rowNumber,
     values: r.values as Record<TeamImportHeader, string>,
@@ -1604,35 +1665,43 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
     ),
   }));
 
-  const analysis = groupAndValidateRawRows(normalizedRawRows, {
-    existingTeamIds: new Set(
-      db.teams
-        .flatMap((t) => [t.teamCode, t.externalTeamId].filter(Boolean) as string[])
-        .map((s) => s.toUpperCase()),
-    ),
-    existingEmails: new Set(db.members.map((m) => normalizeEmail(m.email))),
-    existingSrns: new Set(db.members.map((m) => normalizeSrn(m.studentCode))),
-  });
-
-  if (analysis.issues.length > 0 || analysis.validTeamsCount !== analysis.teams.length) {
-    res.status(422).json({
-      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
-      issues: analysis.issues,
-    });
-    return;
-  }
-
   try {
-    const result = await createTeamsWithParticipants(
-      db,
-      importedTeamsToDrafts(analysis.teams),
-      resolveAppOrigin(req),
-    );
+    const result = await runDbMutation(async (db) => {
+      const analysis = groupAndValidateRawRows(normalizedRawRows, {
+        existingTeamIds: new Set(
+          db.teams
+            .flatMap((t) => [t.teamCode, t.externalTeamId].filter(Boolean) as string[])
+            .map((s) => s.toUpperCase()),
+        ),
+        existingEmails: new Set(db.members.map((m) => normalizeEmail(m.email))),
+        existingSrns: new Set(db.members.map((m) => normalizeSrn(m.studentCode))),
+      });
+
+      if (analysis.issues.length > 0 || analysis.validTeamsCount !== analysis.teams.length) {
+        return { validationIssues: analysis.issues };
+      }
+
+      const committed = await createTeamsWithParticipants(
+        db,
+        importedTeamsToDrafts(analysis.teams),
+        resolveAppOrigin(req),
+      );
+      return { committed };
+    });
+
+    if ('validationIssues' in result && result.validationIssues) {
+      res.status(422).json({
+        error: `Import validation failed with ${result.validationIssues.length} issue(s). Resolve spreadsheet errors before importing.`,
+        issues: result.validationIssues,
+      });
+      return;
+    }
+
     res.status(201).json({
-      importedTeams: result.importedTeams,
-      importedStudents: result.importedStudents,
-      invitations: result.invitations,
-      teams: result.teams,
+      importedTeams: result.committed.importedTeams,
+      importedStudents: result.committed.importedStudents,
+      invitations: result.committed.invitations,
+      teams: result.committed.teams,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -1649,28 +1718,27 @@ router.post('/admin/teams/:id/change-leader', requireAuth, requireRole('admin'),
     res.status(400).json({ error: 'Select a valid team member.' });
     return;
   }
-  const db = getDb();
-  const team = db.teams.find((t) => t.id === req.params.id);
-  const prevLeader = team
-    ? db.members.find((m) => m.teamId === team.id && m.isLeader)
-    : undefined;
-  const prevUserId = prevLeader?.userId;
   try {
-    const out = await replaceTeamLeader(
-      db,
-      req.params.id,
-      parsed.data.memberId,
-      resolveAppOrigin(req),
-    );
-    if (prevUserId) {
-      const stillLeadsAnother = db.members.some(
-        (m) => m.isLeader && m.userId === prevUserId,
+    const out = await runDbMutation(async (db) => {
+      const team = db.teams.find((t) => t.id === req.params.id);
+      const prevLeader = team
+        ? db.members.find((m) => m.teamId === team.id && m.isLeader)
+        : undefined;
+      const prevUserId = prevLeader?.userId;
+      const replaced = await replaceTeamLeader(
+        db,
+        req.params.id,
+        parsed.data.memberId,
+        resolveAppOrigin(req),
       );
-      if (!stillLeadsAnother) {
-        await revokeUserRoleSessions(prevUserId, 'student');
-      }
+      const shouldRevokePrev =
+        Boolean(prevUserId) && !db.members.some((m) => m.isLeader && m.userId === prevUserId);
+      return { replaced, revokeUserId: shouldRevokePrev ? prevUserId : undefined };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'student');
     }
-    res.json(out);
+    res.json(out.replaced);
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -1686,23 +1754,29 @@ router.post('/admin/teams/:id/leader-access', requireAuth, requireRole('admin'),
     res.status(400).json({ error: 'Specify enabled boolean.' });
     return;
   }
-  const db = getDb();
   try {
-    const status = await setTeamLeaderPortalAccess(db, req.params.id, parsed.data.enabled);
-    if (!parsed.data.enabled) {
-      const team = db.teams.find((t) => t.id === req.params.id);
-      const leader = team
-        ? db.members.find((m) => m.teamId === team.id && m.isLeader)
-        : undefined;
-      const leaderUser = leader
-        ? db.users.find(
-            (u) =>
-              u.id === leader.userId || u.email.toLowerCase() === leader.email.toLowerCase(),
-          )
-        : undefined;
-      if (leaderUser) await revokeUserRoleSessions(leaderUser.id, 'student');
+    const out = await runDbMutation(async (db) => {
+      const status = await setTeamLeaderPortalAccess(db, req.params.id, parsed.data.enabled);
+      let revokeUserId: string | undefined;
+      if (!parsed.data.enabled) {
+        const team = db.teams.find((t) => t.id === req.params.id);
+        const leader = team
+          ? db.members.find((m) => m.teamId === team.id && m.isLeader)
+          : undefined;
+        const leaderUser = leader
+          ? db.users.find(
+              (u) =>
+                u.id === leader.userId || u.email.toLowerCase() === leader.email.toLowerCase(),
+            )
+          : undefined;
+        revokeUserId = leaderUser?.id;
+      }
+      return { status, revokeUserId };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'student');
     }
-    res.json(status);
+    res.json(out.status);
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -1763,7 +1837,6 @@ router.post('/admin/rooms/bulk-import', requireAuth, requireRole('admin'), async
     return;
   }
 
-  const db = getDb();
   const rawRows: RawGenericSheetRow<RoomImportHeader>[] = parsed.data.rows.map((r) => ({
     rowNumber: r.rowNumber,
     values: r.values as Record<RoomImportHeader, string>,
@@ -1772,23 +1845,31 @@ router.post('/admin/rooms/bulk-import', requireAuth, requireRole('admin'), async
     ),
   }));
 
-  const analysis = validateRoomRows(rawRows, {
-    existingRoomNumbers: new Set(db.rooms.map((r) => normalizeRoomNumber(r.roomNo))),
-  });
-
-  if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
-    res.status(422).json({
-      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
-      issues: analysis.issues,
-    });
-    return;
-  }
-
   try {
-    const rooms = await createRoomsAtomic(db, importedRoomsToDrafts(analysis.rooms));
+    const result = await runDbMutation(async (db) => {
+      const analysis = validateRoomRows(rawRows, {
+        existingRoomNumbers: new Set(db.rooms.map((r) => normalizeRoomNumber(r.roomNo))),
+      });
+
+      if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
+        return { validationIssues: analysis.issues };
+      }
+
+      const rooms = await createRoomsAtomic(db, importedRoomsToDrafts(analysis.rooms));
+      return { rooms };
+    });
+
+    if ('validationIssues' in result && result.validationIssues) {
+      res.status(422).json({
+        error: `Import validation failed with ${result.validationIssues.length} issue(s). Resolve spreadsheet errors before importing.`,
+        issues: result.validationIssues,
+      });
+      return;
+    }
+
     res.status(201).json({
-      importedRooms: rooms.length,
-      rooms,
+      importedRooms: result.rooms.length,
+      rooms: result.rooms,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -1845,28 +1926,46 @@ router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), async (req
     res.status(400).json({ error: 'Invalid room assignment.' });
     return;
   }
-  const db = getDb();
-  const team = db.teams.find((t) => t.id === parsed.data.teamId);
-  if (!team) {
-    res.status(404).json({ error: 'Team not found.' });
-    return;
-  }
-  const targetNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
-  if (targetNo) {
-    const room = db.rooms.find((r) => r.roomNo === targetNo);
-    if (!room) {
-      res.status(404).json({ error: 'Target room not found.' });
+  try {
+    await runDbMutation(async (db) => {
+      const team = db.teams.find((t) => t.id === parsed.data.teamId && t.isActive !== false);
+      if (!team) {
+        throw new TeamCreationError('Team not found.', 404);
+      }
+      const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+      const trimmedRoom = parsed.data.roomNo.trim();
+      const targetNo = trimmedRoom ? resolveCanonicalRoomNo(trimmedRoom, activeRooms) : '';
+      if (targetNo) {
+        const room = activeRooms.find((r) => r.roomNo.toUpperCase() === targetNo.toUpperCase());
+        if (!room) {
+          throw new TeamCreationError('Target room not found.', 404);
+        }
+        const occupied = db.teams.filter(
+          (t) =>
+            t.isActive !== false &&
+            t.id !== team.id &&
+            resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === targetNo.toUpperCase(),
+        ).length;
+        if (occupied >= room.capacity) {
+          throw new TeamCreationError(
+            `Room ${room.roomNo} is at full capacity (${room.capacity}).`,
+            400,
+          );
+        }
+        team.roomNo = room.roomNo;
+      } else {
+        team.roomNo = '';
+      }
+      await saveDb();
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
       return;
     }
-    const occupied = db.teams.filter((t) => t.roomNo === targetNo && t.id !== team.id).length;
-    if (occupied >= room.capacity) {
-      res.status(400).json({ error: `Room ${targetNo} is at full capacity (${room.capacity}).` });
-      return;
-    }
+    res.status(500).json({ error: 'Could not update room assignment.' });
   }
-  team.roomNo = targetNo;
-  await saveDb();
-  res.json({ ok: true });
 });
 
 router.post('/admin/rooms/auto-allocate/preview', requireAuth, requireRole('admin'), (req, res) => {
@@ -1906,17 +2005,19 @@ function enrichAdminJudge(
   db: ReturnType<typeof getDb>,
   j: ReturnType<typeof getDb>['judges'][number],
 ) {
+  const activeTeams = db.teams.filter((t) => t.isActive !== false);
+  const activeTeamIds = new Set(activeTeams.map((t) => t.id));
   const evals = db.evaluations.filter(
-    (e) => e.judgeId === j.id && (e.status ?? 'submitted') === 'submitted',
+    (e) => e.judgeId === j.id && activeTeamIds.has(e.teamId) && (e.status ?? 'submitted') === 'submitted',
   );
   const draftCount = db.evaluations.filter(
-    (e) => e.judgeId === j.id && e.status === 'draft',
+    (e) => e.judgeId === j.id && activeTeamIds.has(e.teamId) && e.status === 'draft',
   ).length;
   const accountStatus = computeRoleAccountStatus(db, 'judge', j.email, j.isActive === false);
   const assignedRooms = normalizeAssignedRooms(j.assignedRooms ?? [], db.rooms);
   const roomSet = new Set(assignedRooms.map((r) => r.toUpperCase()));
   const teamIdSet = new Set(j.assignedTeamIds ?? []);
-  const assignedTeamCount = db.teams.filter(
+  const assignedTeamCount = activeTeams.filter(
     (t) =>
       teamIdSet.has(t.id) ||
       (t.roomNo && roomSet.has(resolveCanonicalRoomNo(t.roomNo, db.rooms).toUpperCase())),
@@ -1965,22 +2066,24 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), async (req, res)
     res.status(400).json({ error: 'Invalid judge details.' });
     return;
   }
-  const db = getDb();
   try {
-    const [judge] = await createJudgesAtomic(db, [
-      {
-        fullName: parsed.data.fullName,
-        email: parsed.data.email,
-        phone: parsed.data.phone,
-        designation: parsed.data.designation,
-        organization: parsed.data.organization,
-        department: parsed.data.department,
-        expertise: parsed.data.expertise || parsed.data.specialization || 'Project Evaluation',
-        assignedRooms: parsed.data.assignedRooms,
-        assignedTeamIds: parsed.data.assignedTeamIds,
-      },
-    ]);
-    res.status(201).json({ judge: enrichAdminJudge(db, judge) });
+    const out = await runDbMutation(async (db) => {
+      const [judge] = await createJudgesAtomic(db, [
+        {
+          fullName: parsed.data.fullName,
+          email: parsed.data.email,
+          phone: parsed.data.phone,
+          designation: parsed.data.designation,
+          organization: parsed.data.organization,
+          department: parsed.data.department,
+          expertise: parsed.data.expertise || parsed.data.specialization || 'Project Evaluation',
+          assignedRooms: parsed.data.assignedRooms,
+          assignedTeamIds: parsed.data.assignedTeamIds,
+        },
+      ]);
+      return enrichAdminJudge(db, judge);
+    });
+    res.status(201).json({ judge: out });
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -2020,6 +2123,9 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
         const cleanEmail = normalizeEmail(parsed.data.email);
         if (db.judges.some((j) => j.id !== judge.id && normalizeEmail(j.email) === cleanEmail)) {
           throw new TeamCreationError(`Another judge already uses email "${cleanEmail}".`, 409);
+        }
+        if (db.users.some((u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && u.role === 'admin')) {
+          throw new TeamCreationError(`Email "${cleanEmail}" belongs to an administrator account.`, 409);
         }
         if (cleanEmail !== judge.email.toLowerCase()) {
           if (judge.userId) {
@@ -2074,18 +2180,28 @@ router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), async
     res.status(400).json({ error: 'Specify enabled boolean.' });
     return;
   }
-  const db = getDb();
   try {
-    const judge = await setJudgeAccess(db, req.params.id, parsed.data.enabled);
-    if (!parsed.data.enabled) {
-      const judgeUser = db.users.find(
-        (u) => u.id === judge.userId || u.email.toLowerCase() === judge.email.toLowerCase(),
-      );
-      if (judgeUser) await revokeUserRoleSessions(judgeUser.id, 'judge');
+    const out = await runDbMutation(async (db) => {
+      const judge = await setJudgeAccess(db, req.params.id, parsed.data.enabled);
+      let revokeUserId: string | undefined;
+      if (!parsed.data.enabled) {
+        const judgeUser = db.users.find(
+          (u) => u.id === judge.userId || u.email.toLowerCase() === judge.email.toLowerCase(),
+        );
+        revokeUserId = judgeUser?.id;
+      }
+      return {
+        judge,
+        accountStatus: computeRoleAccountStatus(db, 'judge', judge.email, judge.isActive === false),
+        revokeUserId,
+      };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'judge');
     }
     res.json({
-      judge,
-      accountStatus: computeRoleAccountStatus(db, 'judge', judge.email, judge.isActive === false),
+      judge: out.judge,
+      accountStatus: out.accountStatus,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -2117,7 +2233,6 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), asyn
     res.status(400).json({ error: 'Invalid standardized Judge Excel import payload.' });
     return;
   }
-  const db = getDb();
   const rawRows: RawGenericSheetRow<JudgeImportHeader>[] = parsed.data.rows.map((r) => ({
     rowNumber: r.rowNumber,
     values: r.values as Record<JudgeImportHeader, string>,
@@ -2125,21 +2240,27 @@ router.post('/admin/judges/bulk-import', requireAuth, requireRole('admin'), asyn
       (JUDGE_IMPORT_HEADERS as readonly string[]).includes(c),
     ),
   }));
-  const analysis = validateJudgeRows(rawRows, {
-    existingEmails: new Set(db.judges.map((j) => normalizeEmail(j.email))),
-  });
-  if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
-    res.status(422).json({
-      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
-      issues: analysis.issues,
-    });
-    return;
-  }
   try {
-    const judges = await createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
+    const result = await runDbMutation(async (db) => {
+      const analysis = validateJudgeRows(rawRows, {
+        existingEmails: new Set(db.judges.map((j) => normalizeEmail(j.email))),
+      });
+      if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
+        return { validationIssues: analysis.issues };
+      }
+      const judges = await createJudgesAtomic(db, importedJudgesToDrafts(analysis.judges));
+      return { judges: judges.map((j) => enrichAdminJudge(db, j)) };
+    });
+    if ('validationIssues' in result && result.validationIssues) {
+      res.status(422).json({
+        error: `Import validation failed with ${result.validationIssues.length} issue(s). Resolve spreadsheet errors before importing.`,
+        issues: result.validationIssues,
+      });
+      return;
+    }
     res.status(201).json({
-      importedJudges: judges.length,
-      judges: judges.map((j) => enrichAdminJudge(db, j)),
+      importedJudges: result.judges.length,
+      judges: result.judges,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -2364,15 +2485,15 @@ router.post('/admin/volunteers', requireAuth, requireRole('admin'), async (req, 
     });
     return;
   }
-  const db = getDb();
   try {
-    const [volunteer] = await createVolunteersAtomic(db, [parsed.data]);
-    res.status(201).json({
-      volunteer: {
+    const out = await runDbMutation(async (db) => {
+      const [volunteer] = await createVolunteersAtomic(db, [parsed.data]);
+      return {
         ...volunteer,
         accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
-      },
+      };
     });
+    res.status(201).json({ volunteer: out });
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -2410,6 +2531,9 @@ router.patch('/admin/volunteers/:id', requireAuth, requireRole('admin'), async (
         const cleanEmail = normalizeEmail(parsed.data.email);
         if (db.volunteers!.some((v) => v.id !== vol.id && normalizeEmail(v.email) === cleanEmail)) {
           throw new TeamCreationError(`Email "${cleanEmail}" is already registered.`, 409);
+        }
+        if (db.users.some((u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && u.role === 'admin')) {
+          throw new TeamCreationError(`Email "${cleanEmail}" belongs to an administrator account.`, 409);
         }
         if (cleanEmail !== vol.email.toLowerCase()) {
           if (vol.userId) {
@@ -2463,19 +2587,29 @@ router.post('/admin/volunteers/:id/access', requireAuth, requireRole('admin'), a
     res.status(400).json({ error: 'Specify enabled boolean.' });
     return;
   }
-  const db = getDb();
   try {
-    const volunteer = await setVolunteerAccess(db, req.params.id, parsed.data.enabled);
-    if (!parsed.data.enabled) {
-      const volUser = db.users.find(
-        (u) =>
-          u.id === volunteer.userId || u.email.toLowerCase() === volunteer.email.toLowerCase(),
-      );
-      if (volUser) await revokeUserRoleSessions(volUser.id, 'volunteer');
+    const out = await runDbMutation(async (db) => {
+      const volunteer = await setVolunteerAccess(db, req.params.id, parsed.data.enabled);
+      let revokeUserId: string | undefined;
+      if (!parsed.data.enabled) {
+        const volUser = db.users.find(
+          (u) =>
+            u.id === volunteer.userId || u.email.toLowerCase() === volunteer.email.toLowerCase(),
+        );
+        revokeUserId = volUser?.id;
+      }
+      return {
+        volunteer,
+        accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
+        revokeUserId,
+      };
+    });
+    if (out.revokeUserId) {
+      await revokeUserRoleSessions(out.revokeUserId, 'volunteer');
     }
     res.json({
-      volunteer,
-      accountStatus: computeRoleAccountStatus(db, 'volunteer', volunteer.email, !volunteer.isActive),
+      volunteer: out.volunteer,
+      accountStatus: out.accountStatus,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -2507,7 +2641,6 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
     res.status(400).json({ error: 'Invalid standardized Volunteer Excel import payload.' });
     return;
   }
-  const db = ensureDatabaseShape(getDb());
   const rawRows: RawGenericSheetRow<VolunteerImportHeader>[] = parsed.data.rows.map((r) => ({
     rowNumber: r.rowNumber,
     values: r.values as Record<VolunteerImportHeader, string>,
@@ -2515,25 +2648,34 @@ router.post('/admin/volunteers/bulk-import', requireAuth, requireRole('admin'), 
       (VOLUNTEER_IMPORT_HEADERS as readonly string[]).includes(c),
     ),
   }));
-  const analysis = validateVolunteerRows(rawRows, {
-    existingEmails: new Set(db.volunteers!.map((v) => normalizeEmail(v.email))),
-    existingSrns: new Set(db.volunteers!.map((v) => normalizeSrn(v.studentCode))),
-  });
-  if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
-    res.status(422).json({
-      error: `Import validation failed with ${analysis.issues.length} issue(s). Resolve spreadsheet errors before importing.`,
-      issues: analysis.issues,
-    });
-    return;
-  }
   try {
-    const volunteers = await createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
+    const result = await runDbMutation(async (db) => {
+      ensureDatabaseShape(db);
+      const analysis = validateVolunteerRows(rawRows, {
+        existingEmails: new Set(db.volunteers!.map((v) => normalizeEmail(v.email))),
+        existingSrns: new Set(db.volunteers!.map((v) => normalizeSrn(v.studentCode))),
+      });
+      if (analysis.issues.length > 0 || analysis.validCount !== analysis.totalRows) {
+        return { validationIssues: analysis.issues };
+      }
+      const volunteers = await createVolunteersAtomic(db, importedVolunteersToDrafts(analysis.volunteers));
+      return {
+        volunteers: volunteers.map((v) => ({
+          ...v,
+          accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
+        })),
+      };
+    });
+    if ('validationIssues' in result && result.validationIssues) {
+      res.status(422).json({
+        error: `Import validation failed with ${result.validationIssues.length} issue(s). Resolve spreadsheet errors before importing.`,
+        issues: result.validationIssues,
+      });
+      return;
+    }
     res.status(201).json({
-      importedVolunteers: volunteers.length,
-      volunteers: volunteers.map((v) => ({
-        ...v,
-        accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
-      })),
+      importedVolunteers: result.volunteers.length,
+      volunteers: result.volunteers,
     });
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -2620,7 +2762,6 @@ router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), as
     res.status(400).json({ error: 'Invalid certificate template settings.' });
     return;
   }
-  const db = getDb();
   if (parsed.data.backgroundDataUrl && !/^data:image\/(png|jpeg|jpg|webp);base64,/.test(parsed.data.backgroundDataUrl)) {
     res.status(400).json({ error: 'Background must be a PNG, JPG, or WebP image.' });
     return;
@@ -2631,24 +2772,27 @@ router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), as
       return;
     }
   }
-  db.certificateSettings = {
-    ...db.certificateSettings,
-    eventName: parsed.data.eventName.trim(),
-    clubName: parsed.data.clubName.trim(),
-    issuerLine: parsed.data.issuerLine.trim(),
-    bodyText: parsed.data.bodyText.trim(),
-    backgroundDataUrl: parsed.data.backgroundDataUrl ?? db.certificateSettings.backgroundDataUrl,
-    signatories: parsed.data.signatories.map((s) => ({
-      id: s.id || generateId('sig'),
-      name: s.name.trim(),
-      title: s.title.trim(),
-      organization: s.organization.trim(),
-      signatureDataUrl: s.signatureDataUrl,
-    })),
-    updatedAt: new Date().toISOString(),
-  };
-  await saveDb();
-  res.json({ settings: db.certificateSettings });
+  const settings = await runDbMutation(async (db) => {
+    db.certificateSettings = {
+      ...db.certificateSettings,
+      eventName: parsed.data.eventName.trim(),
+      clubName: parsed.data.clubName.trim(),
+      issuerLine: parsed.data.issuerLine.trim(),
+      bodyText: parsed.data.bodyText.trim(),
+      backgroundDataUrl: parsed.data.backgroundDataUrl ?? db.certificateSettings.backgroundDataUrl,
+      signatories: parsed.data.signatories.map((s) => ({
+        id: s.id || generateId('sig'),
+        name: s.name.trim(),
+        title: s.title.trim(),
+        organization: s.organization.trim(),
+        signatureDataUrl: s.signatureDataUrl,
+      })),
+      updatedAt: new Date().toISOString(),
+    };
+    await saveDb();
+    return db.certificateSettings;
+  });
+  res.json({ settings });
 });
 
 export default router;

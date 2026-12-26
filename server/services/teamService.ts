@@ -19,7 +19,7 @@ import {
   type ImportedTeam,
 } from '../../src/shared/teamImportSchema.ts';
 import { generateId, generateOpaqueToken, hashPassword } from '../auth.ts';
-import { ensureDbShape, saveDb, userHasRole } from '../store.ts';
+import { ensureDbShape, runDbMutation, saveDb, userHasRole } from '../store.ts';
 
 export const ACTIVATION_TTL_MS = 1000 * 60 * 60 * 48; // 48 hours
 export const PASSWORD_RESET_TTL_MS = 1000 * 60 * 60 * 2; // 2 hours
@@ -218,170 +218,187 @@ export function issueTokenForUser(
  * the designated team leader completes self-service Sign Up via /student/signup.
  */
 export async function createTeamsWithParticipants(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   drafts: UnifiedTeamDraft[],
   _appOrigin?: string,
 ): Promise<CreateTeamsResult> {
-  ensureDatabaseShape(db);
-  if (drafts.length === 0) {
-    throw new TeamCreationError('No teams provided for registration.', 400);
-  }
-
-  const existingExternalIds = new Set(
-    db.teams
-      .flatMap((t) => [t.teamCode, t.externalTeamId].filter(Boolean) as string[])
-      .map((s) => s.trim().toUpperCase()),
-  );
-  const existingEmails = new Set(db.members.map((m) => normalizeEmail(m.email)));
-  const existingSrns = new Set(db.members.map((m) => normalizeSrn(m.studentCode)));
-
-  const batchExternalIds = new Set<string>();
-  const batchEmails = new Set<string>();
-  const batchSrns = new Set<string>();
-
-  for (const draft of drafts) {
-    const extId = draft.externalTeamId?.trim().toUpperCase();
-    if (extId) {
-      if (existingExternalIds.has(extId) || batchExternalIds.has(extId)) {
-        throw new TeamCreationError(`Team ID "${extId}" is already registered.`, 409);
-      }
-      batchExternalIds.add(extId);
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    if (drafts.length === 0) {
+      throw new TeamCreationError('No teams provided for registration.', 400);
     }
 
-    if (draft.members.length < 1 || draft.members.length > MAX_TEAM_SIZE) {
-      throw new TeamCreationError(
-        `Team "${draft.teamName}" must have between 1 and ${MAX_TEAM_SIZE} participants.`,
-        400,
-      );
-    }
+    const existingExternalIds = new Set(
+      db.teams
+        .flatMap((t) => [t.teamCode, t.externalTeamId].filter(Boolean) as string[])
+        .map((s) => s.trim().toUpperCase()),
+    );
+    const existingEmails = new Set(db.members.map((m) => normalizeEmail(m.email)));
+    const existingSrns = new Set(db.members.map((m) => normalizeSrn(m.studentCode)));
 
-    const leaders = draft.members.filter((m) => m.isLeader);
-    if (leaders.length !== 1) {
-      throw new TeamCreationError(
-        `Team "${draft.teamName}" must have exactly one designated Leader.`,
-        400,
-      );
-    }
+    const batchExternalIds = new Set<string>();
+    const batchEmails = new Set<string>();
+    const batchSrns = new Set<string>();
 
-    for (const m of draft.members) {
-      const emailKey = normalizeEmail(m.email);
-      const srnKey = normalizeSrn(m.studentCode);
-
-      if (existingEmails.has(emailKey) || batchEmails.has(emailKey)) {
-        throw new TeamCreationError(`Duplicate participant email: ${m.email}`, 409);
-      }
-      if (existingSrns.has(srnKey) || batchSrns.has(srnKey)) {
-        throw new TeamCreationError(`Duplicate participant SRN: ${m.studentCode}`, 409);
-      }
-
-      if (m.isLeader) {
-        const conflictingDemoOrAdmin = db.users.find(
-          (u) => !u.isDemo && u.email.toLowerCase() === emailKey && u.role === 'admin',
-        );
-        if (conflictingDemoOrAdmin) {
-          throw new TeamCreationError(
-            `Leader email "${m.email}" belongs to an administrator account.`,
-            409,
-          );
+    for (const draft of drafts) {
+      const extId = draft.externalTeamId?.trim().toUpperCase();
+      if (extId) {
+        if (existingExternalIds.has(extId) || batchExternalIds.has(extId)) {
+          throw new TeamCreationError(`Team ID "${extId}" is already registered.`, 409);
         }
+        batchExternalIds.add(extId);
       }
 
-      batchEmails.add(emailKey);
-      batchSrns.add(srnKey);
-    }
-  }
+      if (draft.members.length < 1 || draft.members.length > MAX_TEAM_SIZE) {
+        throw new TeamCreationError(
+          `Team "${draft.teamName}" must have between 1 and ${MAX_TEAM_SIZE} participants.`,
+          400,
+        );
+      }
 
-  const snapshotTeams = [...db.teams];
-  const snapshotMembers = [...db.members];
+      const leaders = draft.members.filter((m) => m.isLeader);
+      if (leaders.length !== 1) {
+        throw new TeamCreationError(
+          `Team "${draft.teamName}" must have exactly one designated Leader.`,
+          400,
+        );
+      }
 
-  const createdTeams: Array<Team & { members: TeamMember[] }> = [];
-  const invitations: InvitationSummary[] = [];
-  const nowIso = new Date().toISOString();
-
-  try {
-    for (const draft of [...drafts].reverse()) {
-      const teamId = generateId('tm');
-      const teamCode = generateUniqueTeamCode(db, draft.externalTeamId);
-      const dept = normalizeText(draft.department).toUpperCase();
-      const section = normalizeText(draft.section).toUpperCase();
-      const subject = normalizeText(draft.subject) || 'Project Expo';
-      const className =
-        normalizeText(draft.className) ||
-        (draft.semester ? generateClassName(draft.semester, dept, section) : 'Final Year');
-
-      const newMembers: TeamMember[] = draft.members.map((m) => {
-        const srnKey = normalizeSrn(m.studentCode);
+      for (const m of draft.members) {
         const emailKey = normalizeEmail(m.email);
-        const existingUser = m.isLeader
-          ? db.users.find((u) => !u.isDemo && u.email.toLowerCase() === emailKey && userHasRole(u, 'student'))
-          : undefined;
-        return {
-          id: generateId('st'),
-          teamId,
-          userId: existingUser?.id,
-          studentCode: srnKey,
-          fullName: normalizeText(m.fullName),
-          email: emailKey,
-          phone: normalizePhone(m.phone),
+        const srnKey = normalizeSrn(m.studentCode);
+
+        if (existingEmails.has(emailKey) || batchEmails.has(emailKey)) {
+          throw new TeamCreationError(`Duplicate participant email: ${m.email}`, 409);
+        }
+        if (existingSrns.has(srnKey) || batchSrns.has(srnKey)) {
+          throw new TeamCreationError(`Duplicate participant SRN: ${m.studentCode}`, 409);
+        }
+
+        if (m.isLeader) {
+          const conflictingDemoOrAdmin = db.users.find(
+            (u) => !u.isDemo && u.email.toLowerCase() === emailKey && u.role === 'admin',
+          );
+          if (conflictingDemoOrAdmin) {
+            throw new TeamCreationError(
+              `Leader email "${m.email}" belongs to an administrator account.`,
+              409,
+            );
+          }
+        }
+
+        batchEmails.add(emailKey);
+        batchSrns.add(srnKey);
+      }
+    }
+
+    const snapshotTeams = [...db.teams];
+    const snapshotMembers = [...db.members];
+    const snapshotUsers = db.users.map((u) => ({
+      ...u,
+      authorizedRoles: u.authorizedRoles ? [...u.authorizedRoles] : undefined,
+      disabledRoles: u.disabledRoles ? [...u.disabledRoles] : undefined,
+    }));
+
+    const createdTeams: Array<Team & { members: TeamMember[] }> = [];
+    const invitations: InvitationSummary[] = [];
+    const nowIso = new Date().toISOString();
+
+    try {
+      for (const draft of [...drafts].reverse()) {
+        const teamId = generateId('tm');
+        const teamCode = generateUniqueTeamCode(db, draft.externalTeamId);
+        const dept = normalizeText(draft.department).toUpperCase();
+        const section = normalizeText(draft.section).toUpperCase();
+        const subject = normalizeText(draft.subject) || 'Project Expo';
+        const className =
+          normalizeText(draft.className) ||
+          (draft.semester ? generateClassName(draft.semester, dept, section) : 'Final Year');
+
+        const newMembers: TeamMember[] = draft.members.map((m) => {
+          const srnKey = normalizeSrn(m.studentCode);
+          const emailKey = normalizeEmail(m.email);
+          const existingUser = m.isLeader
+            ? db.users.find(
+                (u) =>
+                  !u.isDemo &&
+                  u.email.toLowerCase() === emailKey &&
+                  u.role !== 'admin' &&
+                  (userHasRole(u, 'student') || Boolean(u.disabledRoles?.includes('student'))),
+              )
+            : undefined;
+          if (existingUser) {
+            restoreUserRoleAuthorization(db, existingUser.id, 'student');
+          }
+          return {
+            id: generateId('st'),
+            teamId,
+            userId: existingUser?.id,
+            studentCode: srnKey,
+            fullName: normalizeText(m.fullName),
+            email: emailKey,
+            phone: normalizePhone(m.phone),
+            department: dept,
+            section,
+            subject,
+            className,
+            isLeader: Boolean(m.isLeader),
+            qrToken: `INX-STU-${srnKey}`,
+            present: false,
+          };
+        });
+
+        const leader = newMembers.find((m) => m.isLeader)!;
+        const team: Team = {
+          id: teamId,
+          teamCode,
+          ...(draft.externalTeamId
+            ? { externalTeamId: draft.externalTeamId.trim().toUpperCase() }
+            : {}),
+          teamName: normalizeText(draft.teamName),
+          projectTitle: normalizeText(draft.projectTitle),
+          projectDescription: normalizeText(draft.projectDescription),
           department: dept,
+          ...(typeof draft.semester === 'number' ? { semester: draft.semester } : {}),
           section,
           subject,
           className,
-          isLeader: Boolean(m.isLeader),
-          qrToken: `INX-STU-${srnKey}`,
-          present: false,
+          roomNo: normalizeText(draft.roomNo).toUpperCase(),
+          leaderId: leader.id,
+          qrToken: generateOpaqueToken(`INX-TEAM-${teamCode}`),
+          certificateApproved: false,
+          studentAccessDisabled: false,
+          isActive: true,
+          isSampleData: false,
+          createdAt: nowIso,
         };
-      });
 
-      const leader = newMembers.find((m) => m.isLeader)!;
-      const team: Team = {
-        id: teamId,
-        teamCode,
-        ...(draft.externalTeamId
-          ? { externalTeamId: draft.externalTeamId.trim().toUpperCase() }
-          : {}),
-        teamName: normalizeText(draft.teamName),
-        projectTitle: normalizeText(draft.projectTitle),
-        projectDescription: normalizeText(draft.projectDescription),
-        department: dept,
-        ...(typeof draft.semester === 'number' ? { semester: draft.semester } : {}),
-        section,
-        subject,
-        className,
-        roomNo: normalizeText(draft.roomNo).toUpperCase(),
-        leaderId: leader.id,
-        qrToken: generateOpaqueToken(`INX-TEAM-${teamCode}`),
-        certificateApproved: false,
-        studentAccessDisabled: false,
-        isActive: true,
-        isSampleData: false,
-        createdAt: nowIso,
-      };
+        db.teams.unshift(team);
+        db.members.push(...newMembers);
+        createdTeams.unshift({ ...team, members: newMembers });
+        invitations.unshift({
+          teamId: team.id,
+          teamName: team.teamName,
+          leaderEmail: leader.email,
+          status: leader.userId ? 'activated' : 'pending',
+        });
+      }
 
-      db.teams.unshift(team);
-      db.members.push(...newMembers);
-      createdTeams.unshift({ ...team, members: newMembers });
-      invitations.unshift({
-        teamId: team.id,
-        teamName: team.teamName,
-        leaderEmail: leader.email,
-        status: leader.userId ? 'activated' : 'pending',
-      });
+      await saveDb();
+    } catch (err) {
+      db.teams = snapshotTeams;
+      db.members = snapshotMembers;
+      db.users = snapshotUsers;
+      throw err;
     }
 
-    await saveDb();
-  } catch (err) {
-    db.teams = snapshotTeams;
-    db.members = snapshotMembers;
-    throw err;
-  }
-
-  return {
-    teams: createdTeams,
-    invitations,
-    importedTeams: createdTeams.length,
-    importedStudents: createdTeams.reduce((s, t) => s + t.members.length, 0),
-  };
+    return {
+      teams: createdTeams,
+      invitations,
+      importedTeams: createdTeams.length,
+      importedStudents: createdTeams.reduce((s, t) => s + t.members.length, 0),
+    };
+  });
 }
 
 export function importedTeamsToDrafts(teams: ImportedTeam[]): UnifiedTeamDraft[] {
@@ -407,118 +424,129 @@ export function importedTeamsToDrafts(teams: ImportedTeam[]): UnifiedTeamDraft[]
 }
 
 export async function replaceTeamLeader(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   teamId: string,
   newLeaderMemberId: string,
   _appOrigin?: string,
 ): Promise<{ team: Team; newLeader: TeamMember; invitation: InvitationSummary }> {
-  ensureDatabaseShape(db);
-  const team = db.teams.find((t) => t.id === teamId);
-  if (!team) {
-    throw new TeamCreationError('Team not found.', 404);
-  }
-  const teamMembers = db.members.filter((m) => m.teamId === team.id);
-  const newLeader = teamMembers.find((m) => m.id === newLeaderMemberId);
-  if (!newLeader) {
-    throw new TeamCreationError('Selected participant does not belong to this team.', 400);
-  }
-  if (newLeader.isLeader && team.leaderId === newLeader.id) {
-    throw new TeamCreationError(`${newLeader.fullName} is already the designated team leader.`, 400);
-  }
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    const team = db.teams.find((t) => t.id === teamId);
+    if (!team) {
+      throw new TeamCreationError('Team not found.', 404);
+    }
+    const teamMembers = db.members.filter((m) => m.teamId === team.id);
+    const newLeader = teamMembers.find((m) => m.id === newLeaderMemberId);
+    if (!newLeader) {
+      throw new TeamCreationError('Selected participant does not belong to this team.', 400);
+    }
+    if (newLeader.isLeader && team.leaderId === newLeader.id) {
+      throw new TeamCreationError(`${newLeader.fullName} is already the designated team leader.`, 400);
+    }
 
-  const prevLeader = teamMembers.find((m) => m.isLeader);
-  const cleanEmail = normalizeEmail(newLeader.email);
-  const adminConflict = db.users.find(
-    (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && u.role === 'admin',
-  );
-  if (adminConflict) {
-    throw new TeamCreationError(
-      `Cannot assign leader: email "${newLeader.email}" belongs to an administrator account.`,
-      409,
+    const prevLeader = teamMembers.find((m) => m.isLeader);
+    const cleanEmail = normalizeEmail(newLeader.email);
+    const adminConflict = db.users.find(
+      (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && u.role === 'admin',
     );
-  }
-
-  if (prevLeader) {
-    const prevUserId = prevLeader.userId;
-    prevLeader.isLeader = false;
-    prevLeader.userId = undefined;
-    invalidatePendingChallengesFor(db, prevLeader.email, 'student', team.id);
-    if (prevUserId) {
-      const stillLeadsAnotherTeam = db.members.some(
-        (m) => m.id !== prevLeader.id && m.isLeader && m.userId === prevUserId,
+    if (adminConflict) {
+      throw new TeamCreationError(
+        `Cannot assign leader: email "${newLeader.email}" belongs to an administrator account.`,
+        409,
       );
-      if (!stillLeadsAnotherTeam) {
-        revokeUserRoleAuthorization(db, prevUserId, 'student');
+    }
+
+    if (prevLeader) {
+      const prevUserId = prevLeader.userId;
+      prevLeader.isLeader = false;
+      prevLeader.userId = undefined;
+      invalidatePendingChallengesFor(db, prevLeader.email, 'student', team.id);
+      if (prevUserId) {
+        const stillLeadsAnotherTeam = db.members.some(
+          (m) => m.id !== prevLeader.id && m.isLeader && m.userId === prevUserId,
+        );
+        if (!stillLeadsAnotherTeam) {
+          revokeUserRoleAuthorization(db, prevUserId, 'student');
+        }
       }
     }
-  }
 
-  newLeader.isLeader = true;
-  team.leaderId = newLeader.id;
+    newLeader.isLeader = true;
+    team.leaderId = newLeader.id;
 
-  const existingStudentUser = db.users.find(
-    (u) => !u.isDemo && u.email.toLowerCase() === cleanEmail && userHasRole(u, 'student'),
-  );
-  if (existingStudentUser) {
-    newLeader.userId = existingStudentUser.id;
-  }
+    const existingStudentUser = db.users.find(
+      (u) =>
+        !u.isDemo &&
+        u.email.toLowerCase() === cleanEmail &&
+        u.role !== 'admin' &&
+        (userHasRole(u, 'student') || Boolean(u.disabledRoles?.includes('student'))),
+    );
+    if (existingStudentUser) {
+      if (!team.studentAccessDisabled) {
+        restoreUserRoleAuthorization(db, existingStudentUser.id, 'student');
+      }
+      newLeader.userId = existingStudentUser.id;
+    }
 
-  await saveDb();
+    await saveDb();
 
-  return {
-    team,
-    newLeader,
-    invitation: {
-      teamId: team.id,
-      teamName: team.teamName,
-      leaderEmail: newLeader.email,
-      status: existingStudentUser ? 'activated' : 'pending',
-    },
-  };
+    return {
+      team,
+      newLeader,
+      invitation: {
+        teamId: team.id,
+        teamName: team.teamName,
+        leaderEmail: newLeader.email,
+        status: existingStudentUser ? 'activated' : 'pending',
+      },
+    };
+  });
 }
 
 export async function setTeamLeaderPortalAccess(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   teamId: string,
   enabled: boolean,
 ): Promise<{ accountStatus: UserAccountStatus; invitationStatus: InvitationDeliveryStatus }> {
-  ensureDatabaseShape(db);
-  const team = db.teams.find((t) => t.id === teamId);
-  if (!team) throw new TeamCreationError('Team not found.', 404);
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    const team = db.teams.find((t) => t.id === teamId);
+    if (!team) throw new TeamCreationError('Team not found.', 404);
 
-  const leader =
-    db.members.find((m) => m.id === team.leaderId && m.teamId === team.id) ??
-    db.members.find((m) => m.teamId === team.id && m.isLeader);
-  if (!leader) throw new TeamCreationError('Team leader record not found.', 404);
+    const leader =
+      db.members.find((m) => m.id === team.leaderId && m.teamId === team.id) ??
+      db.members.find((m) => m.teamId === team.id && m.isLeader);
+    if (!leader) throw new TeamCreationError('Team leader record not found.', 404);
 
-  team.studentAccessDisabled = !enabled;
+    team.studentAccessDisabled = !enabled;
 
-  const user =
-    (leader.userId ? db.users.find((u) => u.id === leader.userId) : undefined) ??
-    db.users.find((u) => !u.isDemo && u.email.toLowerCase() === leader.email.toLowerCase());
+    const user =
+      (leader.userId ? db.users.find((u) => u.id === leader.userId) : undefined) ??
+      db.users.find((u) => !u.isDemo && u.email.toLowerCase() === leader.email.toLowerCase());
 
-  if (user) {
-    if (enabled) {
-      restoreUserRoleAuthorization(db, user.id, 'student');
-      leader.userId = user.id;
-    } else {
-      revokeUserRoleAuthorization(db, user.id, 'student');
+    if (user) {
+      if (enabled) {
+        restoreUserRoleAuthorization(db, user.id, 'student');
+        leader.userId = user.id;
+      } else {
+        revokeUserRoleAuthorization(db, user.id, 'student');
+        invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
+      }
+    } else if (!enabled) {
       invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
     }
-  } else if (!enabled) {
-    invalidatePendingChallengesFor(db, leader.email, 'student', team.id);
-  }
 
-  await saveDb();
-  const status = computeRoleAccountStatus(db, 'student', leader.email, Boolean(team.studentAccessDisabled));
-  return {
-    accountStatus: status,
-    invitationStatus: status === 'disabled' ? 'disabled' : status === 'activated' ? 'activated' : 'pending',
-  };
+    await saveDb();
+    const status = computeRoleAccountStatus(db, 'student', leader.email, Boolean(team.studentAccessDisabled));
+    return {
+      accountStatus: status,
+      invitationStatus: status === 'disabled' ? 'disabled' : status === 'activated' ? 'activated' : 'pending',
+    };
+  });
 }
 
 export async function addTeamMemberAtomic(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   teamId: string,
   draft: {
     studentCode: string;
@@ -527,62 +555,64 @@ export async function addTeamMemberAtomic(
     phone?: string;
   },
 ): Promise<TeamMember> {
-  ensureDatabaseShape(db);
-  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
-  if (!team) {
-    throw new TeamCreationError('Team not found.', 404);
-  }
-  const currentMembers = db.members.filter((m) => m.teamId === team.id);
-  if (currentMembers.length >= MAX_TEAM_SIZE) {
-    throw new TeamCreationError(
-      `Team "${team.teamName}" already has the maximum of ${MAX_TEAM_SIZE} participants.`,
-      400,
-    );
-  }
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+    if (!team) {
+      throw new TeamCreationError('Team not found.', 404);
+    }
+    const currentMembers = db.members.filter((m) => m.teamId === team.id);
+    if (currentMembers.length >= MAX_TEAM_SIZE) {
+      throw new TeamCreationError(
+        `Team "${team.teamName}" already has the maximum of ${MAX_TEAM_SIZE} participants.`,
+        400,
+      );
+    }
 
-  const srnKey = normalizeSrn(draft.studentCode);
-  const emailKey = normalizeEmail(draft.email);
-  const cleanName = normalizeText(draft.fullName);
-  if (srnKey.length < 2) {
-    throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
-  }
-  if (cleanName.length < 2) {
-    throw new TeamCreationError('Provide participant full name (min 2 characters).', 400);
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailKey)) {
-    throw new TeamCreationError('Provide a valid participant email address.', 400);
-  }
+    const srnKey = normalizeSrn(draft.studentCode);
+    const emailKey = normalizeEmail(draft.email);
+    const cleanName = normalizeText(draft.fullName);
+    if (srnKey.length < 2) {
+      throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
+    }
+    if (cleanName.length < 2) {
+      throw new TeamCreationError('Provide participant full name (min 2 characters).', 400);
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailKey)) {
+      throw new TeamCreationError('Provide a valid participant email address.', 400);
+    }
 
-  if (db.members.some((m) => normalizeSrn(m.studentCode) === srnKey)) {
-    throw new TeamCreationError(`Duplicate participant SRN: ${draft.studentCode}`, 409);
-  }
-  if (db.members.some((m) => normalizeEmail(m.email) === emailKey)) {
-    throw new TeamCreationError(`Duplicate participant email: ${draft.email}`, 409);
-  }
+    if (db.members.some((m) => normalizeSrn(m.studentCode) === srnKey)) {
+      throw new TeamCreationError(`Duplicate participant SRN: ${draft.studentCode}`, 409);
+    }
+    if (db.members.some((m) => normalizeEmail(m.email) === emailKey)) {
+      throw new TeamCreationError(`Duplicate participant email: ${draft.email}`, 409);
+    }
 
-  const member: TeamMember = {
-    id: generateId('st'),
-    teamId: team.id,
-    studentCode: srnKey,
-    fullName: cleanName,
-    email: emailKey,
-    phone: normalizePhone(draft.phone ?? ''),
-    department: team.department,
-    section: team.section,
-    subject: team.subject,
-    className: team.className,
-    isLeader: false,
-    qrToken: `INX-STU-${srnKey}`,
-    present: false,
-  };
+    const member: TeamMember = {
+      id: generateId('st'),
+      teamId: team.id,
+      studentCode: srnKey,
+      fullName: cleanName,
+      email: emailKey,
+      phone: normalizePhone(draft.phone ?? ''),
+      department: team.department,
+      section: team.section,
+      subject: team.subject,
+      className: team.className,
+      isLeader: false,
+      qrToken: `INX-STU-${srnKey}`,
+      present: false,
+    };
 
-  db.members.push(member);
-  await saveDb();
-  return member;
+    db.members.push(member);
+    await saveDb();
+    return member;
+  });
 }
 
 export async function updateTeamMemberAtomic(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   teamId: string,
   memberId: string,
   patch: {
@@ -592,120 +622,131 @@ export async function updateTeamMemberAtomic(
     phone?: string;
   },
 ): Promise<{ member: TeamMember; previousLeaderUserId?: string }> {
-  ensureDatabaseShape(db);
-  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
-  if (!team) {
-    throw new TeamCreationError('Team not found.', 404);
-  }
-  const member = db.members.find((m) => m.id === memberId && m.teamId === team.id);
-  if (!member) {
-    throw new TeamCreationError('Participant not found in this team.', 404);
-  }
-
-  const nextSrn =
-    patch.studentCode !== undefined ? normalizeSrn(patch.studentCode) : member.studentCode;
-  const nextEmail =
-    patch.email !== undefined ? normalizeEmail(patch.email) : member.email.toLowerCase();
-  const nextName =
-    patch.fullName !== undefined ? normalizeText(patch.fullName) : member.fullName;
-  const nextPhone =
-    patch.phone !== undefined ? normalizePhone(patch.phone) : member.phone;
-
-  if (nextSrn.length < 2) {
-    throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
-  }
-  if (nextName.length < 2) {
-    throw new TeamCreationError('Participant full name must be at least 2 characters.', 400);
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
-    throw new TeamCreationError('Provide a valid email address.', 400);
-  }
-
-  if (
-    db.members.some((m) => m.id !== member.id && normalizeSrn(m.studentCode) === nextSrn)
-  ) {
-    throw new TeamCreationError(`SRN "${nextSrn}" is already registered to another participant.`, 409);
-  }
-  if (
-    db.members.some((m) => m.id !== member.id && normalizeEmail(m.email) === nextEmail)
-  ) {
-    throw new TeamCreationError(`Email "${nextEmail}" is already registered to another participant.`, 409);
-  }
-
-  let previousLeaderUserId: string | undefined;
-  const emailChanged = nextEmail !== member.email.toLowerCase();
-  if (emailChanged && member.isLeader) {
-    const adminConflict = db.users.find(
-      (u) => !u.isDemo && u.email.toLowerCase() === nextEmail && u.role === 'admin',
-    );
-    if (adminConflict) {
-      throw new TeamCreationError(
-        `Leader email "${nextEmail}" belongs to an administrator account.`,
-        409,
-      );
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+    if (!team) {
+      throw new TeamCreationError('Team not found.', 404);
     }
-    if (member.userId) {
-      previousLeaderUserId = member.userId;
-      const stillLeadsAnother = db.members.some(
-        (m) => m.id !== member.id && m.isLeader && m.userId === previousLeaderUserId,
+    const member = db.members.find((m) => m.id === memberId && m.teamId === team.id);
+    if (!member) {
+      throw new TeamCreationError('Participant not found in this team.', 404);
+    }
+
+    const nextSrn =
+      patch.studentCode !== undefined ? normalizeSrn(patch.studentCode) : member.studentCode;
+    const nextEmail =
+      patch.email !== undefined ? normalizeEmail(patch.email) : member.email.toLowerCase();
+    const nextName =
+      patch.fullName !== undefined ? normalizeText(patch.fullName) : member.fullName;
+    const nextPhone =
+      patch.phone !== undefined ? normalizePhone(patch.phone) : member.phone;
+
+    if (nextSrn.length < 2) {
+      throw new TeamCreationError('Provide a valid SRN / Student ID.', 400);
+    }
+    if (nextName.length < 2) {
+      throw new TeamCreationError('Participant full name must be at least 2 characters.', 400);
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(nextEmail)) {
+      throw new TeamCreationError('Provide a valid email address.', 400);
+    }
+
+    if (
+      db.members.some((m) => m.id !== member.id && normalizeSrn(m.studentCode) === nextSrn)
+    ) {
+      throw new TeamCreationError(`SRN "${nextSrn}" is already registered to another participant.`, 409);
+    }
+    if (
+      db.members.some((m) => m.id !== member.id && normalizeEmail(m.email) === nextEmail)
+    ) {
+      throw new TeamCreationError(`Email "${nextEmail}" is already registered to another participant.`, 409);
+    }
+
+    let previousLeaderUserId: string | undefined;
+    const emailChanged = nextEmail !== member.email.toLowerCase();
+    if (emailChanged && member.isLeader) {
+      const adminConflict = db.users.find(
+        (u) => !u.isDemo && u.email.toLowerCase() === nextEmail && u.role === 'admin',
       );
-      if (!stillLeadsAnother) {
-        revokeUserRoleAuthorization(db, previousLeaderUserId, 'student');
+      if (adminConflict) {
+        throw new TeamCreationError(
+          `Leader email "${nextEmail}" belongs to an administrator account.`,
+          409,
+        );
       }
-      member.userId = undefined;
+      if (member.userId) {
+        previousLeaderUserId = member.userId;
+        const stillLeadsAnother = db.members.some(
+          (m) => m.id !== member.id && m.isLeader && m.userId === previousLeaderUserId,
+        );
+        if (!stillLeadsAnother) {
+          revokeUserRoleAuthorization(db, previousLeaderUserId, 'student');
+        }
+        member.userId = undefined;
+      }
+      invalidatePendingChallengesFor(db, member.email, 'student', team.id);
+      const matchingStudentUser = db.users.find(
+        (u) =>
+          !u.isDemo &&
+          u.email.toLowerCase() === nextEmail &&
+          u.role !== 'admin' &&
+          (userHasRole(u, 'student') || Boolean(u.disabledRoles?.includes('student'))),
+      );
+      if (matchingStudentUser) {
+        if (!team.studentAccessDisabled) {
+          restoreUserRoleAuthorization(db, matchingStudentUser.id, 'student');
+        }
+        member.userId = matchingStudentUser.id;
+      }
     }
-    invalidatePendingChallengesFor(db, member.email, 'student', team.id);
-    const matchingStudentUser = db.users.find(
-      (u) => !u.isDemo && u.email.toLowerCase() === nextEmail && userHasRole(u, 'student'),
-    );
-    if (matchingStudentUser) {
-      member.userId = matchingStudentUser.id;
-    }
-  }
 
-  member.studentCode = nextSrn;
-  member.qrToken = `INX-STU-${nextSrn}`;
-  member.fullName = nextName;
-  member.email = nextEmail;
-  member.phone = nextPhone;
+    member.studentCode = nextSrn;
+    member.qrToken = `INX-STU-${nextSrn}`;
+    member.fullName = nextName;
+    member.email = nextEmail;
+    member.phone = nextPhone;
 
-  await saveDb();
-  return { member, previousLeaderUserId };
+    await saveDb();
+    return { member, previousLeaderUserId };
+  });
 }
 
 export async function removeTeamMemberAtomic(
-  db: ExpoDatabase,
+  _db: ExpoDatabase,
   teamId: string,
   memberId: string,
 ): Promise<void> {
-  ensureDatabaseShape(db);
-  const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
-  if (!team) {
-    throw new TeamCreationError('Team not found.', 404);
-  }
-  const teamMembers = db.members.filter((m) => m.teamId === team.id);
-  const target = teamMembers.find((m) => m.id === memberId);
-  if (!target) {
-    throw new TeamCreationError('Participant not found in this team.', 404);
-  }
-  if (target.isLeader) {
-    throw new TeamCreationError(
-      'Cannot remove the designated Team Leader. Assign a replacement leader first.',
-      409,
-    );
-  }
-  if (teamMembers.length <= 1) {
-    throw new TeamCreationError('A team must retain at least one registered participant.', 409);
-  }
-  if (target.present) {
-    throw new TeamCreationError(
-      'Cannot remove a participant whose attendance has already been recorded.',
-      409,
-    );
-  }
+  return runDbMutation(async (db) => {
+    ensureDatabaseShape(db);
+    const team = db.teams.find((t) => t.id === teamId && t.isActive !== false);
+    if (!team) {
+      throw new TeamCreationError('Team not found.', 404);
+    }
+    const teamMembers = db.members.filter((m) => m.teamId === team.id);
+    const target = teamMembers.find((m) => m.id === memberId);
+    if (!target) {
+      throw new TeamCreationError('Participant not found in this team.', 404);
+    }
+    if (target.isLeader) {
+      throw new TeamCreationError(
+        'Cannot remove the designated Team Leader. Assign a replacement leader first.',
+        409,
+      );
+    }
+    if (teamMembers.length <= 1) {
+      throw new TeamCreationError('A team must retain at least one registered participant.', 409);
+    }
+    if (target.present) {
+      throw new TeamCreationError(
+        'Cannot remove a participant whose attendance has already been recorded.',
+        409,
+      );
+    }
 
-  db.members = db.members.filter((m) => m.id !== target.id);
-  await saveDb();
+    db.members = db.members.filter((m) => m.id !== target.id);
+    await saveDb();
+  });
 }
 
 export function legacyProvisionUnusedStub(): string {
