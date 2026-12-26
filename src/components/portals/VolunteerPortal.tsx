@@ -349,8 +349,8 @@ export const VolunteerPortal: React.FC<{
       <div id={fileScannerId} className="hidden" />
 
       {/* 01. Workspace Intro */}
-      <div id="vol-overview" className="scroll-mt-24 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
+      <div id="vol-overview" className="scroll-mt-24 flex flex-wrap items-start justify-between gap-3">
+        <div className="flex-1 min-w-[min(100%,280px)]">
           <h1 className="type-page-title">Attendance Workspace</h1>
           <p className="type-body-sm mt-1">Verify participants and manage expo attendance.</p>
         </div>
@@ -361,39 +361,47 @@ export const VolunteerPortal: React.FC<{
       </div>
 
       {/* 02. Attendance Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card padding="sm" className="space-y-1.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Total Enrolled</p>
-          <p className="type-stat text-3xl">
-            <AnimatedNumber value={totalEnrolled} durationMs={320} />
-          </p>
-          <p className="text-sm text-[var(--text-muted)]">Registered students</p>
+          <div className="mt-auto space-y-1">
+            <p className="type-stat text-3xl">
+              <AnimatedNumber value={totalEnrolled} durationMs={320} />
+            </p>
+            <p className="text-sm text-[var(--text-muted)]">Registered students</p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-1.5">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Checked In</p>
-          <p className="type-stat text-3xl theme-accent-text">
-            <AnimatedNumber value={presentList.length} durationMs={320} />
-          </p>
-          <p className="text-sm text-[var(--text-muted)]">Marked present</p>
+          <div className="mt-auto space-y-1">
+            <p className="type-stat text-3xl theme-accent-text">
+              <AnimatedNumber value={presentList.length} durationMs={320} />
+            </p>
+            <p className="text-sm text-[var(--text-muted)]">Marked present</p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-1.5">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Pending Check-In</p>
-          <p className="type-stat text-3xl">
-            <AnimatedNumber value={pendingCount} durationMs={320} />
-          </p>
-          <p className="text-sm text-[var(--text-muted)]">Awaiting arrival</p>
+          <div className="mt-auto space-y-1">
+            <p className="type-stat text-3xl">
+              <AnimatedNumber value={pendingCount} durationMs={320} />
+            </p>
+            <p className="text-sm text-[var(--text-muted)]">Awaiting arrival</p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-2.5">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <p className="type-caption">Attendance Rate</p>
             <p className="type-stat text-2xl">
               <AnimatedNumber value={attendancePct} suffix="%" durationMs={320} />
             </p>
           </div>
-          <ProgressBar value={presentList.length} max={totalEnrolled} label="Attendance progress" />
+          <div className="mt-auto pt-1">
+            <ProgressBar value={presentList.length} max={totalEnrolled} label="Attendance progress" />
+          </div>
         </Card>
       </div>
 
@@ -543,7 +551,7 @@ export const VolunteerPortal: React.FC<{
                     if (lookupError) setLookupError(null);
                   }}
                   placeholder="Team ID (e.g. INX-101) or USN"
-                  className={`${inputClass} pl-9 ${manualCode ? 'pr-8' : ''} text-base sm:text-xs font-mono`}
+                  className={`${inputClass} pl-9 ${manualCode ? 'pr-8' : ''} text-sm sm:text-[15px] font-mono`}
                 />
                 {manualCode && (
                   <button
@@ -750,7 +758,7 @@ export const VolunteerPortal: React.FC<{
                         </div>
                       </label>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
                         <Badge variant={m.present ? 'success' : 'neutral'}>
                           {isUpdatingThis ? (
                             <DottedLoader size={12} label="Updating..." />

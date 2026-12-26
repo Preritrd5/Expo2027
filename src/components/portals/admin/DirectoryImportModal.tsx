@@ -296,7 +296,7 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                 </Button>
                 {selectedFile && (
                   <>
-                    <span className="text-sm text-[#FFFFFF] font-medium">
+                    <span className="text-sm text-[#FFFFFF] font-medium min-w-0 max-w-full truncate">
                       {selectedFile.name} ({formatBytes(selectedFile.size)})
                     </span>
                     <button

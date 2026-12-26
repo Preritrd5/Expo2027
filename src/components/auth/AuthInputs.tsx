@@ -122,11 +122,11 @@ export const PasswordStrengthIndicator: React.FC<{
           />
         ))}
       </div>
-      <div className="flex items-center justify-between gap-2 text-[13px] leading-snug">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] leading-snug">
         <span className="font-semibold" style={{ color: activeColor }}>
           Strength: {strength.label}
         </span>
-        <span className="text-[var(--auth-muted)] text-right truncate">
+        <span className="text-[var(--auth-muted)] text-right">
           {strength.suggestion}
         </span>
       </div>

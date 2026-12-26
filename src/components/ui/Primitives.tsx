@@ -57,6 +57,9 @@ export const inputClass =
 export const selectClass =
   'min-h-[50px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150';
 
+export const selectCompactClass =
+  'min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150';
+
 export const buttonPrimary =
   'inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] theme-accent-btn disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer';
 
@@ -376,7 +379,7 @@ export const TabGroup: React.FC<{
             aria-selected={active}
             onClick={() => onChange(tab.id)}
             className={`relative shrink-0 ${
-              fullWidth ? 'flex-1 min-w-[76px]' : ''
+              fullWidth ? (compact ? 'flex-1 min-w-[60px]' : 'flex-1 min-w-[76px]') : ''
             } ${
               compact ? 'min-h-[36px] px-2.5 py-1.5 text-xs sm:text-[13px]' : 'min-h-[42px] px-3.5 sm:px-4 py-2 text-sm sm:text-[15px]'
             } rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap text-center ${
@@ -686,7 +689,7 @@ export const ConfirmDialog: React.FC<{
   <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-md">
     <div className="space-y-5">
       <p className="type-body-sm text-[var(--text-secondary)]">{description}</p>
-      <div className="flex justify-end gap-2">
+      <div className="flex flex-wrap justify-end gap-2.5">
         <Button variant="secondary" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
@@ -812,10 +815,10 @@ export const Field: React.FC<{
   children: React.ReactNode;
 }> = ({ label, hint, error, children }) => (
   <label className="block space-y-1.5 min-w-0">
-    <div className="flex items-baseline justify-between gap-2 min-h-[20px]">
+    <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 min-h-[22px]">
       <span className="type-label leading-snug">{label}</span>
       {hint && (
-        <span className="text-[13px] text-[var(--text-muted)] truncate text-right">{hint}</span>
+        <span className="text-[13px] text-[var(--text-muted)] text-right">{hint}</span>
       )}
     </div>
     {children}

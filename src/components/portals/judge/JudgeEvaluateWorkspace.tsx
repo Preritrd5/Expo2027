@@ -592,7 +592,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
       {/* Room Selector Banner */}
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div>
+          <div className="min-w-0 flex-1">
             <p className="type-overline">Room Allocation &amp; Active Round</p>
             <div className="flex flex-wrap items-center gap-2 mt-1.5">
               <h2 className="type-heading-sm">{evaluationConfig.roundName}</h2>

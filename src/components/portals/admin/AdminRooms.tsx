@@ -36,6 +36,7 @@ import {
   ProgressBar,
   inputClass,
   selectClass,
+  selectCompactClass,
 } from '../../ui/Primitives.tsx';
 import {
   DocumentLoader,
@@ -489,13 +490,14 @@ export const AdminRooms: React.FC<{
       <AdminPageHeader
         title="Rooms & Allocation"
         description="Configure expo halls, bulk import rooms via Excel, monitor capacity, and assign or balance teams."
+        stackedActions
         badge={
           <Badge variant={unassigned.length > 0 ? 'warning' : 'success'} className="font-mono">
             {unassigned.length} Unassigned · {stats.occupancyPct}% Occupied
           </Badge>
         }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <>
             <Button
               size="sm"
               variant="secondary"
@@ -573,12 +575,12 @@ export const AdminRooms: React.FC<{
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               Add Room
             </Button>
-          </div>
+          </>
         }
       />
 
       {/* Room Summary Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
         <AdminStatCard
           label="Expo Rooms"
           value={rooms.length}
@@ -650,7 +652,7 @@ export const AdminRooms: React.FC<{
                     disabled={assigningTeamId === t.id}
                     aria-label={`Assign room for ${t.teamName}`}
                     onChange={(e) => e.target.value && void handleAssign(t.id, e.target.value)}
-                    className={`${selectClass} min-h-[36px] w-full sm:w-auto px-2.5 py-1.5`}
+                    className={`${selectCompactClass} w-full sm:w-auto sm:max-w-[180px] shrink-0`}
                   >
                     <option value="">Assign...</option>
                     {rooms.map((r) => {
@@ -729,7 +731,7 @@ export const AdminRooms: React.FC<{
             return (
               <Card key={r.id} padding="md" className="space-y-4">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0 space-y-1.5">
+                  <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <MapPin className="w-4 h-4 theme-accent-text shrink-0" aria-hidden="true" />
                       <h4 className="text-base font-bold text-[var(--text-primary)] font-mono">
@@ -825,7 +827,7 @@ export const AdminRooms: React.FC<{
                           disabled={assigningTeamId === t.id}
                           aria-label={`Change room for ${t.teamName}`}
                           onChange={(e) => void handleAssign(t.id, e.target.value)}
-                          className={`${selectClass} min-h-[36px] w-full sm:w-auto shrink-0 px-2.5 py-1.5`}
+                          className={`${selectCompactClass} w-full sm:w-auto sm:max-w-[180px] shrink-0`}
                         >
                           <option value="">Unassign</option>
                           {rooms.map((opt) => {

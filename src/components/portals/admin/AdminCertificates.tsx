@@ -468,7 +468,7 @@ export const AdminCertificates: React.FC<{
       )}
 
       {/* Certificate KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <AdminStatCard
           label="Total Teams"
           value={teams.length}
@@ -1031,7 +1031,7 @@ export const AdminCertificates: React.FC<{
           </form>
 
           {/* Right Panel: Sticky Live Accurate Preview */}
-          <Card padding="md" className="xl:col-span-6 xl:sticky xl:top-20">
+          <Card padding="md" className="xl:col-span-6 xl:sticky xl:top-2">
             <CertificatePreview
               settings={settings}
               sampleTeam={approvedTeams[0] ?? teams[0]}

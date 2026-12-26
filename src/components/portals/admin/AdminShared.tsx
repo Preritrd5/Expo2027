@@ -1,24 +1,50 @@
 import React from 'react';
 import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { AnimatedNumber, Button, SearchInput, selectClass } from '../../ui/Primitives.tsx';
+import { AnimatedNumber, Button, SearchInput, selectCompactClass } from '../../ui/Primitives.tsx';
 
 export const AdminPageHeader: React.FC<{
   title: string;
   description: string;
   badge?: React.ReactNode;
   actions?: React.ReactNode;
-}> = ({ title, description, badge, actions }) => (
-  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-    <div className="min-w-0 space-y-1">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <h2 className="type-page-title">{title}</h2>
-        {badge}
+  stackedActions?: boolean;
+}> = ({ title, description, badge, actions, stackedActions = false }) => {
+  if (stackedActions) {
+    return (
+      <div className="space-y-4">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="type-page-title">{title}</h2>
+            {badge}
+          </div>
+          <p className="type-body-sm max-w-3xl">{description}</p>
+        </div>
+        {actions && (
+          <div className="flex flex-wrap items-center gap-2 max-w-full">
+            {actions}
+          </div>
+        )}
       </div>
-      <p className="type-body-sm max-w-2xl">{description}</p>
+    );
+  }
+
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
+      <div className="flex-1 min-w-[min(100%,380px)] space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h2 className="type-page-title">{title}</h2>
+          {badge}
+        </div>
+        <p className="type-body-sm max-w-2xl">{description}</p>
+      </div>
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 max-w-full pt-0.5">
+          {actions}
+        </div>
+      )}
     </div>
-    {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
-  </div>
-);
+  );
+};
 
 export const AdminStatCard: React.FC<{
   label: string;
@@ -32,7 +58,9 @@ export const AdminStatCard: React.FC<{
   const inner = (
     <>
       <div className="flex items-start justify-between gap-3">
-        <p className="text-[14px] font-medium text-[var(--text-secondary)]">{label}</p>
+        <p className="text-[14px] font-medium leading-snug text-[var(--text-secondary)]">
+          {label}
+        </p>
         {Icon && (
           <span
             aria-hidden="true"
@@ -42,14 +70,16 @@ export const AdminStatCard: React.FC<{
           </span>
         )}
       </div>
-      <p className="type-stat text-[32px] sm:text-[38px] leading-none mt-3">
-        <AnimatedNumber value={value} suffix={suffix} durationMs={420} />
-      </p>
-      <div className="flex items-center justify-between gap-2 mt-2.5">
-        <p className="text-sm text-[var(--text-muted)] truncate">{sub}</p>
-        {onClick && actionHint && (
-          <span className="text-[13px] font-semibold theme-accent-text shrink-0">{actionHint}</span>
-        )}
+      <div className="mt-auto pt-3">
+        <p className="type-stat text-[32px] sm:text-[38px] leading-none">
+          <AnimatedNumber value={value} suffix={suffix} durationMs={420} />
+        </p>
+        <div className="flex items-center justify-between gap-2 mt-2.5">
+          <p className="text-sm text-[var(--text-muted)] truncate">{sub}</p>
+          {onClick && actionHint && (
+            <span className="text-[13px] font-semibold theme-accent-text shrink-0">{actionHint}</span>
+          )}
+        </div>
       </div>
     </>
   );
@@ -59,14 +89,14 @@ export const AdminStatCard: React.FC<{
       <button
         type="button"
         onClick={onClick}
-        className="w-full text-left dark-surface dark-card dark-card-interactive p-5 sm:p-6 cursor-pointer"
+        className="w-full h-full flex flex-col text-left dark-surface dark-card dark-card-interactive p-5 sm:p-6 cursor-pointer"
       >
         {inner}
       </button>
     );
   }
 
-  return <div className="dark-surface dark-card p-5 sm:p-6">{inner}</div>;
+  return <div className="h-full flex flex-col dark-surface dark-card p-5 sm:p-6">{inner}</div>;
 };
 
 export const AdminFilterBar: React.FC<{
@@ -93,17 +123,17 @@ export const AdminFilterBar: React.FC<{
   filters,
 }) => (
   <div className="dark-surface dark-card p-4 sm:p-5 space-y-3">
-    <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+    <div className="flex flex-wrap items-center gap-2.5">
       <SearchInput
         value={search}
         onChange={onSearchChange}
         placeholder={searchPlaceholder}
         ariaLabel={searchAriaLabel}
-        className="flex-1 min-w-0 lg:max-w-sm"
+        className="flex-1 min-w-[min(100%,260px)] max-w-full lg:max-w-md"
       />
-      {filters && <div className="flex flex-wrap items-center gap-2">{filters}</div>}
+      {filters && <div className="flex flex-wrap items-center gap-2 max-w-full">{filters}</div>}
       {hasActiveFilters && (
-        <Button size="sm" variant="ghost" onClick={onResetFilters} className="self-start lg:self-auto">
+        <Button size="sm" variant="ghost" onClick={onResetFilters}>
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
           Reset
         </Button>
@@ -133,7 +163,7 @@ export const AdminPagination: React.FC<{
 
   return (
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-      <div className="flex items-center gap-3 text-sm text-[var(--text-secondary)] tabular-nums">
+      <div className="flex flex-wrap items-center gap-3 text-sm text-[var(--text-secondary)] tabular-nums">
         <span>
           Rows {start}–{end} of {totalItems}
         </span>
@@ -144,7 +174,7 @@ export const AdminPagination: React.FC<{
               value={pageSize}
               onChange={(e) => onPageSizeChange(Number(e.target.value))}
               aria-label="Rows per page"
-              className={`${selectClass} min-h-[38px] px-2.5 py-1`}
+              className={`${selectCompactClass} px-2.5`}
             >
               <option value={10}>10</option>
               <option value={25}>25</option>

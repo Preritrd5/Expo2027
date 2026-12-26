@@ -212,7 +212,7 @@ export const TeamDetailsDrawer: React.FC<{
                   value={selectedLeaderId}
                   disabled={leaderActionBusy !== null}
                   onChange={(e) => setSelectedLeaderId(e.target.value)}
-                  className="flex-1 min-h-[38px] rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-default)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
+                  className="flex-1 min-w-0 w-full sm:w-auto min-h-[38px] rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-default)] px-3 py-1.5 text-sm text-[var(--text-primary)]"
                 >
                   {team.members.map((m) => (
                     <option key={m.id} value={m.id}>

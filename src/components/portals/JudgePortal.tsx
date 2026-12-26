@@ -408,49 +408,57 @@ export const JudgePortal: React.FC<{
           </Card>
 
           {/* 5 Operational KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
-            <Card>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+            <Card className="h-full flex flex-col justify-between gap-2">
               <p className="type-overline">Assigned Rooms</p>
-              <p className="text-3xl font-bold font-mono text-[var(--text-heading)] mt-1.5">
-                <AnimatedNumber value={roomOptions.length} />
-              </p>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                {roomOptions.length > 0 ? roomOptions.join(', ') : 'None assigned'}
-              </p>
+              <div className="mt-auto space-y-1">
+                <p className="text-3xl font-bold font-mono text-[var(--text-heading)] tabular-nums">
+                  <AnimatedNumber value={roomOptions.length} />
+                </p>
+                <p className="text-xs text-[var(--text-muted)] truncate">
+                  {roomOptions.length > 0 ? roomOptions.join(', ') : 'None assigned'}
+                </p>
+              </div>
             </Card>
-            <Card>
+            <Card className="h-full flex flex-col justify-between gap-2">
               <p className="type-overline">Assigned Teams</p>
-              <p className="text-3xl font-bold font-mono text-[var(--text-heading)] mt-1.5">
-                <AnimatedNumber value={teams.length} />
-              </p>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                Auto-synced from room allocation
-              </p>
+              <div className="mt-auto space-y-1">
+                <p className="text-3xl font-bold font-mono text-[var(--text-heading)] tabular-nums">
+                  <AnimatedNumber value={teams.length} />
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Auto-synced from room allocation
+                </p>
+              </div>
             </Card>
-            <Card>
+            <Card className="h-full flex flex-col justify-between gap-2">
               <p className="type-overline">Completed Evaluations</p>
-              <p className="text-3xl font-bold font-mono text-emerald-400 mt-1.5">
-                <AnimatedNumber value={completedTeams.length} />
-              </p>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                Official locked submissions
-              </p>
+              <div className="mt-auto space-y-1">
+                <p className="text-3xl font-bold font-mono text-emerald-400 tabular-nums">
+                  <AnimatedNumber value={completedTeams.length} />
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Official locked submissions
+                </p>
+              </div>
             </Card>
-            <Card>
+            <Card className="h-full flex flex-col justify-between gap-2">
               <p className="type-overline">Pending Evaluations</p>
-              <p className="text-3xl font-bold font-mono text-amber-300 mt-1.5">
-                <AnimatedNumber value={pendingTeams.length} />
-              </p>
-              <p className="text-xs text-[var(--text-muted)] mt-1">
-                {draftTeams.length} saved as draft
-              </p>
+              <div className="mt-auto space-y-1">
+                <p className="text-3xl font-bold font-mono text-amber-300 tabular-nums">
+                  <AnimatedNumber value={pendingTeams.length} />
+                </p>
+                <p className="text-xs text-[var(--text-muted)]">
+                  {draftTeams.length} saved as draft
+                </p>
+              </div>
             </Card>
-            <Card>
+            <Card className="sm:col-span-2 lg:col-span-1 h-full flex flex-col justify-between gap-2">
               <p className="type-overline">Progress</p>
-              <p className="text-3xl font-bold font-mono theme-accent-text mt-1.5">
-                {progressPct}%
-              </p>
-              <div className="mt-2">
+              <div className="mt-auto space-y-2">
+                <p className="text-3xl font-bold font-mono theme-accent-text tabular-nums">
+                  {progressPct}%
+                </p>
                 <ProgressBar value={completedTeams.length} max={Math.max(1, teams.length)} />
               </div>
             </Card>
@@ -747,7 +755,7 @@ export const JudgePortal: React.FC<{
                   aria-label="Filter completed evaluations by room"
                   value={completedRoom}
                   onChange={(e) => setCompletedRoom(e.target.value)}
-                  className={selectClass}
+                  className={`${selectClass} w-full`}
                 >
                   <option value="ALL">All Rooms</option>
                   {roomOptions.map((r) => (
@@ -762,7 +770,7 @@ export const JudgePortal: React.FC<{
                   aria-label="Sort completed evaluations"
                   value={completedSort}
                   onChange={(e) => setCompletedSort(e.target.value as CompletedSort)}
-                  className={selectClass}
+                  className={`${selectClass} w-full`}
                 >
                   <option value="newest">Newest Submitted</option>
                   <option value="highest">Highest Score</option>
@@ -790,18 +798,18 @@ export const JudgePortal: React.FC<{
           ) : (
             <Card padding="none">
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead>
-                    <tr className="border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-left text-xs text-[var(--text-muted)]">
-                      <th className="py-3 px-4 font-semibold">Team</th>
-                      <th className="py-3 px-4 font-semibold">Project Title</th>
-                      <th className="py-3 px-4 font-semibold">Room</th>
-                      <th className="py-3 px-4 font-semibold text-right">Score</th>
-                      <th className="py-3 px-4 font-semibold">Submitted</th>
-                      <th className="py-3 px-4 font-semibold text-right">Action</th>
+                <table className="w-full text-[15px] min-w-[780px]">
+                  <thead className="table-head">
+                    <tr className="text-left">
+                      <th className="py-4 px-5 font-semibold">Team</th>
+                      <th className="py-4 px-5 font-semibold">Project Title</th>
+                      <th className="py-4 px-5 font-semibold">Room</th>
+                      <th className="py-4 px-5 font-semibold text-right">Score</th>
+                      <th className="py-4 px-5 font-semibold">Submitted</th>
+                      <th className="py-4 px-5 font-semibold text-right">Action</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border-default)]">
+                  <tbody>
                     {pagedCompleted.map((t) => {
                       const ev = t.evaluation!;
                       const pct =
@@ -809,30 +817,30 @@ export const JudgePortal: React.FC<{
                           ? Math.round((ev.totalScore / ev.maxTotal) * 100)
                           : 0;
                       return (
-                        <tr key={t.id} className="hover:bg-[var(--bg-interactive-hover)]/40">
-                          <td className="py-3 px-4">
+                        <tr key={t.id} className="table-row">
+                          <td className="py-4 px-5 whitespace-nowrap">
                             <p className="font-mono text-xs font-semibold theme-accent-text">
                               {t.teamCode}
                             </p>
                             <p className="font-medium text-[var(--text-heading)]">{t.teamName}</p>
                           </td>
-                          <td className="py-3 px-4 text-[var(--text-primary)] max-w-xs truncate">
+                          <td className="py-4 px-5 text-[var(--text-primary)] max-w-xs truncate">
                             {t.projectTitle}
                           </td>
-                          <td className="py-3 px-4 font-mono text-xs text-[var(--text-secondary)]">
+                          <td className="py-4 px-5 font-mono text-xs text-[var(--text-secondary)] whitespace-nowrap">
                             {t.roomNo || 'Unassigned'}
                           </td>
-                          <td className="py-3 px-4 text-right font-mono font-semibold text-[var(--text-heading)]">
+                          <td className="py-4 px-5 text-right font-mono font-semibold text-[var(--text-heading)] tabular-nums whitespace-nowrap">
                             {ev.totalScore} / {ev.maxTotal}
                             <span className="text-xs text-[var(--text-muted)] ml-1.5">({pct}%)</span>
                           </td>
-                          <td className="py-3 px-4 text-xs text-[var(--text-secondary)]">
+                          <td className="py-4 px-5 text-xs text-[var(--text-secondary)] whitespace-nowrap">
                             <span className="inline-flex items-center gap-1">
                               <Clock className="w-3.5 h-3.5 text-[var(--text-muted)]" aria-hidden="true" />
                               {formatDateTime(ev.submittedAt || ev.updatedAt)}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-4 px-5 text-right whitespace-nowrap">
                             <Button
                               variant="secondary"
                               size="sm"

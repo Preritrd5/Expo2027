@@ -110,7 +110,7 @@ export const AttendanceRecordsSection: React.FC<{
             onChange={setSearchFilter}
             placeholder="Search name, USN, team, room…"
             ariaLabel="Search attendance records"
-            className="w-full sm:w-64"
+            className="w-full sm:flex-1 sm:min-w-[220px] sm:max-w-sm"
           />
 
           <select
@@ -175,15 +175,15 @@ export const AttendanceRecordsSection: React.FC<{
         <>
           {/* Desktop Responsive Table */}
           <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-[15px] text-left">
+            <table className="w-full text-[15px] text-left min-w-[780px]">
               <thead className="table-head">
                 <tr>
-                  <th className="py-3.5 px-5 font-semibold">Student</th>
-                  <th className="py-3.5 px-5 font-semibold">Team</th>
-                  <th className="py-3.5 px-5 font-semibold">Dept / Sec</th>
-                  <th className="py-3.5 px-5 font-semibold">Subject / Class</th>
-                  <th className="py-3.5 px-5 font-semibold">Room</th>
-                  <th className="py-3.5 px-5 font-semibold text-right">Check-In Time</th>
+                  <th className="py-4 px-5 font-semibold">Student</th>
+                  <th className="py-4 px-5 font-semibold">Team</th>
+                  <th className="py-4 px-5 font-semibold">Dept / Sec</th>
+                  <th className="py-4 px-5 font-semibold">Subject / Class</th>
+                  <th className="py-4 px-5 font-semibold">Room</th>
+                  <th className="py-4 px-5 font-semibold text-right">Check-In Time</th>
                 </tr>
               </thead>
               <tbody>

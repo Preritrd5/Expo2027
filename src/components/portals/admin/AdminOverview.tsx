@@ -146,8 +146,8 @@ export const AdminOverview: React.FC<{
     <div className="space-y-6">
       {/* 1. Dashboard Introduction & Primary Quick Actions */}
       <Card padding="md" className="space-y-5">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-          <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs uppercase tracking-[0.16em] theme-accent-text font-semibold">
                 {config.clubName}
@@ -266,7 +266,7 @@ export const AdminOverview: React.FC<{
       </div>
 
       {/* Secondary Operations Metrics */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <AdminStatCard
           label="Present Check-ins"
           value={stats.presentStudents}
@@ -397,8 +397,8 @@ export const AdminOverview: React.FC<{
         </Card>
 
         {/* Department Attendance Chart */}
-        <Card padding="md" className="lg:col-span-7">
-          <div className="flex items-start justify-between gap-3 mb-4">
+        <Card padding="md" className="lg:col-span-7 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
             <div>
               <h3 className="type-card-title">Department-wise Attendance</h3>
               <p className="type-caption mt-0.5">
@@ -472,8 +472,8 @@ export const AdminOverview: React.FC<{
       {/* 4. Progress & Attention Center */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         {/* Room Occupancy & Operational Readiness */}
-        <Card padding="md" className="lg:col-span-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
+        <Card padding="md" className="lg:col-span-6 space-y-5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="type-card-title">Room Allocation &amp; Expo Progress</h3>
               <p className="type-caption mt-0.5">Capacity utilization and milestone completion</p>
@@ -530,8 +530,8 @@ export const AdminOverview: React.FC<{
         </Card>
 
         {/* Administrative Attention Required */}
-        <Card padding="md" className="lg:col-span-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+        <Card padding="md" className="lg:col-span-6 space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="type-card-title">Administrative Attention</h3>
               <p className="type-caption mt-0.5">Actionable items derived from live expo records</p>

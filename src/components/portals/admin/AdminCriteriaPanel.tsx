@@ -288,7 +288,7 @@ export const AdminCriteriaPanel: React.FC<{
               />
             </Field>
 
-            <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] cursor-pointer text-sm">
+            <label className="min-h-[50px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-[var(--radius-input)] theme-canvas-subtle border border-[var(--border-default)] cursor-pointer text-sm">
               <input
                 type="checkbox"
                 checked={allowDecimals}
@@ -298,7 +298,7 @@ export const AdminCriteriaPanel: React.FC<{
               <span className="text-[var(--text-primary)]">Allow decimal scores (e.g. 8.5)</span>
             </label>
 
-            <label className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] cursor-pointer text-sm">
+            <label className="min-h-[50px] flex items-center gap-2.5 px-3.5 py-2.5 rounded-[var(--radius-input)] theme-canvas-subtle border border-[var(--border-default)] cursor-pointer text-sm">
               <input
                 type="checkbox"
                 checked={isPublished}

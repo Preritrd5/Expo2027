@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Plus, Trash2 } from 'lucide-react';
 import type { Room } from '../../../shared/types.ts';
-import { Alert, Badge, Button, ConfirmDialog, Field, Modal, inputClass } from '../../ui/Primitives.tsx';
+import { Alert, Badge, Button, ConfirmDialog, Field, Modal, inputClass, selectClass } from '../../ui/Primitives.tsx';
 import { validateAdminTeamDraft, type MemberDraft } from './adminUtils.ts';
 
 let draftSeq = 1;
@@ -258,30 +258,34 @@ export const TeamFormModal: React.FC<{
                   placeholder="6th Sem CSE-A"
                 />
               </Field>
-              <Field label="Assigned Room" hint="Optional">
-                <select
-                  value={form.roomNo}
-                  onChange={(e) => setForm({ ...form, roomNo: e.target.value })}
-                  className={inputClass}
-                >
-                  <option value="">Unassigned</option>
-                  {rooms.map((r) => (
-                    <option key={r.id} value={r.roomNo}>
-                      {r.roomNo} ({r.building}, {r.floor})
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Project Summary" hint="Optional · max 1,200 chars">
-                <textarea
-                  rows={2}
-                  maxLength={1200}
-                  value={form.projectDescription}
-                  onChange={(e) => setForm({ ...form, projectDescription: e.target.value })}
-                  className={inputClass}
-                  placeholder="Concise summary of the prototype and problem solved"
-                />
-              </Field>
+              <div className="sm:col-span-2">
+                <Field label="Assigned Room" hint="Optional">
+                  <select
+                    value={form.roomNo}
+                    onChange={(e) => setForm({ ...form, roomNo: e.target.value })}
+                    className={`${selectClass} w-full`}
+                  >
+                    <option value="">Unassigned</option>
+                    {rooms.map((r) => (
+                      <option key={r.id} value={r.roomNo}>
+                        {r.roomNo} ({r.building}, {r.floor})
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <div className="sm:col-span-2">
+                <Field label="Project Summary" hint="Optional · max 1,200 chars">
+                  <textarea
+                    rows={2}
+                    maxLength={1200}
+                    value={form.projectDescription}
+                    onChange={(e) => setForm({ ...form, projectDescription: e.target.value })}
+                    className={inputClass}
+                    placeholder="Concise summary of the prototype and problem solved"
+                  />
+                </Field>
+              </div>
             </div>
           )}
 
@@ -312,85 +316,92 @@ export const TeamFormModal: React.FC<{
                 {form.members.map((m, idx) => (
                   <div
                     key={m._uid}
-                    className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] items-center"
+                    className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] space-y-2.5"
                   >
-                    <input
-                      className={`${inputClass} sm:col-span-2`}
-                      placeholder="USN / ID"
-                      aria-label={`Member ${idx + 1} USN`}
-                      value={m.studentCode}
-                      onChange={(e) => {
-                        const next = [...form.members];
-                        next[idx] = { ...next[idx], studentCode: e.target.value };
-                        setForm({ ...form, members: next });
-                      }}
-                    />
-                    <input
-                      className={`${inputClass} sm:col-span-3`}
-                      placeholder="Full Name"
-                      aria-label={`Member ${idx + 1} Full Name`}
-                      value={m.fullName}
-                      onChange={(e) => {
-                        const next = [...form.members];
-                        next[idx] = { ...next[idx], fullName: e.target.value };
-                        setForm({ ...form, members: next });
-                      }}
-                    />
-                    <input
-                      type="email"
-                      className={`${inputClass} sm:col-span-3`}
-                      placeholder="Email"
-                      aria-label={`Member ${idx + 1} Email`}
-                      value={m.email}
-                      onChange={(e) => {
-                        const next = [...form.members];
-                        next[idx] = { ...next[idx], email: e.target.value };
-                        setForm({ ...form, members: next });
-                      }}
-                    />
-                    <input
-                      className={`${inputClass} sm:col-span-2`}
-                      placeholder="Phone"
-                      aria-label={`Member ${idx + 1} Phone`}
-                      value={m.phone}
-                      onChange={(e) => {
-                        const next = [...form.members];
-                        next[idx] = { ...next[idx], phone: e.target.value };
-                        setForm({ ...form, members: next });
-                      }}
-                    />
-                    <div className="sm:col-span-2 flex items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)] cursor-pointer">
-                        <input
-                          type="radio"
-                          name="adminTeamLeaderIdx"
-                          checked={m.isLeader}
-                          onChange={() =>
-                            setForm({
-                              ...form,
-                              members: form.members.map((x, i) => ({ ...x, isLeader: i === idx })),
-                            })
-                          }
-                          className="accent-[var(--accent)]"
-                        />
-                        Leader
-                      </label>
-                      {form.members.length > 1 && (
-                        <button
-                          type="button"
-                          aria-label={`Remove member ${idx + 1}`}
-                          onClick={() => {
-                            const remaining = form.members.filter((_, i) => i !== idx);
-                            if (remaining.length > 0 && !remaining.some((r) => r.isLeader)) {
-                              remaining[0] = { ...remaining[0], isLeader: true };
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-mono font-semibold text-[var(--text-secondary)]">
+                        Member #{idx + 1}
+                      </span>
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="adminTeamLeaderIdx"
+                            checked={m.isLeader}
+                            onChange={() =>
+                              setForm({
+                                ...form,
+                                members: form.members.map((x, i) => ({ ...x, isLeader: i === idx })),
+                              })
                             }
-                            setForm({ ...form, members: remaining });
-                          }}
-                          className="text-[var(--status-danger-text)] hover:opacity-80 p-1 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
-                      )}
+                            className="accent-[var(--accent)]"
+                          />
+                          Team Leader
+                        </label>
+                        {form.members.length > 1 && (
+                          <button
+                            type="button"
+                            aria-label={`Remove member ${idx + 1}`}
+                            onClick={() => {
+                              const remaining = form.members.filter((_, i) => i !== idx);
+                              if (remaining.length > 0 && !remaining.some((r) => r.isLeader)) {
+                                remaining[0] = { ...remaining[0], isLeader: true };
+                              }
+                              setForm({ ...form, members: remaining });
+                            }}
+                            className="min-w-[30px] min-h-[30px] flex items-center justify-center rounded-[var(--radius-xs)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                      <input
+                        className={inputClass}
+                        placeholder="USN / ID"
+                        aria-label={`Member ${idx + 1} USN`}
+                        value={m.studentCode}
+                        onChange={(e) => {
+                          const next = [...form.members];
+                          next[idx] = { ...next[idx], studentCode: e.target.value };
+                          setForm({ ...form, members: next });
+                        }}
+                      />
+                      <input
+                        className={inputClass}
+                        placeholder="Full Name"
+                        aria-label={`Member ${idx + 1} Full Name`}
+                        value={m.fullName}
+                        onChange={(e) => {
+                          const next = [...form.members];
+                          next[idx] = { ...next[idx], fullName: e.target.value };
+                          setForm({ ...form, members: next });
+                        }}
+                      />
+                      <input
+                        type="email"
+                        className={inputClass}
+                        placeholder="Email"
+                        aria-label={`Member ${idx + 1} Email`}
+                        value={m.email}
+                        onChange={(e) => {
+                          const next = [...form.members];
+                          next[idx] = { ...next[idx], email: e.target.value };
+                          setForm({ ...form, members: next });
+                        }}
+                      />
+                      <input
+                        className={inputClass}
+                        placeholder="Phone"
+                        aria-label={`Member ${idx + 1} Phone`}
+                        value={m.phone}
+                        onChange={(e) => {
+                          const next = [...form.members];
+                          next[idx] = { ...next[idx], phone: e.target.value };
+                          setForm({ ...form, members: next });
+                        }}
+                      />
                     </div>
                   </div>
                 ))}

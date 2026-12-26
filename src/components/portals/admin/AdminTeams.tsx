@@ -595,7 +595,7 @@ export const AdminTeams: React.FC<{
       />
 
       {/* Compact Stats Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <AdminStatCard
           label="Registered Teams"
           value={teams.length}
@@ -873,7 +873,7 @@ export const AdminTeams: React.FC<{
                   </button>
                 </div>
 
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <Button size="sm" variant="secondary" onClick={() => setDetailsTeam(t)}>
                       Details

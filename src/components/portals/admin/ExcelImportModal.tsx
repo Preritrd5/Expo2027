@@ -187,7 +187,7 @@ export const ExcelImportModal: React.FC<{
       <div className="space-y-6">
         {/* Step 1 — Template Guidance & Download */}
         <div className="rounded-[var(--radius-md)] bg-[#353330] border border-[#48443E] p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-1.5 min-w-0">
+          <div className="space-y-1.5 min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="accent" className="font-mono">
                 Step 1 · Template

@@ -677,6 +677,7 @@ export const AdminJudges: React.FC<{
       <AdminPageHeader
         title="Judges & Evaluations"
         description="Manage judges, room coverage, evaluation criteria, progress monitoring, and official rankings."
+        stackedActions
         badge={<Badge variant="accent" className="font-mono">{evaluationPct}% Progress</Badge>}
         actions={
           <>
@@ -730,7 +731,7 @@ export const AdminJudges: React.FC<{
       />
 
       {/* Overview Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <AdminStatCard
           label="Registered Judges"
           value={judges.length}
@@ -1069,7 +1070,7 @@ export const AdminJudges: React.FC<{
       {subTab === 'progress' && (
         <div className="space-y-5">
           {evalSummary && (
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <AdminStatCard
                 label="Assigned / Active Judges"
                 value={evalSummary.assignedJudges}
@@ -1132,22 +1133,22 @@ export const AdminJudges: React.FC<{
                   <tbody className="divide-y divide-[var(--border-default)]">
                     {judgeProgress.map((jp) => (
                       <tr key={jp.judgeId}>
-                        <td className="py-3 px-3">
+                      <td className="py-3.5 px-4">
                           <p className="font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
                           <p className="text-xs text-[var(--text-muted)]">{jp.organization}</p>
                         </td>
-                        <td className="py-3 px-3 font-mono text-xs text-[var(--text-secondary)]">
+                        <td className="py-3.5 px-4 font-mono text-xs text-[var(--text-secondary)]">
                           {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono">{jp.assignedTeams}</td>
-                        <td className="py-3 px-3 text-right font-mono text-emerald-400">
+                        <td className="py-3.5 px-4 text-right font-mono">{jp.assignedTeams}</td>
+                        <td className="py-3.5 px-4 text-right font-mono text-emerald-400">
                           {jp.completedEvaluations}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono text-amber-300">
+                        <td className="py-3.5 px-4 text-right font-mono text-amber-300">
                           {jp.draftEvaluations}
                         </td>
-                        <td className="py-3 px-3 text-right font-mono">{jp.pendingEvaluations}</td>
-                        <td className="py-3 px-3 text-right font-mono font-semibold theme-accent-text">
+                        <td className="py-3.5 px-4 text-right font-mono">{jp.pendingEvaluations}</td>
+                        <td className="py-3.5 px-4 text-right font-mono font-semibold theme-accent-text">
                           {jp.progressPct}%
                         </td>
                       </tr>
@@ -1742,7 +1743,7 @@ export const AdminJudges: React.FC<{
               required
               value={roomAssignSelectedJudgeId}
               onChange={(e) => setRoomAssignSelectedJudgeId(e.target.value)}
-              className={selectClass}
+              className={`${selectClass} w-full`}
             >
               <option value="">Choose an active judge...</option>
               {judges

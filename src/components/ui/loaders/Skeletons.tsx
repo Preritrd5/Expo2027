@@ -27,7 +27,7 @@ export const SkeletonStatGrid: React.FC<{
   showProgress?: boolean;
 }> = ({
   count = 4,
-  columnsClass = 'grid-cols-2 lg:grid-cols-4',
+  columnsClass = 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4',
   showProgress = false,
 }) => (
   <div
@@ -39,20 +39,20 @@ export const SkeletonStatGrid: React.FC<{
       <div
         key={idx}
         aria-hidden="true"
-        className="rounded-[var(--radius-card)] dark-surface theme-surface p-5 space-y-2.5"
+        className="rounded-[var(--radius-card)] dark-surface theme-surface p-5 sm:p-6 flex flex-col justify-between gap-3"
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="space-y-1.5 flex-1">
-            <Skeleton className="h-3 w-24" rounded="xs" />
-            <Skeleton className="h-7 w-16" rounded="sm" />
-          </div>
-          <Skeleton className="w-8 h-8 shrink-0" rounded="sm" />
+        <div className="flex items-start justify-between gap-3">
+          <Skeleton className="h-4 w-28" rounded="xs" />
+          <Skeleton className="w-10 h-10 shrink-0" rounded="sm" />
         </div>
-        {showProgress ? (
-          <Skeleton className="h-2 w-full" rounded="full" />
-        ) : (
-          <Skeleton className="h-3 w-28" rounded="xs" />
-        )}
+        <div className="space-y-2.5 pt-1">
+          <Skeleton className="h-9 w-16" rounded="sm" />
+          {showProgress ? (
+            <Skeleton className="h-2.5 w-full" rounded="full" />
+          ) : (
+            <Skeleton className="h-3.5 w-32" rounded="xs" />
+          )}
+        </div>
       </div>
     ))}
   </div>

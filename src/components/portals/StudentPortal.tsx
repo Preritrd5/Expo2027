@@ -450,15 +450,15 @@ export const StudentPortal: React.FC<{
       {/* 01. Workspace Introduction */}
       <div
         id="stu-overview"
-        className="scroll-mt-24 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+        className="scroll-mt-24 flex flex-wrap items-start justify-between gap-4"
       >
-        <div className="min-w-0">
+        <div className="flex-1 min-w-[min(100%,300px)]">
           <h1 className="type-page-title">Welcome back, {firstName}</h1>
           <p className="type-body-sm mt-1">
             Designated Team Leader · Manage your project, team roster, QR passes, attendance, and certificates.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             <RefreshCw className="w-4 h-4" aria-hidden="true" />
             Refresh
@@ -471,61 +471,71 @@ export const StudentPortal: React.FC<{
       </div>
 
       {/* 02. Overview Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-        <Card padding="sm" className="space-y-1.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-1.5">
           <p className="type-caption">Team</p>
-          <p className="text-base font-bold text-[var(--text-heading)] truncate">{team.teamName}</p>
-          <p className="type-mono-id theme-accent-text font-semibold">{team.teamCode}</p>
+          <div className="mt-auto space-y-1">
+            <p className="text-base font-bold text-[var(--text-heading)] truncate">{team.teamName}</p>
+            <p className="type-mono-id theme-accent-text font-semibold">{team.teamCode}</p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-1.5">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-1.5">
           <p className="type-caption">Total Participants</p>
-          <p className="type-stat text-2xl sm:text-3xl">{members.length}</p>
-          <p className="text-sm text-[var(--text-muted)] tabular-nums">
-            1 Leader · {Math.max(0, members.length - 1)} Member(s)
-          </p>
+          <div className="mt-auto space-y-1">
+            <p className="type-stat text-2xl sm:text-3xl">{members.length}</p>
+            <p className="text-sm text-[var(--text-muted)] tabular-nums">
+              1 Leader · {Math.max(0, members.length - 1)} Member(s)
+            </p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-2">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Assigned Room</p>
-          {team.roomNo ? (
-            <>
-              <Badge variant="accent" className="font-mono">
-                <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-                Room {team.roomNo}
-              </Badge>
-              <p className="text-sm text-[var(--text-muted)] truncate">
-                {team.room ? `${team.room.building} · ${team.room.floor}` : 'Room Assigned'}
-              </p>
-            </>
-          ) : (
-            <>
-              <Badge variant="warning">
-                <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-                Room Pending
-              </Badge>
-              <p className="text-sm text-[var(--text-muted)]">Awaiting allocation</p>
-            </>
-          )}
+          <div className="mt-auto space-y-1.5">
+            {team.roomNo ? (
+              <>
+                <Badge variant="accent" className="font-mono">
+                  <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                  Room {team.roomNo}
+                </Badge>
+                <p className="text-sm text-[var(--text-muted)] truncate">
+                  {team.room ? `${team.room.building} · ${team.room.floor}` : 'Room Assigned'}
+                </p>
+              </>
+            ) : (
+              <>
+                <Badge variant="warning">
+                  <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                  Room Pending
+                </Badge>
+                <p className="text-sm text-[var(--text-muted)]">Awaiting allocation</p>
+              </>
+            )}
+          </div>
         </Card>
 
-        <Card padding="sm" className="space-y-2">
+        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Attendance Progress</p>
-          <p className="type-stat text-2xl">{attendancePct}%</p>
-          <p className="text-sm text-[var(--text-muted)] tabular-nums">
-            {presentCount} present · {pendingCount} pending
-          </p>
+          <div className="mt-auto space-y-1">
+            <p className="type-stat text-2xl">{attendancePct}%</p>
+            <p className="text-sm text-[var(--text-muted)] tabular-nums">
+              {presentCount} present · {pendingCount} pending
+            </p>
+          </div>
         </Card>
 
-        <Card padding="sm" className="col-span-2 lg:col-span-1 space-y-2">
+        <Card padding="sm" className="sm:col-span-2 lg:col-span-1 h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Certificates</p>
-          <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
-            <Award className="w-3.5 h-3.5" aria-hidden="true" />
-            {certificateAvailable ? 'Released' : 'Awaiting Release'}
-          </Badge>
-          <p className="text-sm text-[var(--text-muted)]">
-            {certificateAvailable ? 'Ready to download' : 'Pending admin approval'}
-          </p>
+          <div className="mt-auto space-y-1.5">
+            <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+              <Award className="w-3.5 h-3.5" aria-hidden="true" />
+              {certificateAvailable ? 'Released' : 'Awaiting Release'}
+            </Badge>
+            <p className="text-sm text-[var(--text-muted)]">
+              {certificateAvailable ? 'Ready to download' : 'Pending admin approval'}
+            </p>
+          </div>
         </Card>
       </div>
 
@@ -978,7 +988,7 @@ export const StudentPortal: React.FC<{
             {pwMessage && (
               <Alert variant={pwMessage.type}>{pwMessage.text}</Alert>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 xl:grid-cols-3 gap-3">
               <input
                 type="password"
                 value={currentPassword}
@@ -1133,7 +1143,7 @@ export const StudentPortal: React.FC<{
             )}
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
             <Button variant="secondary" onClick={requestCloseEdit} disabled={saving}>
               Cancel
             </Button>

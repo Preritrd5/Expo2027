@@ -528,11 +528,11 @@ export const LandingPage: React.FC = () => {
                 >
                   <Calendar className="w-5 h-5" />
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Event Date
                   </dt>
-                  <dd className="text-[17px] font-semibold text-white mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5 break-words">
                     {overviewLoading
                       ? 'Loading schedule…'
                       : overview?.config.eventDate
@@ -549,11 +549,11 @@ export const LandingPage: React.FC = () => {
                 >
                   <MapPin className="w-5 h-5" />
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Venue
                   </dt>
-                  <dd className="text-[17px] font-semibold text-white mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5 break-words">
                     {overview?.config.venue || (overviewLoading ? 'Loading venue…' : 'Campus Expo Venue')}
                   </dd>
                 </div>
@@ -566,11 +566,11 @@ export const LandingPage: React.FC = () => {
                 >
                   <Compass className="w-5 h-5" />
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Organizer
                   </dt>
-                  <dd className="text-[17px] font-semibold text-white mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5 break-words">
                     {clubName}
                   </dd>
                 </div>
@@ -583,11 +583,11 @@ export const LandingPage: React.FC = () => {
                 >
                   <Award className="w-5 h-5" />
                 </span>
-                <div>
+                <div className="min-w-0 flex-1">
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#94A3B8]">
                     Faculty Coordinators
                   </dt>
-                  <dd className="text-[17px] font-semibold text-white mt-0.5">
+                  <dd className="text-[17px] font-semibold text-white mt-0.5 break-words">
                     {coordinators.join(' & ')}
                   </dd>
                 </div>
@@ -873,7 +873,7 @@ export const LandingPage: React.FC = () => {
                       >
                         {initials}
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <p className="text-lg font-bold text-white truncate">
                           {name}
                         </p>

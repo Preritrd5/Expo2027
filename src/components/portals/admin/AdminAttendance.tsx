@@ -399,7 +399,7 @@ export const AdminAttendance: React.FC<{
       />
 
       {/* Attendance Overview */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <AdminStatCard
           label="Enrolled Participants"
           value={allStudents.length}
@@ -525,14 +525,14 @@ export const AdminAttendance: React.FC<{
       ) : viewMode === 'teams' ? (
         <>
           <div className="hidden md:block table-shell overflow-x-auto">
-            <table className="w-full text-sm text-left min-w-[680px]">
+            <table className="w-full text-[15px] text-left min-w-[720px]">
               <thead className="table-head">
                 <tr>
-                  <th className="px-4 py-3 font-medium">Team</th>
-                  <th className="px-4 py-3 font-medium">Dept / Sec</th>
-                  <th className="px-4 py-3 font-medium">Room</th>
-                  <th className="px-4 py-3 font-medium">Checked In</th>
-                  <th className="px-4 py-3 font-medium text-right">Status</th>
+                  <th className="px-5 py-4 font-semibold">Team</th>
+                  <th className="px-5 py-4 font-semibold">Dept / Sec</th>
+                  <th className="px-5 py-4 font-semibold">Room</th>
+                  <th className="px-5 py-4 font-semibold">Checked In</th>
+                  <th className="px-5 py-4 font-semibold text-right">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -540,21 +540,21 @@ export const AdminAttendance: React.FC<{
                   const pct = calcRate(t.presentCount, t.members.length);
                   return (
                     <tr key={t.id} className="table-row">
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-[var(--text-primary)]">{t.teamName}</p>
+                      <td className="px-5 py-4">
+                        <p className="font-semibold text-[var(--text-heading)]">{t.teamName}</p>
                         <p className="type-mono-id text-[var(--text-muted)]">{t.teamCode}</p>
                       </td>
-                      <td className="px-4 py-3 text-[var(--text-secondary)] whitespace-nowrap">
+                      <td className="px-5 py-4 text-[var(--text-secondary)] whitespace-nowrap">
                         {t.department} · {t.section}
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs theme-accent-text whitespace-nowrap">
+                      <td className="px-5 py-4 font-mono text-sm theme-accent-text whitespace-nowrap">
                         {t.roomNo || 'Unassigned'}
                       </td>
-                      <td className="px-4 py-3 tabular-nums whitespace-nowrap">
-                        <span className="font-semibold text-[var(--text-primary)]">{t.presentCount}</span>
-                        <span className="text-[var(--text-subtle)]"> / {t.members.length} ({pct}%)</span>
+                      <td className="px-5 py-4 tabular-nums whitespace-nowrap">
+                        <span className="font-semibold text-[var(--text-heading)]">{t.presentCount}</span>
+                        <span className="text-[var(--text-muted)]"> / {t.members.length} ({pct}%)</span>
                       </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <td className="px-5 py-4 text-right whitespace-nowrap">
                         {t.members.length > 0 && t.presentCount === t.members.length ? (
                           <Badge variant="success">Full Team Present</Badge>
                         ) : t.presentCount > 0 ? (
@@ -655,7 +655,7 @@ export const AdminAttendance: React.FC<{
                         </Badge>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-xs text-[var(--text-muted)] whitespace-nowrap">
+                    <td className="px-5 py-4 text-sm text-[var(--text-muted)] whitespace-nowrap">
                       {s.present ? (
                         <span>
                           {s.markedAt
@@ -670,7 +670,7 @@ export const AdminAttendance: React.FC<{
                         <span className="text-[var(--text-subtle)]">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                    <td className="px-5 py-4 text-right whitespace-nowrap">
                       {s.present ? (
                         <Button
                           size="sm"
@@ -722,7 +722,7 @@ export const AdminAttendance: React.FC<{
                   {s.teamName} ({s.teamCode}) · {s.department}-{s.section} ·{' '}
                   <span className="font-mono theme-accent-text">{s.roomNo}</span>
                 </p>
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-[var(--text-subtle)] truncate">
                     {s.present
                       ? `${

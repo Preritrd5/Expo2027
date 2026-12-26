@@ -436,7 +436,7 @@ export const WorkspaceShell: React.FC = () => {
       </div>
 
       {/* Navigation Group */}
-      <div className="flex-1 min-h-0 overflow-y-auto py-4 px-3.5 sm:px-4">
+      <div className={`flex-1 min-h-0 overflow-y-auto py-4 ${collapsed ? 'px-3' : 'px-3.5 sm:px-4'}`}>
         {!collapsed && (
           <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
             Navigation
