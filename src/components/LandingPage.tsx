@@ -985,7 +985,7 @@ export const LandingPage: React.FC = () => {
 
           <div className="footer-bottom">
             <p className="m-0">
-              © {new Date().getFullYear()} Innovnexus · Organized by {clubName}
+              © {new Date().getFullYear()} Innovnexus · Built by Team Nexus 💛
             </p>
             <p className="m-0">Faculty Coordinators: {coordinators.join(' & ')}</p>
           </div>
