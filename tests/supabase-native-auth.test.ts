@@ -398,3 +398,36 @@ test('Unified Supabase Native Auth: eligibility gating, atomic rollback, legacy 
     resetDbCacheForTests();
   }
 });
+
+test('Supabase config strips accidental quotes from deployment env vars and falls back to SUPABASE_SERVICE_ROLE_KEY', async () => {
+  const { cleanEnvValue, getSupabaseConfig } = await import('../server/services/supabaseAuth.ts');
+  const prevUrl = process.env.SUPABASE_URL;
+  const prevPub = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const prevSec = process.env.SUPABASE_SECRET_KEY;
+  const prevSrv = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  try {
+    assert.equal(cleanEnvValue(' "sb_secret_abc123" '), 'sb_secret_abc123');
+    assert.equal(cleanEnvValue(" 'sb_publishable_xyz' "), 'sb_publishable_xyz');
+
+    process.env.SUPABASE_URL = '"https://demo.supabase.co/"';
+    process.env.SUPABASE_PUBLISHABLE_KEY = '"sb_publishable_testkey"';
+    process.env.SUPABASE_SECRET_KEY = '"sb_publishable_wrong"';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "'sb_secret_fallbackkey'";
+
+    const cfg = getSupabaseConfig();
+    assert.equal(cfg.url, 'https://demo.supabase.co');
+    assert.equal(cfg.publishableKey, 'sb_publishable_testkey');
+    assert.equal(cfg.secretKey, 'sb_secret_fallbackkey');
+    assert.equal(cfg.jwksUrl, 'https://demo.supabase.co/auth/v1/.well-known/jwks.json');
+  } finally {
+    if (prevUrl !== undefined) process.env.SUPABASE_URL = prevUrl;
+    else delete process.env.SUPABASE_URL;
+    if (prevPub !== undefined) process.env.SUPABASE_PUBLISHABLE_KEY = prevPub;
+    else delete process.env.SUPABASE_PUBLISHABLE_KEY;
+    if (prevSec !== undefined) process.env.SUPABASE_SECRET_KEY = prevSec;
+    else delete process.env.SUPABASE_SECRET_KEY;
+    if (prevSrv !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevSrv;
+    else delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  }
+});

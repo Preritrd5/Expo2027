@@ -312,7 +312,7 @@ export async function createDirectAccount(
           );
         default:
           throw new AuthWorkflowError(
-            'No matching active registration was found for the entered name, email, and role. Verify your details or contact your event administrator.',
+            'You are Not a Registered Judge Or Voluneeter for this event!!!!',
             403,
           );
       }

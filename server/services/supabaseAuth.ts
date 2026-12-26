@@ -33,17 +33,52 @@ function isMemoryTestMode(): boolean {
   return process.env.INNOVNEXUS_TEST_MEMORY === '1';
 }
 
-function getSupabaseConfig(): {
+export function cleanEnvValue(raw?: string): string {
+  let val = (raw ?? '').trim();
+  while (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function isUsableSecretKey(val: string): boolean {
+  return Boolean(val) && !val.startsWith('sb_publishable_') && !val.startsWith('YOUR_');
+}
+
+export function getSupabaseConfig(): {
   url: string;
   publishableKey: string;
   secretKey: string;
   jwksUrl: string;
 } {
-  const url = (process.env.SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
-  const publishableKey = (process.env.SUPABASE_PUBLISHABLE_KEY ?? '').trim();
-  const secretKey = (process.env.SUPABASE_SECRET_KEY ?? '').trim();
+  const url = (
+    cleanEnvValue(process.env.SUPABASE_URL) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
+    cleanEnvValue(process.env.VITE_SUPABASE_URL)
+  ).replace(/\/+$/, '');
+
+  const publishableKey =
+    cleanEnvValue(process.env.SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+    cleanEnvValue(process.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
+    cleanEnvValue(process.env.VITE_SUPABASE_ANON_KEY);
+
+  const primarySecret = cleanEnvValue(process.env.SUPABASE_SECRET_KEY);
+  const serviceRoleSecret = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const secretKey = isUsableSecretKey(primarySecret)
+    ? primarySecret
+    : isUsableSecretKey(serviceRoleSecret)
+      ? serviceRoleSecret
+      : primarySecret || serviceRoleSecret;
+
   const jwksUrl =
-    (process.env.SUPABASE_JWKS_URL ?? '').trim() ||
+    cleanEnvValue(process.env.SUPABASE_JWKS_URL) ||
     (url ? `${url}/auth/v1/.well-known/jwks.json` : '');
   return { url, publishableKey, secretKey, jwksUrl };
 }
@@ -68,11 +103,18 @@ function createStatelessAnonClient(): SupabaseClient {
 
 function createStatelessAdminClient(): SupabaseClient {
   const { url, secretKey } = getSupabaseConfig();
-  if (!url || !secretKey) {
+  if (!url || !secretKey || secretKey.startsWith('YOUR_')) {
     throw new SupabaseAuthError(
       'Supabase server secret key is not configured on the server.',
       503,
       'supabase_secret_missing',
+    );
+  }
+  if (secretKey.startsWith('sb_publishable_')) {
+    throw new SupabaseAuthError(
+      'SUPABASE_SECRET_KEY is configured with a publishable key instead of a secret/service_role key.',
+      503,
+      'supabase_secret_invalid',
     );
   }
   return createClient(url, secretKey, {

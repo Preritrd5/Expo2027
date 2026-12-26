@@ -22,10 +22,25 @@ function resolveConnectionString(raw: string, isServerless: boolean): string {
   return raw;
 }
 
+function cleanEnv(raw?: string): string {
+  let val = (raw ?? '').trim();
+  while (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
 export function getPool(): pg.Pool {
   if (poolInstance) return poolInstance;
 
-  const rawConnectionString = process.env.DATABASE_URL?.trim();
+  const rawConnectionString =
+    cleanEnv(process.env.DATABASE_URL) ||
+    cleanEnv(process.env.POSTGRES_PRISMA_URL) ||
+    cleanEnv(process.env.POSTGRES_URL);
   if (!rawConnectionString) {
     throw new Error(
       'DATABASE_URL environment variable is required to connect to Supabase PostgreSQL.',
