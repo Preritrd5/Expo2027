@@ -115,7 +115,7 @@ test('CSS & component architecture enforces CSS Grid shell, solid navy palette w
   assert.match(landingPage, /className="home-hero/);
   assert.match(landingPage, /className="hero-brand-badge"/);
   assert.match(landingPage, /<h1 className="hero-title">/);
-  assert.match(landingPage, /<span className="hero-subtitle">\s*Organized by \{clubName\}\s*<\/span>/);
+  assert.match(landingPage, /<span className="hero-subtitle">[\s\S]*Department of Computer Science and Engineering[\s\S]*Innovnexus[\s\S]*<\/span>/);
 
   // 4. SVG goo filter exists and scopes exclusively to `.liquid-indicator` (Royal Blue)
   assert.match(indexCss, /\.liquid-blob[\s\S]*background:\s*#2563EB/);

@@ -508,7 +508,17 @@ export const LandingPage: React.FC = () => {
                   <span className="hero-year-accent">2027</span>
 
                   <span className="hero-subtitle">
-                    Organized by {clubName}
+                    <span className="hero-subtitle-stack">
+                      <span className="hero-subtitle-org">
+                        Organized by{' '}
+                        <strong className="hero-subtitle-dept">
+                          Department of Computer Science and Engineering
+                        </strong>
+                      </span>
+                      <span className="hero-subtitle-powered">
+                        Powered by <strong className="hero-subtitle-brand">Innovnexus</strong>
+                      </span>
+                    </span>
                   </span>
                 </h1>
               </motion.div>
@@ -638,8 +648,11 @@ export const LandingPage: React.FC = () => {
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#B0BDD1]">
                     Organizer
                   </dt>
-                  <dd className="text-[17px] font-semibold text-[#FFFFFF] mt-0.5 wrap-break-word">
-                    {clubName}
+                  <dd className="text-[15.5px] font-semibold text-[#FFFFFF] mt-0.5 leading-snug wrap-break-word">
+                    Department of Computer Science and Engineering
+                  </dd>
+                  <dd className="text-[12.5px] font-medium text-[#FFD447] mt-1">
+                    Powered by Innovnexus
                   </dd>
                 </div>
               </div>
@@ -916,11 +929,11 @@ export const LandingPage: React.FC = () => {
                   <p className="text-sm font-bold tracking-widest uppercase text-[#FFD447]">
                     Organized By
                   </p>
-                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#FFFFFF]">
-                    {clubName}
+                  <h2 className="text-xl sm:text-2xl lg:text-[26px] font-bold tracking-tight text-[#FFFFFF] leading-snug">
+                    Department of Computer Science and Engineering
                   </h2>
-                  <p className="text-base font-semibold text-[#E2E8F0]">
-                    Innovation and Entrepreneurship Development Club
+                  <p className="text-sm sm:text-base font-semibold text-[#FFD447]">
+                    Powered by Innovnexus
                   </p>
                   <p className="text-sm leading-relaxed text-[#B0BDD1] max-w-xl">
                     Hosting and coordinating {eventTitle} through a unified web platform for
@@ -983,9 +996,11 @@ export const LandingPage: React.FC = () => {
                 <BrandLogo size="footer" variant="mark" alt="INNOVEDGE Club Logo" />
                 <div className="min-w-0">
                   <p className="footer-brand-title">Project Expo 2027</p>
-                  <p className="footer-organizer">Organized by {clubName}</p>
-                  <p className="text-sm leading-snug text-[#B0BDD1] mt-1">
-                    Innovation and Entrepreneurship Development Club
+                  <p className="footer-organizer">
+                    Organized by Department of Computer Science and Engineering
+                  </p>
+                  <p className="text-sm font-medium leading-snug text-[#FFD447] mt-1">
+                    Powered by Innovnexus
                   </p>
                 </div>
               </div>
@@ -1048,7 +1063,7 @@ export const LandingPage: React.FC = () => {
 
             <p className="m-0 flex flex-wrap items-center gap-3">
               <span>
-                © {new Date().getFullYear()} Project Expo 2027 · Organized by {clubName}
+                © {new Date().getFullYear()} Project Expo 2027 · Powered by Innovnexus
               </span>
             </p>
 
