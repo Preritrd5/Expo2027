@@ -516,7 +516,7 @@ export const LandingPage: React.FC = () => {
                         </strong>
                       </span>
                       <span className="hero-subtitle-powered">
-                        Powered by <strong className="hero-subtitle-brand">Innovnexus</strong>
+                        Powered by <strong className="hero-subtitle-brand">Innonexus</strong>
                       </span>
                     </span>
                   </span>
@@ -652,7 +652,7 @@ export const LandingPage: React.FC = () => {
                     Department of Computer Science and Engineering
                   </dd>
                   <dd className="text-[12.5px] font-medium text-[#FFD447] mt-1">
-                    Powered by Innovnexus
+                    Powered by Innonexus
                   </dd>
                 </div>
               </div>
@@ -933,7 +933,7 @@ export const LandingPage: React.FC = () => {
                     Department of Computer Science and Engineering
                   </h2>
                   <p className="text-sm sm:text-base font-semibold text-[#FFD447]">
-                    Powered by Innovnexus
+                    Powered by Innonexus
                   </p>
                   <p className="text-sm leading-relaxed text-[#B0BDD1] max-w-xl">
                     Hosting and coordinating {eventTitle} through a unified web platform for
@@ -1000,7 +1000,7 @@ export const LandingPage: React.FC = () => {
                     Organized by Department of Computer Science and Engineering
                   </p>
                   <p className="text-sm font-medium leading-snug text-[#FFD447] mt-1">
-                    Powered by Innovnexus
+                    Powered by Innonexus
                   </p>
                 </div>
               </div>
@@ -1063,7 +1063,7 @@ export const LandingPage: React.FC = () => {
 
             <p className="m-0 flex flex-wrap items-center gap-3">
               <span>
-                © {new Date().getFullYear()} Project Expo 2027 · Powered by Innovnexus
+                © {new Date().getFullYear()} Project Expo 2027 · Powered by Innonexus
               </span>
             </p>
 
