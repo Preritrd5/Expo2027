@@ -515,9 +515,9 @@ export async function requestPasswordRecovery(
 
     const mailRes = await dispatchTransactionalEmail({
       to: user.email,
-      subject: 'Innovnexus Password Recovery',
-      text: `Hello ${user.fullName},\n\nYour Innovnexus password recovery verification code is: ${otp}\n\nOr use this single-use link (expires in 10 minutes / 2 hours):\n${resetUrl}`,
-      html: `<p>Hello ${user.fullName},</p><p>Your Innovnexus password recovery verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${otp}</p><p>Or reset your password using this single-use link:</p><p><a href="${resetUrl}">Reset Password</a></p>`,
+      subject: 'Project Expo 2027 Password Recovery',
+      text: `Hello ${user.fullName},\n\nYour Project Expo 2027 password recovery verification code is: ${otp}\n\nOr use this single-use link (expires in 10 minutes / 2 hours):\n${resetUrl}`,
+      html: `<p>Hello ${user.fullName},</p><p>Your Project Expo 2027 password recovery verification code is:</p><p style="font-size:24px;font-weight:700;letter-spacing:4px;">${otp}</p><p>Or reset your password using this single-use link:</p><p><a href="${resetUrl}">Reset Password</a></p>`,
     });
 
     if (!mailRes.sent) {

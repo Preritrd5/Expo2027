@@ -20,7 +20,7 @@ export default function AuthLayout({
   description,
   wide = false,
   onBack,
-  backLabel = 'Back to Innovnexus',
+  backLabel = 'Back to Project Expo 2027',
 }: AuthLayoutProps) {
   return (
     <main className="auth-layout">

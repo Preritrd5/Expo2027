@@ -352,7 +352,7 @@ export async function buildEvaluationResultsWorkbook(
 
 export async function exportEvaluationResultsExcel(
   input: EvaluationResultsWorkbookInput,
-  fileName = 'Innovnexus_Evaluation_Results.xlsx',
+  fileName = 'Project_Expo_2027_Evaluation_Results.xlsx',
 ): Promise<void> {
   const bytes = await buildEvaluationResultsWorkbook(input);
   triggerXlsxDownload(
@@ -1113,7 +1113,7 @@ export async function buildRoomAllocationWorkbook(
 
 export async function exportRoomAllocationExcel(
   input: RoomAllocationWorkbookInput,
-  fileName = 'Innovnexus_Room_Allocation.xlsx',
+  fileName = 'Project_Expo_2027_Room_Allocation.xlsx',
 ): Promise<void> {
   await yieldPaint();
   const bytes = await buildRoomAllocationWorkbook(input);

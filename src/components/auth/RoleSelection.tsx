@@ -29,8 +29,8 @@ const PUBLIC_ROLES = [
 export default function RoleSelection() {
   return (
     <AuthLayout
-      title="Welcome to Innovnexus"
-      description="Select your role to continue."
+      title="Welcome to Project Expo 2027"
+      description="Organized by Innovedge Club. Select your role to continue."
       wide
     >
       <nav className="auth-role-list" aria-label="Select your role">

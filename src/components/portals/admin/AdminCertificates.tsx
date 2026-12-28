@@ -1103,7 +1103,7 @@ export const AdminCertificates: React.FC<{
                       required
                       minLength={2}
                       maxLength={100}
-                      placeholder="Full Name (e.g. Dr Denny Andrews)"
+                      placeholder="Full Name"
                       aria-label={`Signatory ${i + 1} name`}
                       value={sig.name}
                       onChange={(e) => updateSig(i, { name: e.target.value })}

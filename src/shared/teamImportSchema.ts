@@ -1,5 +1,5 @@
 export const TEAM_IMPORT_WORKSHEET_NAME = 'Teams';
-export const TEAM_IMPORT_FILE_NAME = 'Innovnexus_Bulk_Team_Registration.xlsx';
+export const TEAM_IMPORT_FILE_NAME = 'Project_Expo_2027_Bulk_Team_Registration.xlsx';
 export const MAX_TEAM_SIZE = 8;
 export const MAX_IMPORT_ROWS = 2000;
 export const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB

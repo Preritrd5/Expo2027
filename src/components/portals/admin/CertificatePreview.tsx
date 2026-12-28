@@ -49,15 +49,9 @@ const CertificateSheet: React.FC<{
     : [
         {
           id: 'd1',
-          name: 'Dr Denny Andrews',
-          title: 'Faculty Coordinator',
-          organization: 'Innovedge Club',
-        },
-        {
-          id: 'd2',
-          name: 'Dr Bhavya',
-          title: 'Faculty Coordinator',
-          organization: 'Innovedge Club',
+          name: 'Innovedge Club',
+          title: 'Organizer',
+          organization: 'Project Expo 2027',
         },
       ];
 
@@ -116,7 +110,7 @@ const CertificateSheet: React.FC<{
             className="font-semibold"
             style={{ color: '#0F172A', fontSize: 'clamp(6.5px, 0.98vw, 10.5px)' }}
           >
-            {settings.eventName || 'Innovnexus Project Expo'}
+            {settings.eventName || 'Project Expo 2027'}
           </p>
           <p
             style={{ color: '#475569', fontSize: 'clamp(6px, 0.85vw, 9px)' }}

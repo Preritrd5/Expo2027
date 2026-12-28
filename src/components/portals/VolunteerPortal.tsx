@@ -81,7 +81,7 @@ export const VolunteerPortal: React.FC<{
 
   const [presentList, setPresentList] = useState<AttendancePdfRow[]>([]);
   const [totalEnrolled, setTotalEnrolled] = useState(0);
-  const [eventTitle, setEventTitle] = useState('Innovnexus');
+  const [eventTitle, setEventTitle] = useState('Project Expo 2027');
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
 

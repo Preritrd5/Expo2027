@@ -106,7 +106,7 @@ export interface BrandLogoProps {
 }
 
 /**
- * Renders the official INNOVEDGE club emblem with optional Innovnexus lockup text.
+ * Renders the official INNOVEDGE club emblem with optional Project Expo 2027 lockup text.
  * Preserves original artwork, proportions, and colors without CSS filters or theme recoloring.
  */
 export const BrandLogo: React.FC<BrandLogoProps> = ({
@@ -153,7 +153,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
           className={`block font-bold tracking-tight text-[var(--text-heading)] truncate ${cfg.textClass}`}
           style={{ fontFamily: 'var(--font-sans)' }}
         >
-          Innovnexus
+          Project Expo 2027
         </span>
         {subtitle && (
           <span className="block text-[12px] font-semibold tracking-[0.08em] uppercase text-[var(--accent-deep)] truncate mt-0.5">

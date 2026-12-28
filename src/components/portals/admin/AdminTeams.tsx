@@ -506,7 +506,7 @@ export const AdminTeams: React.FC<{
       await exportToExcel(
         rows,
         'TeamsAndStudents',
-        hasActiveFilters ? 'Innovnexus_Teams_Filtered.xlsx' : 'Innovnexus_Teams.xlsx',
+        hasActiveFilters ? 'Project_Expo_2027_Teams_Filtered.xlsx' : 'Project_Expo_2027_Teams.xlsx',
       );
       onToast(
         'success',

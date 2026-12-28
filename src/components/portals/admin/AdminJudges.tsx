@@ -559,7 +559,7 @@ export const AdminJudges: React.FC<{
           AccountStatus: getAccountStatusDisplay(j.accountStatus, j.isActive === false).label,
         })),
         'Judges',
-        'Innovnexus_Judges_Registered.xlsx',
+        'Project_Expo_2027_Judges_Registered.xlsx',
       );
       onToastRef.current('success', `Exported ${filteredJudges.length} judge record(s).`);
     } catch {
@@ -797,10 +797,10 @@ export const AdminJudges: React.FC<{
           roundName: evaluationConfig.roundName,
         },
         hasMarksFilters
-          ? 'Innovnexus_Evaluation_Results_Filtered.xlsx'
-          : 'Innovnexus_Evaluation_Results.xlsx',
+          ? 'Project_Expo_2027_Evaluation_Results_Filtered.xlsx'
+          : 'Project_Expo_2027_Evaluation_Results.xlsx',
       );
-      onToastRef.current('success', 'Exported 4-sheet Innovnexus evaluation workbook.');
+      onToastRef.current('success', 'Exported 4-sheet Project Expo 2027 evaluation workbook.');
     } catch {
       onToastRef.current('error', 'Failed to export evaluation results Excel file.');
     } finally {

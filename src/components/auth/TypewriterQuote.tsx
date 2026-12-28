@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
 
 const QUOTES = [
-  'Where engineering ideas become working prototypes.',
-  'Transforming student innovation into real-world impact.',
-  'Build. Innovate. Inspire.',
-  'Engineering the possibilities of tomorrow.',
+  'Organized by Innovedge Club for Project Expo 2027.',
+  'From registration and QR check-in to evaluation and certificates.',
+  'Present. Review. Celebrate.',
+  'One connected portal for every role at the expo.',
 ];
 
 export default function TypewriterQuote() {
@@ -82,7 +82,7 @@ export default function TypewriterQuote() {
       <span className="auth-visually-hidden">{QUOTES[0]}</span>
 
       <div className="auth-quote-meta">
-        <div className="auth-quote-footer">INNOVEDGE × INNOVNEXUS</div>
+        <div className="auth-quote-footer">INNOVEDGE × PROJECT EXPO 2027</div>
         <button
           type="button"
           onClick={() => setPaused((v) => !v)}

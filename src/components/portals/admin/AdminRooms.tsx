@@ -604,9 +604,9 @@ export const AdminRooms: React.FC<{
             section: t.section,
           })),
         },
-        'Innovnexus_Room_Allocation.xlsx',
+        'Project_Expo_2027_Room_Allocation.xlsx',
       );
-      onToastRef.current('success', 'Exported Innovnexus_Room_Allocation.xlsx (3 sheets).');
+      onToastRef.current('success', 'Exported Project_Expo_2027_Room_Allocation.xlsx (3 sheets).');
     } catch {
       onToastRef.current('error', 'Failed to export rooms Excel workbook.');
     } finally {

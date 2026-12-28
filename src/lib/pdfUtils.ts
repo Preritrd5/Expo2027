@@ -45,7 +45,7 @@ export async function buildStudentCertificatePdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(settings.eventName || 'Innovnexus Project Expo', w / 2, 35, { align: 'center' });
+  doc.text(settings.eventName || 'Project Expo 2027', w / 2, 35, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -91,8 +91,7 @@ export async function buildStudentCertificatePdf(
   const sigs = settings.signatories.length
     ? settings.signatories.slice(0, 3)
     : [
-        { id: 'd1', name: 'Dr Denny Andrews', title: 'Faculty Coordinator', organization: 'Innovedge Club' },
-        { id: 'd2', name: 'Dr Bhavya', title: 'Faculty Coordinator', organization: 'Innovedge Club' },
+        { id: 'd1', name: 'Innovedge Club', title: 'Organizer', organization: 'Project Expo 2027' },
       ];
 
   const spacing = Math.min(90, 190 / sigs.length);
@@ -182,7 +181,7 @@ export async function downloadStudentCertificatePdf(
   settings: CertificateTemplateSettings,
 ): Promise<void> {
   const doc = await buildStudentCertificatePdf(student, team, settings);
-  doc.save(`Innovnexus_${student.studentCode}_${student.fullName.replace(/\W+/g, '_')}.pdf`);
+  doc.save(`Project_Expo_2027_${student.studentCode}_${student.fullName.replace(/\W+/g, '_')}.pdf`);
 }
 
 export interface CertificateZipProgress {
@@ -239,7 +238,7 @@ export async function downloadTeamCertificatesZip(
       percent: Math.round(metadata.percent),
     });
   });
-  triggerBlobDownload(content, `Innovnexus_Approved_Certificates.zip`);
+  triggerBlobDownload(content, `Project_Expo_2027_Approved_Certificates.zip`);
 }
 
 export interface AttendancePdfRow {
@@ -265,7 +264,7 @@ export async function downloadAttendancePdf(title: string, rows: AttendancePdfRo
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Innovnexus — Marked Present Attendance List`, 14, 16);
+  doc.text(`Project Expo 2027 — Marked Present Attendance List`, 14, 16);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -300,7 +299,7 @@ export async function downloadAttendancePdf(title: string, rows: AttendancePdfRo
     },
   });
 
-  doc.save(`Innovnexus_Present_Attendance.pdf`);
+  doc.save(`Project_Expo_2027_Present_Attendance.pdf`);
 }
 
 export async function downloadRoomAllocationPdf(
@@ -314,7 +313,7 @@ export async function downloadRoomAllocationPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text('Innovnexus — Room Allocation Schedule', 14, 18);
+  doc.text('Project Expo 2027 — Room Allocation Schedule', 14, 18);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -347,7 +346,7 @@ export async function downloadRoomAllocationPdf(
     bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
   });
 
-  doc.save('Innovnexus_Room_Allocation.pdf');
+  doc.save('Project_Expo_2027_Room_Allocation.pdf');
 }
 
 export async function downloadEvaluationResultsPdf(
@@ -377,7 +376,7 @@ export async function downloadEvaluationResultsPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text('Innovnexus — Official Dual-Judge Marks & Rankings', 14, 18);
+  doc.text('Project Expo 2027 — Official Dual-Judge Marks & Rankings', 14, 18);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
@@ -426,5 +425,5 @@ export async function downloadEvaluationResultsPdf(
     bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
   });
 
-  doc.save('Innovnexus_Evaluation_Results.pdf');
+  doc.save('Project_Expo_2027_Evaluation_Results.pdf');
 }

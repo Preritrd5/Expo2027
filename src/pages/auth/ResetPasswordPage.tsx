@@ -90,7 +90,7 @@ export default function ResetPasswordPage() {
   return (
     <AuthLayout
       title="Set New Password"
-      description="Choose a strong new password for your Innovnexus account."
+      description="Choose a strong new password for your Project Expo 2027 account."
       onBack={() => navigate('/auth')}
       backLabel="Back to Sign In"
     >

@@ -60,7 +60,7 @@ export const AdminAttendance: React.FC<{
 }> = ({ navigationHint, onClearHint, onToast }) => {
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [presentRows, setPresentRows] = useState<Array<AttendancePdfRow & { markedBy?: string }>>([]);
-  const [eventTitle, setEventTitle] = useState('Innovnexus');
+  const [eventTitle, setEventTitle] = useState('Project Expo 2027');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -288,7 +288,7 @@ export const AdminAttendance: React.FC<{
             TotalMembers: t.members.length,
           })),
           'TeamAttendance',
-          'Innovnexus_Team_Attendance.xlsx',
+          'Project_Expo_2027_Team_Attendance.xlsx',
         );
         onToast('success', `Exported ${filteredTeams.length} team attendance row(s).`);
         return;
@@ -308,7 +308,7 @@ export const AdminAttendance: React.FC<{
           MarkedBy: s.markedBy ?? '',
         })),
         'Attendance',
-        'Innovnexus_Attendance_Records.xlsx',
+        'Project_Expo_2027_Attendance_Records.xlsx',
       );
       onToast('success', `Exported ${filteredStudents.length} attendance record(s).`);
     } catch {

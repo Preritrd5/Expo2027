@@ -75,7 +75,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             </h3>
             <p className="type-body-sm max-w-md mx-auto">
               {this.state.isChunkError
-                ? 'A newer version of Innovnexus was deployed while this tab was open. Reload the page to fetch the latest modules.'
+                ? 'A newer version of Project Expo 2027 was deployed while this tab was open. Reload the page to fetch the latest modules.'
                 : this.props.description ??
                   'A rendering or module loading error occurred. Try reloading this section.'}
             </p>

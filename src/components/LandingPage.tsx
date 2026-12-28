@@ -12,17 +12,18 @@ import {
   Menu,
   Presentation,
   RefreshCw,
+  Scale,
   ScanLine,
-  UserRound,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
 import { RouterLink, navigate } from '../lib/router.tsx';
-import { AnimatedNumber, BrandLogo, Button, Card } from './ui/Primitives.tsx';
+import { AnimatedNumber, BrandLogo, Button } from './ui/Primitives.tsx';
 import { LiquidRippleLayer, useLiquidRipple } from './ui/LiquidRipple.tsx';
 import { WarmBackground } from './ui/WarmBackground.tsx';
 import { ErrorBoundary } from './ui/ErrorBoundary.tsx';
-import { ImagePlaceholder, Skeleton } from './ui/loaders/index.ts';
+import { Skeleton } from './ui/loaders/index.ts';
 import {
   EASE_REFINED,
   EASE_STANDARD,
@@ -37,35 +38,41 @@ import {
   staggerItem,
   usePrefersReducedMotion,
 } from '../lib/motion.ts';
-import dennyPhoto from '../assets/images/faculty-denny-andrews.jpg';
-import bhavyaPhoto from '../assets/images/faculty-bhavya.jpg';
 
-interface FacultyCoordinatorProfile {
-  id: string;
-  name: string;
-  initials: string;
-  designation: string;
-  photo: string | null;
-  objectPosition?: string;
-}
-
-const FACULTY_COORDINATORS: FacultyCoordinatorProfile[] = [
+const PORTAL_ROLES = [
   {
-    id: 'denny-andrews',
-    name: 'Dr. Denny Andrews',
-    initials: 'DA',
-    designation: 'Faculty Coordinator',
-    photo: dennyPhoto,
-    objectPosition: '52% 15%',
+    id: 'student',
+    title: 'Student Portal',
+    description:
+      'View your team profile, project details, room assignment, QR check-in pass, and verified certificate when released.',
+    badge: 'Participants',
+    icon: Layers,
   },
   {
-    id: 'bhavya',
-    name: 'Dr. Bhavya',
-    initials: 'DB',
-    designation: 'Faculty Coordinator',
-    photo: bhavyaPhoto,
+    id: 'volunteer',
+    title: 'Volunteer Portal',
+    description:
+      'Verify participants quickly using QR code scanning, look up team room details, and keep attendance records accurate.',
+    badge: 'Event Desk',
+    icon: ScanLine,
   },
-];
+  {
+    id: 'judge',
+    title: 'Judge Portal',
+    description:
+      'Access only your assigned rooms and teams, score projects across clear criteria, save drafts, and submit final reviews.',
+    badge: 'Evaluation',
+    icon: Scale,
+  },
+  {
+    id: 'admin',
+    title: 'Admin Portal',
+    description:
+      'Manage teams, rooms, volunteers, judges, attendance progress, evaluations, exports, and certificate availability.',
+    badge: 'Operations',
+    icon: ShieldCheck,
+  },
+] as const;
 
 const CompanionRobot = lazy(() => import('./motionuikit/ui/companion-robot.tsx'));
 
@@ -287,10 +294,7 @@ export const LandingPage: React.FC = () => {
   };
 
   const clubName = overview?.config.clubName || 'Innovedge Club';
-  const coordinators =
-    overview?.config.coordinators && overview.config.coordinators.length > 0
-      ? overview.config.coordinators
-      : ['Dr Denny Andrews', 'Dr Bhavya'];
+  const eventTitle = overview?.config.title || 'Project Expo 2027';
 
   return (
     <div className="min-h-screen theme-canvas flex flex-col relative">
@@ -312,7 +316,7 @@ export const LandingPage: React.FC = () => {
               e.preventDefault();
               scrollToTop();
             }}
-            aria-label="Innovnexus — Organized by INNOVEDGE Club, scroll to top"
+            aria-label="Project Expo 2027 — Organized by INNOVEDGE Club, scroll to top"
             className="min-w-0 justify-self-start rounded-xl"
           >
             <BrandLogo size="nav" priority alt="INNOVEDGE Club Logo" />
@@ -489,62 +493,34 @@ export const LandingPage: React.FC = () => {
               variants={staggerContainer}
               initial={reducedMotion ? false : 'hidden'}
               animate="visible"
-              className="hero-content space-y-5"
+              className="hero-content space-y-4"
             >
               <motion.div variants={staggerItem} className="hero-brand-badge">
                 <BrandLogo size="heroBadge" variant="mark" priority alt="" />
-                <span className="text-[13px] sm:text-[14px] font-bold tracking-[0.09em] uppercase leading-none">
+                <span className="text-[11.5px] sm:text-[12px] font-bold tracking-[0.12em] uppercase leading-none">
                   {clubName} Presents
                 </span>
               </motion.div>
 
-              <motion.div variants={staggerItem}>
-
-
+              <motion.div variants={staggerItem} className="pt-1">
                 <h1 className="hero-title">
-                  <span
-                    className="
-      relative inline-flex items-center
-      rounded-full
-      px-5 py-2 -ml-5
-      border-2 border-[#A8BEDB]
-      bg-linear-to-br from-white/50 via-white/15 to-blue-300/20
-      text-[#2563EB]!
-      backdrop-blur-2xl backdrop-saturate-150
-      before:absolute before:inset-0.75
-      before:rounded-full
-      before:border before:border-white/80
-      before:pointer-events-none
-    "
-                    style={{
-                      fontSize: "inherit",
-                      WebkitTextFillColor: "#2563EB",
-                      boxShadow: `
-        inset 0 2px 4px rgba(255,255,255,0.85),
-        inset 0 -3px 6px rgba(37,99,235,0.12),
-        0 6px 18px rgba(30,64,175,0.12),
-        0 0 0 1px rgba(255,255,255,0.6)
-      `,
-                    }}
-                  >
-                    Innovnexus
-                  </span>
+                  <span>Project Expo</span>{' '}
+                  <span className="hero-year-accent">2027</span>
 
                   <span className="hero-subtitle">
-                    Project Expo
+                    Organized by {clubName}
                   </span>
                 </h1>
-
               </motion.div>
 
               <motion.p variants={staggerItem} className="hero-tagline">
-                Where engineering ideas become working prototypes.
+                One connected portal for registrations, rooms, attendance, judging, and certificates.
               </motion.p>
 
               <motion.p variants={staggerItem} className="hero-description">
-                Discover student innovations, explore emerging technologies, and experience
-                engineering projects brought to life—from QR check-in to live evaluation and
-                verified certification.
+                Project Expo 2027 brings students, volunteers, judges, and organizers together in
+                one simple workflow—from team setup and QR check-in to structured evaluation and
+                verified certificate access.
               </motion.p>
 
               {/* Primary Terracotta & Frosted Ivory Glass CTAs */}
@@ -604,7 +580,7 @@ export const LandingPage: React.FC = () => {
               <div className="relative z-10 w-full max-w-115 h-75 sm:h-100 lg:h-120 flex items-center justify-center">
                 <ErrorBoundary>
                   <Suspense fallback={<div className="w-full h-full" aria-hidden="true" />}>
-                    <CompanionRobot screenTitle="NEXUS" />
+                    <CompanionRobot screenTitle="EXPO 27" />
                   </Suspense>
                 </ErrorBoundary>
               </div>
@@ -649,7 +625,7 @@ export const LandingPage: React.FC = () => {
                     Venue
                   </dt>
                   <dd className="text-[17px] font-semibold text-[#FFFFFF] mt-0.5 wrap-break-word">
-                    {overview?.config.venue || (overviewLoading ? 'Loading venue…' : 'A-Block')}
+                    {overview?.config.venue || (overviewLoading ? 'Loading venue…' : 'SNPSU, A Block and B Block')}
                   </dd>
                 </div>
               </div>
@@ -674,10 +650,10 @@ export const LandingPage: React.FC = () => {
                 </span>
                 <div className="min-w-0 flex-1">
                   <dt className="text-[13px] font-semibold uppercase tracking-[0.06em] text-[#B0BDD1]">
-                    Faculty Coordinators
+                    Portal Access
                   </dt>
                   <dd className="text-[17px] font-semibold text-[#FFFFFF] mt-0.5 wrap-break-word">
-                    {coordinators.join(' & ')}
+                    Students · Volunteers · Judges
                   </dd>
                 </div>
               </div>
@@ -750,7 +726,7 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ===================================================================
-            05. ABOUT INNOVNEXUS (EDITORIAL SHOWCASE)
+            05. ABOUT THIS WEBSITE
            =================================================================== */}
         <section
           id="about"
@@ -765,32 +741,41 @@ export const LandingPage: React.FC = () => {
               className="lg:col-span-5 space-y-6"
             >
               <p className="text-sm font-bold tracking-widest uppercase theme-accent-text">
-                About Innovnexus
+                About This Website
               </p>
               <h2 className="type-section-display">
-                Engineering Ideas.
+                How This Portal
                 <span className="block font-editorial italic font-semibold text-(--accent) mt-1">
-                  Real-World Impact.
+                  Supports the Expo.
                 </span>
               </h2>
               <p className="type-body">
-                {overview?.config.description ||
-                  'Official project exhibition hosted by Innovedge Club where student teams present live engineering prototypes to industry judges.'}
+                {eventTitle}, organized by {clubName}, runs through this web portal so every role
+                can handle its responsibilities in one clear, reliable workspace—replacing scattered
+                spreadsheets and manual event-day tracking.
               </p>
 
               <div className="pt-4 space-y-4 border-t border-(--border-divider)">
                 {[
                   {
-                    title: 'Working Prototypes',
-                    detail: 'Teams present practical software, embedded, and hardware solutions in live lab rooms.',
+                    title: 'Team & Room Organization',
+                    detail:
+                      'Teams, student details, volunteers, judges, and venue rooms are managed centrally so everyone knows where to be.',
                   },
                   {
-                    title: 'Structured Technical Evaluation',
-                    detail: 'Judges review each allocated project across clear scoring criteria and written feedback.',
+                    title: 'Fast QR Check-In',
+                    detail:
+                      'Each registered team receives a unique QR pass that volunteers scan at the desk to mark attendance accurately.',
                   },
                   {
-                    title: 'Verified Participation',
-                    detail: 'QR-backed attendance and admin-approved certificates keep records accurate end to end.',
+                    title: 'Focused Evaluation & Feedback',
+                    detail:
+                      'Judges sign in to view their assigned teams, record rubric-based marks and comments, and submit reviews without clutter.',
+                  },
+                  {
+                    title: 'Verified Certificates & Summaries',
+                    detail:
+                      'Once the event concludes, organizers release participation certificates and prepare clean attendance and result reports.',
                   },
                 ].map((item) => (
                   <div key={item.title} className="flex items-start gap-3.5 pt-1">
@@ -809,65 +794,42 @@ export const LandingPage: React.FC = () => {
               </div>
             </motion.div>
 
-            {/* Faculty Coordinator Profiles + Full-Width Exhibition Venue Card */}
+            {/* Role Overview Cards */}
             <motion.div
               variants={imageReveal}
               initial={reducedMotion ? false : 'hidden'}
               whileInView="visible"
               viewport={VIEWPORT_ONCE}
-              className="lg:col-span-7 flex flex-col gap-5"
+              className="lg:col-span-7"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-stretch">
-                {FACULTY_COORDINATORS.map((faculty) => (
-                  <article
-                    key={faculty.id}
-                    className="group navy-card navy-interactive rounded-3xl! overflow-hidden flex flex-col"
-                  >
-                    <div className="relative aspect-4/3 w-full overflow-hidden bg-[#1E2E4A] border-b border-[#344B73]">
-                      {faculty.photo ? (
-                        <ImagePlaceholder
-                          src={faculty.photo}
-                          alt={`${faculty.name}, ${faculty.designation}, ${clubName}`}
-                          wrapperClassName="relative w-full h-full overflow-hidden"
-                          className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03] motion-reduce:group-hover:scale-100 ${faculty.objectPosition ? 'object-[52%_14%]' : 'object-top'
-                            }`}
-                        />
-                      ) : (
-                        <div
-                          role="img"
-                          aria-label={`${faculty.name} portrait placeholder — add src/assets/images/faculty-bhavya.jpg`}
-                          className="w-full h-full flex flex-col items-center justify-center gap-2.5 px-6 text-center bg-[#1B2B47] transition-transform duration-300 ease-out group-hover:scale-[1.02] motion-reduce:group-hover:scale-100"
-                        >
-                          <div className="w-20 h-20 rounded-full bg-[#263858] border-2 border-[#3C5682] flex items-center justify-center text-[#FFD447] shadow-[0_8px_20px_rgba(10,20,40,0.28)]">
-                            <UserRound className="w-9 h-9" aria-hidden="true" />
-                          </div>
-                          <div className="space-y-1">
-                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#263858] border border-[#3C5682] font-mono text-xs font-bold text-[#FFD447]">
-                              {faculty.initials}
-                            </span>
-                            <p className="text-xs font-medium text-[#B0BDD1]">
-                              Photo Pending Replacement
-                            </p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="p-4 sm:p-5 bg-[#263858] flex-1 flex flex-col justify-center space-y-1">
-                      <h3 className="text-lg font-bold text-[#FFFFFF] leading-snug">
-                        {faculty.name}
-                      </h3>
-                      <p className="text-sm font-semibold text-[#FFD447]">
-                        {faculty.designation}
-                      </p>
-                      <p className="text-sm text-[#B0BDD1]">
-                        {clubName}
-                      </p>
-                    </div>
-                  </article>
-                ))}
+                {PORTAL_ROLES.map((portal) => {
+                  const Icon = portal.icon;
+                  return (
+                    <article
+                      key={portal.id}
+                      className="navy-card navy-interactive rounded-3xl! p-6 flex flex-col gap-4"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span aria-hidden="true" className="navy-icon">
+                          <Icon className="w-5 h-5" />
+                        </span>
+                        <span className="inline-flex items-center px-3 py-1 rounded-full bg-[#1B2B47] border border-[#3C5682] text-xs font-semibold text-[#FFD447]">
+                          {portal.badge}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        <h3 className="text-lg font-bold text-[#FFFFFF] leading-snug">
+                          {portal.title}
+                        </h3>
+                        <p className="text-sm leading-relaxed text-[#B0BDD1]">
+                          {portal.description}
+                        </p>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
-
             </motion.div>
           </div>
         </section>
@@ -939,57 +901,40 @@ export const LandingPage: React.FC = () => {
         </section>
 
         {/* ===================================================================
-            07. ORGANIZERS AND FACULTY COORDINATORS
+            07. ORGANIZER
            =================================================================== */}
         <section className="border-t border-(--border-default)">
           <div className="max-w-380 mx-auto px-3 sm:px-6 lg:px-10 py-12 sm:py-16">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
-              <div className="lg:col-span-5 flex flex-col sm:flex-row items-start sm:items-center gap-6">
+            <div className="navy-card rounded-3xl! px-6 py-8 sm:px-10 sm:py-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6">
                 <BrandLogo
                   size="emblem"
                   variant="mark"
                   alt="INNOVEDGE — Innovation and Entrepreneurship Development Club Logo"
                 />
                 <div className="space-y-2 min-w-0">
-                  <p className="text-sm font-bold tracking-widest uppercase theme-accent-text">
+                  <p className="text-sm font-bold tracking-widest uppercase text-[#FFD447]">
                     Organized By
                   </p>
-                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-(--text-heading)">
-                    INNOVEDGE
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[#FFFFFF]">
+                    {clubName}
                   </h2>
-                  <p className="text-base font-semibold text-(--text-primary)">
+                  <p className="text-base font-semibold text-[#E2E8F0]">
                     Innovation and Entrepreneurship Development Club
                   </p>
-                  <p className="type-body-sm max-w-sm">
-                    Academic and technical coordination for the {overview?.config.title || 'Innovnexus'}{' '}
-                    Project Expo.
+                  <p className="text-sm leading-relaxed text-[#B0BDD1] max-w-xl">
+                    Hosting and coordinating {eventTitle} through a unified web platform for
+                    participants, volunteers, judges, and event administrators.
                   </p>
                 </div>
               </div>
-
-              <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-5">
-                {coordinators.map((name) => {
-                  const initials = name
-                    .replace(/^Dr\.?\s+/i, '')
-                    .split(/\s+/)
-                    .slice(0, 2)
-                    .map((part) => part[0]?.toUpperCase() ?? '')
-                    .join('');
-                  return (
-                    <Card key={name} interactive padding="md" className="flex items-center gap-4">
-                      <div aria-hidden="true" className="navy-icon font-mono text-base font-bold">
-                        {initials}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-lg font-bold text-[#FFFFFF] truncate">
-                          {name}
-                        </p>
-                        <p className="text-sm text-[#B0BDD1] mt-0.5">Faculty Coordinator · {clubName}</p>
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
+              <RouterLink
+                to="/auth"
+                className="inline-flex items-center justify-center gap-2 min-h-12 px-6 py-3 text-sm sm:text-base font-bold rounded-(--radius-button) theme-accent-btn shrink-0"
+              >
+                <span>Open Portal</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </RouterLink>
             </div>
           </div>
         </section>
@@ -1008,10 +953,11 @@ export const LandingPage: React.FC = () => {
           />
           <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-16 sm:pt-20 pb-24 sm:pb-28 text-center relative space-y-5">
             <h2 className="type-section-display">
-              Ready for <span className="font-editorial italic text-(--accent)">Innovnexus</span>?
+              Ready for{' '}
+              <span className="font-editorial italic text-(--accent)">Project Expo 2027</span>?
             </h2>
             <p className="type-body max-w-lg mx-auto">
-              Sign in with your participant, volunteer, or judge role to begin.
+              Sign in with your student, volunteer, or judge account to get started.
             </p>
             <div className="pt-3 flex flex-wrap items-center justify-center gap-3.5">
               <RouterLink
@@ -1036,8 +982,8 @@ export const LandingPage: React.FC = () => {
               <div className="footer-brand">
                 <BrandLogo size="footer" variant="mark" alt="INNOVEDGE Club Logo" />
                 <div className="min-w-0">
-                  <p className="footer-brand-title">Innovnexus</p>
-                  <p className="footer-organizer">Organized by INNOVEDGE Club</p>
+                  <p className="footer-brand-title">Project Expo 2027</p>
+                  <p className="footer-organizer">Organized by {clubName}</p>
                   <p className="text-sm leading-snug text-[#B0BDD1] mt-1">
                     Innovation and Entrepreneurship Development Club
                   </p>
@@ -1045,7 +991,7 @@ export const LandingPage: React.FC = () => {
               </div>
               <p className="footer-description">
                 {overview?.config.description ||
-                  'Official engineering project exhibition where student teams demonstrate working prototypes and compete for recognition.'}
+                  'Official web portal for Project Expo 2027, organized by Innovedge Club, managing registrations, room allocation, QR check-in, evaluations, and certificates.'}
               </p>
             </div>
 
@@ -1102,32 +1048,11 @@ export const LandingPage: React.FC = () => {
 
             <p className="m-0 flex flex-wrap items-center gap-3">
               <span>
-                © {new Date().getFullYear()} Innovnexus
-              </span>
-
-              <span
-                className="
-      relative inline-flex items-center gap-1.5
-      overflow-hidden rounded-full
-      border border-white/35
-      bg-linear-to-b from-white/25 via-white/12 to-white/5
-      px-5 py-2
-      text-sm font-semibold text-white
-      backdrop-blur-2xl
-      shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),inset_0_-1px_2px_rgba(255,255,255,0.1),0_4px_12px_rgba(0,0,0,0.2)]
-      transition-all duration-300
-      hover:from-white/30 hover:border-white/50
-    "
-              >
-                Built by
-                <strong className="font-extrabold text-[#FFDE59]">
-                  Team Nexus
-                </strong>
-                💛
+                © {new Date().getFullYear()} Project Expo 2027 · Organized by {clubName}
               </span>
             </p>
 
-            <p className="m-0">Faculty Coordinators: {coordinators.join(' & ')}</p>
+            <p className="m-0">Students · Volunteers · Judges · Admin</p>
           </div>
         </div>
       </footer>

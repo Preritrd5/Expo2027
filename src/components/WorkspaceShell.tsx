@@ -805,7 +805,7 @@ export const WorkspaceShell: React.FC = () => {
           {/* Dark Charcoal Curved Portal Footer (scrolls cleanly with main content) */}
           <footer className="portal-footer dark-surface shrink-0">
             <span>
-              Innovnexus · Innovedge Club Project Expo · Dr Denny Andrews &amp; Dr Bhavya
+              Project Expo 2027 · Organized by Innovedge Club
             </span>
           </footer>
         </div>

@@ -13,7 +13,7 @@ import {
   type ImportIssue,
 } from './teamImportSchema.ts';
 
-export const VOLUNTEER_IMPORT_FILE_NAME = 'Innovnexus_Volunteers_Template.xlsx';
+export const VOLUNTEER_IMPORT_FILE_NAME = 'Project_Expo_2027_Volunteers_Template.xlsx';
 export const VOLUNTEER_IMPORT_WORKSHEET_NAME = 'Volunteers';
 export const VOLUNTEER_IMPORT_HEADERS = [
   'Full Name',
@@ -27,7 +27,7 @@ export const VOLUNTEER_IMPORT_HEADERS = [
 
 export type VolunteerImportHeader = (typeof VOLUNTEER_IMPORT_HEADERS)[number];
 
-export const JUDGE_IMPORT_FILE_NAME = 'Innovnexus_Judges_Template.xlsx';
+export const JUDGE_IMPORT_FILE_NAME = 'Project_Expo_2027_Judges_Template.xlsx';
 export const JUDGE_IMPORT_WORKSHEET_NAME = 'Judges';
 export const JUDGE_IMPORT_HEADERS = [
   'Full Name',
@@ -41,7 +41,7 @@ export const JUDGE_IMPORT_HEADERS = [
 
 export type JudgeImportHeader = (typeof JUDGE_IMPORT_HEADERS)[number];
 
-export const ROOM_IMPORT_FILE_NAME = 'Innovnexus_Rooms_Template.xlsx';
+export const ROOM_IMPORT_FILE_NAME = 'Project_Expo_2027_Rooms_Template.xlsx';
 export const ROOM_IMPORT_WORKSHEET_NAME = 'Rooms';
 export const ROOM_IMPORT_HEADERS = [
   'Room Number',

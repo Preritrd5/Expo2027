@@ -4,7 +4,7 @@ import TypewriterQuote from './TypewriterQuote.tsx';
 
 export default function AuthBrandingPanel() {
   return (
-    <aside className="auth-visual" aria-label="Innovnexus Project Expo">
+    <aside className="auth-visual" aria-label="Project Expo 2027 — Organized by Innovedge Club">
       <div className="auth-visual-inner">
         <div className="auth-grid-background" aria-hidden="true" />
 
@@ -46,8 +46,8 @@ export default function AuthBrandingPanel() {
           </div>
 
           <div className="auth-identity">
-            <div className="auth-expo-title">INNOVNEXUS</div>
-            <p className="auth-identity-caption">Project Expo</p>
+            <div className="auth-expo-title">PROJECT EXPO 2027</div>
+            <p className="auth-identity-caption">Organized by Innovedge Club</p>
           </div>
 
           <div className="auth-feature-badges">

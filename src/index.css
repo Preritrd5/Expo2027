@@ -862,52 +862,87 @@
   align-items: center;
   justify-content: center;
   width: fit-content;
-  gap: 10px;
-  padding: 7px 16px;
-  background: #FFFFFF;
+  gap: 8px;
+  padding: 5px 14px 5px 7px;
+  background: rgba(255, 255, 255, 0.92);
   border: 1px solid #D5E1F1;
   border-radius: 999px;
-  color: #1D4ED8;
-  box-shadow: 0 4px 12px rgba(20, 36, 66, 0.08);
+  color: #1E3A6D;
+  box-shadow: 0 2px 8px rgba(20, 36, 66, 0.06);
 }
 
 .hero-title,
 .type-hero {
   font-family: var(--font-sans);
-  font-size: clamp(2.65rem, 5.4vw, 5.75rem);
+  font-size: clamp(2.25rem, 3.8vw, 3.75rem);
   font-weight: 800;
-  line-height: 1.04;
-  letter-spacing: -0.04em;
+  line-height: 1.08;
+  letter-spacing: -0.038em;
   color: #142442;
   margin: 0;
 }
 
+.hero-year-accent {
+  display: inline-block;
+  position: relative;
+  font-family: var(--font-editorial, 'Playfair Display', Georgia, serif);
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: #2563EB;
+  padding-inline: 2px;
+}
+
+.hero-year-accent::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  bottom: 0.06em;
+  height: 3px;
+  border-radius: 999px;
+  background: #FFD447;
+}
+
 .hero-subtitle,
 .type-hero-secondary {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 12px;
   font-family: var(--font-sans);
-  font-size: clamp(1.75rem, 3.4vw, 3.85rem);
-  font-weight: 700;
-  line-height: 1.12;
-  letter-spacing: -0.025em;
+  font-size: clamp(0.95rem, 1.25vw, 1.15rem);
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.015em;
   color: #2563EB;
-  margin-top: 6px;
+  margin-top: 14px;
+}
+
+.hero-subtitle::before {
+  content: '';
+  display: inline-block;
+  width: 28px;
+  height: 2px;
+  border-radius: 999px;
+  background: #FFD447;
+  flex-shrink: 0;
 }
 
 .hero-tagline {
   font-family: var(--font-sans);
-  font-size: clamp(1.125rem, 1.5vw, 1.625rem);
+  font-size: clamp(1.02rem, 1.22vw, 1.18rem);
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
   color: #142442;
-  max-width: 42ch;
+  max-width: 46ch;
 }
 
 .hero-description {
-  font-size: clamp(1rem, 1.15vw, 1.2rem);
-  line-height: 1.65;
+  font-size: clamp(0.9375rem, 1.02vw, 1.03rem);
+  line-height: 1.68;
   color: #475569;
-  max-width: 60ch;
+  max-width: 52ch;
 }
 
 .type-section-title,

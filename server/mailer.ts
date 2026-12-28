@@ -18,7 +18,7 @@ export async function dispatchTransactionalEmail(payload: {
 }): Promise<MailDispatchResult> {
   const resendKey = process.env.RESEND_API_KEY?.trim();
   const webhookUrl = process.env.MAIL_WEBHOOK_URL?.trim();
-  const from = process.env.MAIL_FROM?.trim() || 'Innovnexus <noreply@innovnexus.local>';
+  const from = process.env.MAIL_FROM?.trim() || 'Project Expo 2027 <noreply@innovedge.edu>';
 
   if (!resendKey && !webhookUrl) {
     return {

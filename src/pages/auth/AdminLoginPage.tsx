@@ -4,7 +4,7 @@ import { useNoIndexMeta } from '../../lib/router.tsx';
 const ADMIN_CONFIG: RoleLoginConfig = {
   role: 'admin',
   title: 'Admin Sign In',
-  description: 'Sign in to manage the Innovnexus Project Expo.',
+  description: 'Sign in to manage Project Expo 2027, organized by Innovedge Club.',
 };
 
 export default function AdminLoginPage() {

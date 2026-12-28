@@ -22,7 +22,7 @@ import type {
 import { createSeedDatabase } from './seed.ts';
 import { generateId, hashPassword } from './auth.ts';
 import { resetAuthSessionsForTests } from './services/sessionService.ts';
-import { resetSupabaseAuthForTests } from './services/supabaseAuth.ts';
+import { resetSupabaseAuthForTests, seedTestSupabaseUser } from './services/supabaseAuth.ts';
 
 export function getUserRoles(user: User): UserRole[] {
   const disabled = new Set(user.disabledRoles ?? []);
@@ -1072,6 +1072,42 @@ export async function ensureDbLoaded(forceRefresh = false): Promise<ExpoDatabase
   if (isMemoryTestMode()) {
     if (!dbState) {
       dbState = ensureDbShape(createSeedDatabase());
+      const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+      const envAdminPassword = process.env.ADMIN_PASSWORD;
+      if (envAdminEmail && envAdminPassword && envAdminPassword.length >= 8) {
+        const adminUser = dbState.users.find(
+          (u) => !u.isDemo && u.role === 'admin' && u.email.toLowerCase() === envAdminEmail,
+        );
+        if (adminUser && !adminUser.authUserId) {
+          adminUser.authUserId = await seedTestSupabaseUser({
+            email: adminUser.email,
+            password: envAdminPassword,
+            fullName: adminUser.fullName,
+            appUserId: adminUser.id,
+          });
+          adminUser.authProvider = 'supabase';
+          adminUser.passwordHash = '__SUPABASE_AUTH__';
+        }
+      }
+      const previewRosterPassword = process.env.INNOVNEXUS_PREVIEW_PASSWORD;
+      if (
+        process.env.INNOVNEXUS_SEED_ROSTER === '1' &&
+        previewRosterPassword &&
+        previewRosterPassword.length >= 6
+      ) {
+        for (const u of dbState.users) {
+          if (!u.isDemo && u.role !== 'admin' && !u.authUserId) {
+            u.authUserId = await seedTestSupabaseUser({
+              email: u.email,
+              password: previewRosterPassword,
+              fullName: u.fullName,
+              appUserId: u.id,
+            });
+            u.authProvider = 'supabase';
+            u.passwordHash = '__SUPABASE_AUTH__';
+          }
+        }
+      }
     }
     return dbState;
   }
