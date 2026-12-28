@@ -13,6 +13,7 @@ import {
   Presentation,
   RefreshCw,
   ScanLine,
+  UserRound,
   X,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
@@ -36,8 +37,36 @@ import {
   staggerItem,
   usePrefersReducedMotion,
 } from '../lib/motion.ts';
-import expoHallImg from '../assets/images/hero_tech_expo_1797915112185.jpg';
-import expoLabImg from '../assets/images/venue_auditorium_1797915111151.jpg';
+import dennyPhoto from '../assets/images/faculty-denny-andrews.jpg';
+// TODO: Replace null below once Dr. Bhavya's portrait photograph is added to src/assets/images/faculty-bhavya.jpg
+const BHAVYA_PHOTO: string | null = null;
+
+interface FacultyCoordinatorProfile {
+  id: string;
+  name: string;
+  initials: string;
+  designation: string;
+  photo: string | null;
+  objectPosition?: string;
+}
+
+const FACULTY_COORDINATORS: FacultyCoordinatorProfile[] = [
+  {
+    id: 'denny-andrews',
+    name: 'Dr. Denny Andrews',
+    initials: 'DA',
+    designation: 'Faculty Coordinator',
+    photo: dennyPhoto,
+    objectPosition: '52% 15%',
+  },
+  {
+    id: 'bhavya',
+    name: 'Dr. Bhavya',
+    initials: 'DB',
+    designation: 'Faculty Coordinator',
+    photo: BHAVYA_PHOTO,
+  },
+];
 
 const CompanionRobot = lazy(() => import('./motionuikit/ui/companion-robot.tsx'));
 
@@ -122,9 +151,8 @@ const StatCell: React.FC<{
       <Skeleton className="h-10 w-20" rounded="xs" />
     ) : (
       <p
-        className={`type-stat text-[34px] sm:text-[42px] leading-none ${
-          accent ? 'text-[#FFD447]' : 'text-[#FFFFFF]'
-        }`}
+        className={`type-stat text-[34px] sm:text-[42px] leading-none ${accent ? 'text-[#FFD447]' : 'text-[#FFFFFF]'
+          }`}
         aria-label={`${target ?? 0} ${label}`}
       >
         <AnimatedNumber value={target ?? 0} active={active} durationMs={650} />
@@ -276,9 +304,8 @@ export const LandingPage: React.FC = () => {
         style={{ zIndex: 'var(--z-header)' }}
       >
         <div
-          className={`public-navbar slate-navbar dark-surface max-w-380 mx-auto pointer-events-auto transition-shadow duration-200 ${
-            scrolled ? 'shadow-[0_14px_34px_rgba(20,36,66,0.22)]' : ''
-          }`}
+          className={`public-navbar slate-navbar dark-surface max-w-380 mx-auto pointer-events-auto transition-shadow duration-200 ${scrolled ? 'shadow-[0_14px_34px_rgba(20,36,66,0.22)]' : ''
+            }`}
         >
           <a
             href="#top"
@@ -418,11 +445,10 @@ export const LandingPage: React.FC = () => {
                           e.preventDefault();
                           scrollToSection(link.id);
                         }}
-                        className={`flex items-center justify-between min-h-12.5 px-4 rounded-[14px] text-base transition-colors ${
-                          active
-                            ? 'bg-[#2563EB] text-[#FFFFFF] font-bold border border-[#4F83F0]'
-                            : 'text-[#B0BDD1] font-medium hover:bg-[#2F466E] hover:text-[#FFD447]'
-                        }`}
+                        className={`flex items-center justify-between min-h-12.5 px-4 rounded-[14px] text-base transition-colors ${active
+                          ? 'bg-[#2563EB] text-[#FFFFFF] font-bold border border-[#4F83F0]'
+                          : 'text-[#B0BDD1] font-medium hover:bg-[#2F466E] hover:text-[#FFD447]'
+                          }`}
                       >
                         <span>{link.label}</span>
                         <ArrowRight className="w-4 h-4 opacity-80" aria-hidden="true" />
@@ -474,10 +500,42 @@ export const LandingPage: React.FC = () => {
               </motion.div>
 
               <motion.div variants={staggerItem}>
+
+
                 <h1 className="hero-title">
-                  Innovnexus
-                  <span className="hero-subtitle">Project Expo</span>
+                  <span
+                    className="
+      relative inline-flex items-center
+      rounded-full
+      px-5 py-2 -ml-5
+      border-2 border-[#A8BEDB]
+      bg-linear-to-br from-white/50 via-white/15 to-blue-300/20
+      text-[#2563EB]!
+      backdrop-blur-2xl backdrop-saturate-150
+      before:absolute before:inset-0.75
+      before:rounded-full
+      before:border before:border-white/80
+      before:pointer-events-none
+    "
+                    style={{
+                      fontSize: "inherit",
+                      WebkitTextFillColor: "#2563EB",
+                      boxShadow: `
+        inset 0 2px 4px rgba(255,255,255,0.85),
+        inset 0 -3px 6px rgba(37,99,235,0.12),
+        0 6px 18px rgba(30,64,175,0.12),
+        0 0 0 1px rgba(255,255,255,0.6)
+      `,
+                    }}
+                  >
+                    Innovnexus
+                  </span>
+
+                  <span className="hero-subtitle">
+                    Project Expo
+                  </span>
                 </h1>
+
               </motion.div>
 
               <motion.p variants={staggerItem} className="hero-tagline">
@@ -752,41 +810,65 @@ export const LandingPage: React.FC = () => {
               </div>
             </motion.div>
 
-            {/* Editorial Photography Showcase + Dark Charcoal Venue Card */}
+            {/* Faculty Coordinator Profiles + Full-Width Exhibition Venue Card */}
             <motion.div
               variants={imageReveal}
               initial={reducedMotion ? false : 'hidden'}
               whileInView="visible"
               viewport={VIEWPORT_ONCE}
-              className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-12 gap-5 items-stretch"
+              className="lg:col-span-7 flex flex-col gap-5"
             >
-              <div className="sm:col-span-7 rounded-(--radius-card) overflow-hidden navy-card p-1.5">
-                <div className="aspect-16/11 sm:h-full w-full overflow-hidden rounded-[14px]">
-                  <ImagePlaceholder
-                    src={expoHallImg}
-                    alt="Student engineering teams presenting prototypes at exhibition booths inside the main atrium"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-stretch">
+                {FACULTY_COORDINATORS.map((faculty) => (
+                  <article
+                    key={faculty.id}
+                    className="group navy-card navy-interactive rounded-3xl! overflow-hidden flex flex-col"
+                  >
+                    <div className="relative aspect-4/3 w-full overflow-hidden bg-[#1E2E4A] border-b border-[#344B73]">
+                      {faculty.photo ? (
+                        <ImagePlaceholder
+                          src={faculty.photo}
+                          alt={`${faculty.name}, ${faculty.designation}, ${clubName}`}
+                          wrapperClassName="relative w-full h-full overflow-hidden"
+                          className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03] motion-reduce:group-hover:scale-100 ${faculty.objectPosition ? 'object-[52%_14%]' : 'object-top'
+                            }`}
+                        />
+                      ) : (
+                        <div
+                          role="img"
+                          aria-label={`${faculty.name} portrait placeholder — add src/assets/images/faculty-bhavya.jpg`}
+                          className="w-full h-full flex flex-col items-center justify-center gap-2.5 px-6 text-center bg-[#1B2B47] transition-transform duration-300 ease-out group-hover:scale-[1.02] motion-reduce:group-hover:scale-100"
+                        >
+                          <div className="w-20 h-20 rounded-full bg-[#263858] border-2 border-[#3C5682] flex items-center justify-center text-[#FFD447] shadow-[0_8px_20px_rgba(10,20,40,0.28)]">
+                            <UserRound className="w-9 h-9" aria-hidden="true" />
+                          </div>
+                          <div className="space-y-1">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#263858] border border-[#3C5682] font-mono text-xs font-bold text-[#FFD447]">
+                              {faculty.initials}
+                            </span>
+                            <p className="text-xs font-medium text-[#B0BDD1]">
+                              Photo Pending Replacement
+                            </p>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-4 sm:p-5 bg-[#263858] flex-1 flex flex-col justify-center space-y-1">
+                      <h3 className="text-lg font-bold text-[#FFFFFF] leading-snug">
+                        {faculty.name}
+                      </h3>
+                      <p className="text-sm font-semibold text-[#FFD447]">
+                        {faculty.designation}
+                      </p>
+                      <p className="text-sm text-[#B0BDD1]">
+                        {clubName}
+                      </p>
+                    </div>
+                  </article>
+                ))}
               </div>
-              <div className="sm:col-span-5 flex flex-col gap-5">
-                <div className="rounded-(--radius-card) overflow-hidden navy-card p-1.5 flex-1">
-                  <div className="aspect-16/10 sm:h-full w-full overflow-hidden rounded-[14px]">
-                    <ImagePlaceholder
-                      src={expoLabImg}
-                      alt="Engineering project workstations and collaborative lab space prepared for demonstrations"
-                    />
-                  </div>
-                </div>
-                <div className="navy-card rounded-(--radius-card) p-5 sm:p-6 space-y-1.5">
-                  <p className="text-[13px] uppercase tracking-[0.08em] text-[#FFD447] font-bold">
-                    Exhibition Venue
-                  </p>
-                  <p className="text-lg font-bold text-[#FFFFFF]">
-                    {overview?.config.venue || 'Innovation Atrium & A Block'}
-                  </p>
-                  <p className="text-sm text-[#B0BDD1]">Hosted by {clubName}</p>
-                </div>
-              </div>
+
             </motion.div>
           </div>
         </section>
@@ -1017,9 +1099,35 @@ export const LandingPage: React.FC = () => {
           </div>
 
           <div className="footer-bottom">
-            <p className="m-0">
-              © {new Date().getFullYear()} Innovnexus · Built by Team Nexus 💛
+
+
+            <p className="m-0 flex flex-wrap items-center gap-3">
+              <span>
+                © {new Date().getFullYear()} Innovnexus
+              </span>
+
+              <span
+                className="
+      relative inline-flex items-center gap-1.5
+      overflow-hidden rounded-full
+      border border-white/35
+      bg-linear-to-b from-white/25 via-white/12 to-white/5
+      px-5 py-2
+      text-sm font-semibold text-white
+      backdrop-blur-2xl
+      shadow-[inset_0_1px_1px_rgba(255,255,255,0.4),inset_0_-1px_2px_rgba(255,255,255,0.1),0_4px_12px_rgba(0,0,0,0.2)]
+      transition-all duration-300
+      hover:from-white/30 hover:border-white/50
+    "
+              >
+                Built by
+                <strong className="font-extrabold text-[#FFDE59]">
+                  Team Nexus
+                </strong>
+                💛
+              </span>
             </p>
+
             <p className="m-0">Faculty Coordinators: {coordinators.join(' & ')}</p>
           </div>
         </div>
