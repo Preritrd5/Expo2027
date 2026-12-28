@@ -130,6 +130,60 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
     if (!Array.isArray(ev.history)) ev.history = [];
   }
 
+  if (!db.config) {
+    db.config = createSeedDatabase().config;
+  } else {
+    if (!db.config.title || db.config.title === 'Innovnexus') {
+      db.config.title = 'Project Expo 2027';
+    }
+    if (!db.config.tagline || db.config.tagline === 'Annual Project Expo') {
+      db.config.tagline = 'Organized by Innovedge Club';
+    }
+    if (!db.config.eventDate || db.config.eventDate === '2026-12-28') {
+      db.config.eventDate = '2027-01-05';
+    }
+    if (!db.config.venue || db.config.venue === 'Innovation Atrium & Block C Labs') {
+      db.config.venue = 'SNPSU, A Block and B Block';
+    }
+    if (
+      !db.config.description ||
+      db.config.description.includes('live engineering prototypes')
+    ) {
+      db.config.description =
+        'Official web portal for Project Expo 2027, organized by Innovedge Club, bringing together students, volunteers, judges, and administrators from registration to evaluation and certification.';
+    }
+    if (
+      Array.isArray(db.config.coordinators) &&
+      db.config.coordinators.length === 2 &&
+      db.config.coordinators.includes('Dr Denny Andrews') &&
+      db.config.coordinators.includes('Dr Bhavya')
+    ) {
+      db.config.coordinators = [];
+    }
+  }
+
+  if (db.certificateSettings) {
+    if (
+      !db.certificateSettings.eventName ||
+      db.certificateSettings.eventName === 'Innovnexus Project Expo'
+    ) {
+      db.certificateSettings.eventName = 'Project Expo 2027';
+    }
+    if (
+      !db.certificateSettings.issuerLine ||
+      db.certificateSettings.issuerLine === 'Innovedge Club · Department Project Expo'
+    ) {
+      db.certificateSettings.issuerLine = 'Organized by Innovedge Club';
+    }
+    if (
+      !db.certificateSettings.bodyText ||
+      db.certificateSettings.bodyText.includes('Innovnexus')
+    ) {
+      db.certificateSettings.bodyText =
+        'has successfully participated in Project Expo 2027, organized by Innovedge Club.';
+    }
+  }
+
   const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   const envAdminPassword = process.env.ADMIN_PASSWORD;
   if (envAdminEmail && envAdminPassword && envAdminPassword.length >= 8) {
