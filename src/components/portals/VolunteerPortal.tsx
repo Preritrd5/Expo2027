@@ -31,6 +31,7 @@ import {
   RippleLoader,
   SkeletonCardGrid,
 } from '../ui/loaders/index.ts';
+import { subscribePortalSync } from '../../lib/portalSync.ts';
 import { calcAttendancePercentage, getInitials, usePortalFocusSync } from './portalUtils.ts';
 import { AttendanceRecordsSection } from './volunteer/AttendanceRecordsSection.tsx';
 
@@ -165,6 +166,25 @@ export const VolunteerPortal: React.FC<{
   }, [loadList, stopCamera]);
 
   usePortalFocusSync(() => void loadList({ silent: true }), !cameraOpen && !marking && !photoBusy);
+
+  const loadedTeamCodeRef = useRef<string | null>(null);
+  loadedTeamCodeRef.current = loaded?.team.teamCode ?? null;
+
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (ev.type !== 'rooms_updated') return;
+      void loadList({ silent: true });
+      const activeTeamCode = loadedTeamCodeRef.current;
+      if (activeTeamCode && !cameraOpen && !marking && !photoBusy) {
+        void apiFetch<LoadedTeam>('/api/volunteer/lookup-team', {
+          method: 'POST',
+          body: JSON.stringify({ code: activeTeamCode }),
+        })
+          .then((fresh) => setLoaded(fresh))
+          .catch(() => undefined);
+      }
+    });
+  }, [cameraOpen, loadList, marking, photoBusy]);
 
   const lookupTeam = async (rawCode: string, fromCamera = false) => {
     const clean = rawCode.trim();

@@ -146,7 +146,7 @@ test('Audit Concurrency, Capacity Overflow, Role Restoration, Bounds Alignment, 
       await fetch(`${base}/admin/rooms/auto-allocate/preview`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-        body: JSON.stringify({ mode: 'mixed' }),
+        body: JSON.stringify({ mode: 'department_wise' }),
       })
     ).json();
     assert.equal(overflowPreview.eligibleCount, 5);
@@ -159,7 +159,7 @@ test('Audit Concurrency, Capacity Overflow, Role Restoration, Bounds Alignment, 
       await fetch(`${base}/admin/rooms/auto-allocate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-        body: JSON.stringify({ mode: 'mixed' }),
+        body: JSON.stringify({ mode: 'department_wise' }),
       })
     ).json();
     assert.equal(overflowCommit.assigned, 2);

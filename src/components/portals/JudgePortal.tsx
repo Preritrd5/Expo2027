@@ -37,6 +37,7 @@ import {
   SkeletonCardGrid,
   SkeletonStatGrid,
 } from '../ui/loaders/index.ts';
+import { subscribePortalSync } from '../../lib/portalSync.ts';
 import { calcEvaluationProgress, formatDateTime, usePortalFocusSync } from './portalUtils.ts';
 import type { AllocatedTeam } from './judge/EvaluationDialog.tsx';
 import { EvaluationDetailModal } from './judge/EvaluationDetailModal.tsx';
@@ -146,6 +147,19 @@ export const JudgePortal: React.FC<{
     },
     activeTab !== 'evaluate' && !viewingTeam && !deleteDraftTeam,
   );
+
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (
+        ev.type === 'rooms_updated' &&
+        activeTab !== 'evaluate' &&
+        !viewingTeam &&
+        !deleteDraftTeam
+      ) {
+        void load({ silent: true });
+      }
+    });
+  }, [activeTab, deleteDraftTeam, load, viewingTeam]);
 
   const navigateTab = useCallback(
     (tab: JudgeTab, teamId?: string | null) => {

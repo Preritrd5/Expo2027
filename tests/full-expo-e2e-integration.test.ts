@@ -140,7 +140,8 @@ test('Full 30-Step Realistic Expo E2E Integration: 10 Rooms, 100 Teams, 400 Part
     const teamSheetRows: Array<Record<string, string | number>> = [];
     for (let tIdx = 1; tIdx <= 100; tIdx += 1) {
       const teamId = `T${String(tIdx).padStart(3, '0')}`;
-      const dept = DEPTS[(tIdx - 1) % DEPTS.length];
+      const dept =
+        tIdx <= 30 ? 'CSE' : tIdx <= 50 ? 'ISE' : tIdx <= 80 ? 'ECE' : 'AIML';
       const section = tIdx % 2 === 1 ? 'A' : 'B';
       for (let mIdx = 1; mIdx <= 4; mIdx += 1) {
         const stuNum = (tIdx - 1) * 4 + mIdx;

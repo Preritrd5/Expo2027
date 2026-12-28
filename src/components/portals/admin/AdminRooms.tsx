@@ -22,6 +22,7 @@ import {
   exportRoomAllocationExcel,
 } from '../../../lib/excelUtils.ts';
 import { downloadRoomAllocationPdf } from '../../../lib/pdfUtils.ts';
+import { broadcastPortalSync } from '../../../lib/portalSync.ts';
 import type { RawGenericSheetRow, RoomImportHeader } from '../../../shared/excelSchemas.ts';
 import type { Team } from '../../../shared/types.ts';
 import {
@@ -51,18 +52,33 @@ import type {
   AdminNavigationHint,
   AdminRoom,
   AdminRoomsSummary,
+  AutoAllocationStatus,
 } from './adminUtils.ts';
 
 type RoomFilter = 'ALL' | 'AVAILABLE' | 'FULL' | 'EMPTY';
 
 interface AutoAllocationPreviewResponse {
-  mode: 'department_wise' | 'mixed';
+  mode: 'department_wise';
   eligibleCount: number;
   availableRoomsCount: number;
   availableSlots: number;
   canAllocateCount: number;
   remainingUnassignedCount: number;
+  roomsRequiredCount: number;
   insufficientCapacityWarning: string | null;
+  departmentSummary: Array<{
+    department: string;
+    teamCount: number;
+    allocatedCount: number;
+    unallocatedCount: number;
+  }>;
+  unallocatedTeams: Array<{
+    teamId: string;
+    teamCode: string;
+    teamName: string;
+    department: string;
+    reason: string;
+  }>;
   plan: Array<{
     roomId: string;
     roomNo: string;
@@ -70,9 +86,11 @@ interface AutoAllocationPreviewResponse {
     floor: string;
     capacity: number;
     currentAssigned: number;
+    assignedDepartment: string | null;
     addingTeams: number;
     projectedAssigned: number;
     remainingAfter: number;
+    isMixedExisting: boolean;
     teamCodes: string[];
   }>;
 }
@@ -86,6 +104,8 @@ export const AdminRooms: React.FC<{
   const [unassigned, setUnassigned] = useState<Team[]>([]);
   const [judges, setJudges] = useState<AdminJudge[]>([]);
   const [backendSummary, setBackendSummary] = useState<AdminRoomsSummary | null>(null);
+  const [autoAllocationStatus, setAutoAllocationStatus] =
+    useState<AutoAllocationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -114,7 +134,7 @@ export const AdminRooms: React.FC<{
   const [pdfBusy, setPdfBusy] = useState(false);
 
   const [allocPreview, setAllocPreview] = useState<AutoAllocationPreviewResponse | null>(null);
-  const [previewingMode, setPreviewingMode] = useState<'department_wise' | 'mixed' | null>(null);
+  const [previewingAuto, setPreviewingAuto] = useState(false);
   const [busyAutoCommit, setBusyAutoCommit] = useState(false);
   const [assigningTeamId, setAssigningTeamId] = useState<string | null>(null);
 
@@ -130,10 +150,12 @@ export const AdminRooms: React.FC<{
     setLoadError(null);
     try {
       const [rRes, jRes] = await Promise.all([
-        apiFetch<{ rooms: AdminRoom[]; unassigned: Team[]; summary?: AdminRoomsSummary }>(
-          '/api/admin/rooms',
-          { signal: controller.signal },
-        ),
+        apiFetch<{
+          rooms: AdminRoom[];
+          unassigned: Team[];
+          summary?: AdminRoomsSummary;
+          autoAllocationStatus?: AutoAllocationStatus;
+        }>('/api/admin/rooms', { signal: controller.signal }),
         apiFetch<{ judges: AdminJudge[] }>('/api/admin/judges', {
           signal: controller.signal,
         }),
@@ -142,6 +164,7 @@ export const AdminRooms: React.FC<{
         setRooms(rRes.rooms);
         setUnassigned(rRes.unassigned);
         setBackendSummary(rRes.summary ?? null);
+        setAutoAllocationStatus(rRes.autoAllocationStatus ?? null);
         setJudges(jRes.judges);
       }
     } catch (err) {
@@ -311,6 +334,7 @@ export const AdminRooms: React.FC<{
         onToastRef.current('success', `Room ${cleanNo} added.`);
       }
       setAddOpen(false);
+      broadcastPortalSync({ type: 'rooms_updated', at: Date.now() });
       await load();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save room';
@@ -334,6 +358,7 @@ export const AdminRooms: React.FC<{
         'success',
         `${res.importedRooms} ${res.importedRooms === 1 ? 'room' : 'rooms'} imported successfully.`,
       );
+      broadcastPortalSync({ type: 'rooms_updated', at: Date.now() });
       await load();
       return { ok: true, count: res.importedRooms };
     } catch (err) {
@@ -348,6 +373,7 @@ export const AdminRooms: React.FC<{
       await apiFetch(`/api/admin/rooms/${confirmRoom.id}`, { method: 'DELETE' });
       onToastRef.current('success', `Room ${confirmRoom.roomNo} removed.`);
       setConfirmRoom(null);
+      broadcastPortalSync({ type: 'rooms_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Failed to delete room');
@@ -366,6 +392,7 @@ export const AdminRooms: React.FC<{
         body: JSON.stringify({ teamId, roomNo }),
       });
       onToastRef.current('success', roomNo ? `Assigned to ${roomNo}.` : 'Moved to unassigned.');
+      broadcastPortalSync({ type: 'rooms_updated', assignedCount: roomNo ? 1 : 0, at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Could not assign room');
@@ -374,22 +401,32 @@ export const AdminRooms: React.FC<{
     }
   };
 
-  const handleOpenAutoPreview = async (mode: 'department_wise' | 'mixed') => {
-    if (previewingMode || busyAutoCommit) return;
-    setPreviewingMode(mode);
+  const autoDisabledReason = useMemo(() => {
+    if (previewingAuto || busyAutoCommit) return 'Allocation already in progress.';
+    if (rooms.length === 0) return 'No rooms available';
+    if (unassigned.length === 0) return 'No unassigned teams';
+    if (autoAllocationStatus && !autoAllocationStatus.canAllocate) {
+      return autoAllocationStatus.disabledReason || 'No compatible room capacity';
+    }
+    return null;
+  }, [autoAllocationStatus, busyAutoCommit, previewingAuto, rooms.length, unassigned.length]);
+
+  const handleOpenAutoPreview = async () => {
+    if (previewingAuto || busyAutoCommit || autoDisabledReason) return;
+    setPreviewingAuto(true);
     try {
       const preview = await apiFetch<AutoAllocationPreviewResponse>(
         '/api/admin/rooms/auto-allocate/preview',
         {
           method: 'POST',
-          body: JSON.stringify({ mode }),
+          body: JSON.stringify({ mode: 'department_wise' }),
         },
       );
       setAllocPreview(preview);
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Failed to preview allocation.');
     } finally {
-      setPreviewingMode(null);
+      setPreviewingAuto(false);
     }
   };
 
@@ -401,16 +438,17 @@ export const AdminRooms: React.FC<{
         '/api/admin/rooms/auto-allocate',
         {
           method: 'POST',
-          body: JSON.stringify({ mode: allocPreview.mode }),
+          body: JSON.stringify({ mode: 'department_wise' }),
         },
       );
       setAllocPreview(null);
       onToastRef.current(
         'success',
-        `Auto-allocated ${res.assigned} team(s)${
+        `Auto-allocated ${res.assigned} team(s) department-wise${
           res.remaining ? `, ${res.remaining} left unassigned` : ''
         }.`,
       );
+      broadcastPortalSync({ type: 'rooms_updated', assignedCount: res.assigned, at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Auto-allocation failed.');
@@ -532,22 +570,13 @@ export const AdminRooms: React.FC<{
             <Button
               size="sm"
               variant="secondary"
-              loading={previewingMode === 'department_wise'}
-              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(previewingMode)}
-              onClick={() => void handleOpenAutoPreview('department_wise')}
+              loading={previewingAuto}
+              disabled={Boolean(autoDisabledReason)}
+              title={autoDisabledReason ?? 'Preview strict department-wise automatic room allocation'}
+              onClick={() => void handleOpenAutoPreview()}
             >
               <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
               Auto (Dept-wise)
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={previewingMode === 'mixed'}
-              disabled={unassigned.length === 0 || rooms.length === 0 || Boolean(previewingMode)}
-              onClick={() => void handleOpenAutoPreview('mixed')}
-            >
-              <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
-              Auto (Mixed)
             </Button>
             <Button
               size="sm"
@@ -625,9 +654,14 @@ export const AdminRooms: React.FC<{
                 Unassigned Teams Queue ({filteredUnassigned.length})
               </h3>
               <p className="type-caption">
-                Select a room with open capacity or preview Auto-Allocate above.
+                Select a room with open capacity manually or use Auto (Dept-wise) above.
               </p>
             </div>
+            {autoDisabledReason && (
+              <Badge variant="warning">
+                Auto-allocate unavailable: {autoDisabledReason}
+              </Badge>
+            )}
           </div>
 
           {filteredUnassigned.length === 0 ? (
@@ -1027,27 +1061,17 @@ export const AdminRooms: React.FC<{
       <Modal
         open={Boolean(allocPreview)}
         onClose={() => !busyAutoCommit && setAllocPreview(null)}
-        title={
-          allocPreview?.mode === 'department_wise'
-            ? 'Preview Auto-Allocation (Department-Wise)'
-            : 'Preview Auto-Allocation (Mixed Departments)'
-        }
-        subtitle="Review projected room capacity and distribution before committing team assignments."
-        maxWidth="max-w-2xl"
+        title="Preview Auto-Allocation (Department-Wise)"
+        subtitle="Teams are strictly grouped by department and filled in natural room order without mixing departments."
+        maxWidth="max-w-3xl"
       >
         {allocPreview && (
           <div className="space-y-4">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
               <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                <p className="text-[var(--text-muted)]">Eligible Teams</p>
+                <p className="text-[var(--text-muted)]">Total Unassigned</p>
                 <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
                   {allocPreview.eligibleCount}
-                </p>
-              </div>
-              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                <p className="text-[var(--text-muted)]">Available Slots</p>
-                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
-                  {allocPreview.availableSlots}
                 </p>
               </div>
               <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
@@ -1057,12 +1081,46 @@ export const AdminRooms: React.FC<{
                 </p>
               </div>
               <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                <p className="text-[var(--text-muted)]">Left Unassigned</p>
+                <p className="text-[var(--text-muted)]">Rooms Required</p>
+                <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                  {allocPreview.roomsRequiredCount}
+                </p>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                <p className="text-[var(--text-muted)]">Cannot Allocate</p>
                 <p className="font-mono font-bold text-base text-[var(--status-warning-text)] mt-0.5">
                   {allocPreview.remainingUnassignedCount}
                 </p>
               </div>
             </div>
+
+            {allocPreview.departmentSummary.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-[var(--text-heading)]">
+                  Department-wise Team Counts
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {allocPreview.departmentSummary.map((d) => (
+                    <div
+                      key={d.department}
+                      className="px-2.5 py-1.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] text-xs flex items-center gap-2"
+                    >
+                      <span className="font-semibold text-[var(--text-heading)]">
+                        {d.department}
+                      </span>
+                      <span className="font-mono text-[var(--text-secondary)]">
+                        {d.allocatedCount}/{d.teamCount}
+                      </span>
+                      {d.unallocatedCount > 0 && (
+                        <span className="text-[var(--status-warning-text)] font-medium">
+                          ({d.unallocatedCount} unallocated)
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {allocPreview.insufficientCapacityWarning && (
               <Alert variant="warning">
@@ -1073,41 +1131,95 @@ export const AdminRooms: React.FC<{
               </Alert>
             )}
 
-            <div className="max-h-64 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-default)]">
-              <table className="w-full text-xs text-left">
-                <thead className="sticky top-0 border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-[var(--text-muted)]">
-                  <tr>
-                    <th className="py-2 px-3">Room</th>
-                    <th className="py-2 px-3 text-right">Current</th>
-                    <th className="py-2 px-3 text-right">Adding</th>
-                    <th className="py-2 px-3 text-right">Projected</th>
-                    <th className="py-2 px-3 text-right">Remaining</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--border-default)]">
-                  {allocPreview.plan.map((p) => (
-                    <tr key={p.roomId}>
-                      <td className="py-2 px-3 font-mono font-semibold text-[var(--text-heading)]">
-                        {p.roomNo}{' '}
-                        <span className="font-sans font-normal text-[var(--text-muted)]">
-                          ({p.building})
-                        </span>
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono">{p.currentAssigned}</td>
-                      <td className="py-2 px-3 text-right font-mono text-[var(--status-success-text)]">
-                        +{p.addingTeams}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono font-semibold">
-                        {p.projectedAssigned} / {p.capacity}
-                      </td>
-                      <td className="py-2 px-3 text-right font-mono text-[var(--text-muted)]">
-                        {p.remainingAfter}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <p className="font-semibold text-[var(--text-heading)]">
+                  Proposed Room Assignments
+                </p>
+                <span className="text-[var(--text-muted)]">
+                  {allocPreview.availableSlots} open slot(s) across {allocPreview.availableRoomsCount}{' '}
+                  room(s)
+                </span>
+              </div>
+              {allocPreview.plan.filter((p) => p.addingTeams > 0).length === 0 ? (
+                <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] text-xs text-[var(--text-muted)]">
+                  No rooms can accept additional teams under strict department isolation rules.
+                </div>
+              ) : (
+                <div className="max-h-56 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-default)]">
+                  <table className="w-full text-xs text-left">
+                    <thead className="sticky top-0 border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-[var(--text-muted)]">
+                      <tr>
+                        <th className="py-2 px-3">Room</th>
+                        <th className="py-2 px-3">Department</th>
+                        <th className="py-2 px-3 text-right">Current</th>
+                        <th className="py-2 px-3 text-right">Adding</th>
+                        <th className="py-2 px-3 text-right">Capacity</th>
+                        <th className="py-2 px-3 text-right">Remaining</th>
+                        <th className="py-2 px-3">Teams</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-default)]">
+                      {allocPreview.plan
+                        .filter((p) => p.addingTeams > 0)
+                        .map((p) => (
+                          <tr key={p.roomId}>
+                            <td className="py-2 px-3 font-mono font-semibold text-[var(--text-heading)] whitespace-nowrap">
+                              {p.roomNo}{' '}
+                              <span className="font-sans font-normal text-[var(--text-muted)]">
+                                ({p.building})
+                              </span>
+                            </td>
+                            <td className="py-2 px-3">
+                              {p.assignedDepartment ? (
+                                <Badge variant="info">{p.assignedDepartment}</Badge>
+                              ) : (
+                                <span className="text-[var(--text-muted)]">—</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono">{p.currentAssigned}</td>
+                            <td className="py-2 px-3 text-right font-mono text-[var(--status-success-text)] font-semibold">
+                              +{p.addingTeams}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold">
+                              {p.projectedAssigned} / {p.capacity}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono text-[var(--text-muted)]">
+                              {p.remainingAfter}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-[var(--text-secondary)]">
+                              {p.teamCodes.slice(0, 4).join(', ')}
+                              {p.teamCodes.length > 4 ? ` +${p.teamCodes.length - 4} more` : ''}
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
+
+            {allocPreview.unallocatedTeams.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-semibold text-[var(--status-warning-text)]">
+                  Teams That Cannot Be Allocated ({allocPreview.unallocatedTeams.length})
+                </p>
+                <div className="max-h-36 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--status-warning-border)] divide-y divide-[var(--border-subtle)] text-xs">
+                  {allocPreview.unallocatedTeams.map((t) => (
+                    <div
+                      key={t.teamId}
+                      className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+                    >
+                      <span className="font-medium text-[var(--text-heading)]">
+                        <span className="font-mono">{t.teamCode}</span> · {t.teamName} (
+                        {t.department})
+                      </span>
+                      <span className="text-[var(--status-warning-text)]">{t.reason}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
               <Button
@@ -1123,8 +1235,7 @@ export const AdminRooms: React.FC<{
                 disabled={allocPreview.canAllocateCount === 0}
                 onClick={() => void handleConfirmAutoAllocate()}
               >
-                Confirm Allocate {allocPreview.canAllocateCount} Team
-                {allocPreview.canAllocateCount === 1 ? '' : 's'}
+                Confirm Allocation ({allocPreview.canAllocateCount})
               </Button>
             </div>
           </div>

@@ -355,6 +355,18 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     assert.equal(preview.remainingUnassignedCount, 0);
     assert.equal(preview.insufficientCapacityWarning, null);
 
+    // Legacy mixed mode MUST be rejected with 400
+    assert.equal(
+      (
+        await fetch(`${base}/admin/rooms/auto-allocate/preview`, {
+          method: 'POST',
+          headers: auth(adminToken),
+          body: JSON.stringify({ mode: 'mixed' }),
+        })
+      ).status,
+      400,
+    );
+
     // Concurrent allocation protection: trigger 2 concurrent auto-allocate requests
     const [alloc1Res, alloc2Res] = await Promise.all([
       fetch(`${base}/admin/rooms/auto-allocate`, {
@@ -365,7 +377,7 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
       fetch(`${base}/admin/rooms/auto-allocate`, {
         method: 'POST',
         headers: auth(adminToken),
-        body: JSON.stringify({ mode: 'mixed' }),
+        body: JSON.stringify({ mode: 'department_wise' }),
       }),
     ]);
     assert.equal(alloc1Res.status, 200);
@@ -475,14 +487,16 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
       await fetch(`${base}/admin/rooms/auto-allocate/preview`, {
         method: 'POST',
         headers: auth(adminToken),
-        body: JSON.stringify({ mode: 'mixed' }),
+        body: JSON.stringify({ mode: 'department_wise' }),
       })
     ).json();
+    // Strict department isolation: ME teams cannot mix into CSE/ECE/ISE rooms
     assert.equal(overflowPreview.eligibleCount, 25);
     assert.equal(overflowPreview.availableSlots, 20);
-    assert.equal(overflowPreview.canAllocateCount, 20);
-    assert.equal(overflowPreview.remainingUnassignedCount, 5);
-    assert.match(overflowPreview.insufficientCapacityWarning, /25 teams require allocation, but only 20 slots are available\. 5 teams will remain unassigned\./);
+    assert.equal(overflowPreview.canAllocateCount, 0);
+    assert.equal(overflowPreview.remainingUnassignedCount, 25);
+    assert.equal(overflowPreview.unallocatedTeams.length, 25);
+    assert.match(overflowPreview.insufficientCapacityWarning, /No compatible|remain unassigned/);
 
     // Manual Add Room + Delete empty room works cleanly
     const manualRes = await fetch(`${base}/admin/rooms`, {

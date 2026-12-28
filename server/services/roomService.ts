@@ -26,22 +26,51 @@ export interface RoomAllocationPlanItem {
   floor: string;
   capacity: number;
   currentAssigned: number;
+  assignedDepartment: string | null;
   addingTeams: number;
   projectedAssigned: number;
   remainingAfter: number;
+  isMixedExisting: boolean;
   teamIds: string[];
   teamCodes: string[];
 }
 
+export interface DepartmentAllocationSummary {
+  department: string;
+  teamCount: number;
+  allocatedCount: number;
+  unallocatedCount: number;
+}
+
+export interface UnallocatedTeamDetail {
+  teamId: string;
+  teamCode: string;
+  teamName: string;
+  department: string;
+  reason: string;
+}
+
 export interface RoomAllocationPreview {
-  mode: 'department_wise' | 'mixed';
+  mode: 'department_wise';
   eligibleCount: number;
   availableRoomsCount: number;
   availableSlots: number;
   canAllocateCount: number;
   remainingUnassignedCount: number;
+  roomsRequiredCount: number;
   insufficientCapacityWarning: string | null;
+  departmentSummary: DepartmentAllocationSummary[];
+  unallocatedTeams: UnallocatedTeamDetail[];
   plan: RoomAllocationPlanItem[];
+}
+
+export interface AutoAllocationStatus {
+  canAllocate: boolean;
+  disabledReason: string | null;
+}
+
+export function compareRoomNumbersNatural(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
 }
 
 function withRoomLock<T>(fn: (db: ExpoDatabase) => Promise<T>): Promise<T> {
@@ -285,7 +314,9 @@ export async function deleteRoomAtomic(_db: ExpoDatabase, roomId: string): Promi
 }
 
 export function buildAdminRoomsPayload(db: ExpoDatabase) {
-  const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+  const activeRooms = db.rooms
+    .filter((r) => r.isActive !== false)
+    .sort((a, b) => compareRoomNumbersNatural(normalizeRoomNumber(a.roomNo), normalizeRoomNumber(b.roomNo)));
   const activeRoomSet = new Set(activeRooms.map((r) => normalizeRoomNumber(r.roomNo)));
   const activeTeams = db.teams.filter((t) => t.isActive !== false);
 
@@ -344,6 +375,30 @@ export function buildAdminRoomsPayload(db: ExpoDatabase) {
       ? Math.min(100, Math.round((assignedTeamsCount / totalCapacity) * 100))
       : 0;
 
+  let autoAllocationStatus: AutoAllocationStatus;
+  if (enrichedRooms.length === 0) {
+    autoAllocationStatus = {
+      canAllocate: false,
+      disabledReason: 'No rooms available',
+    };
+  } else if (unassigned.length === 0) {
+    autoAllocationStatus = {
+      canAllocate: false,
+      disabledReason: 'No unassigned teams',
+    };
+  } else {
+    const preview = planAutoAllocation(db);
+    if (preview.canAllocateCount === 0) {
+      autoAllocationStatus = {
+        canAllocate: false,
+        disabledReason:
+          preview.unallocatedTeams[0]?.reason || 'No compatible room capacity',
+      };
+    } else {
+      autoAllocationStatus = { canAllocate: true, disabledReason: null };
+    }
+  }
+
   return {
     rooms: enrichedRooms,
     unassigned,
@@ -355,45 +410,44 @@ export function buildAdminRoomsPayload(db: ExpoDatabase) {
       remainingSlots,
       occupancyPct,
     },
+    autoAllocationStatus,
   };
 }
 
-function buildDepartmentCohorts(teams: Team[]): Team[][] {
+function buildDepartmentCohorts(teams: Team[]): {
+  cohorts: Array<{ department: string; teams: Team[] }>;
+  missingDeptTeams: Team[];
+} {
   const byDept = new Map<string, Team[]>();
+  const missingDeptTeams: Team[] = [];
   for (const t of teams) {
-    const dept = (t.department || 'GEN').trim().toUpperCase();
+    const dept = (t.department ?? '').trim().toUpperCase();
+    if (!dept) {
+      missingDeptTeams.push(t);
+      continue;
+    }
     const list = byDept.get(dept);
     if (list) list.push(t);
     else byDept.set(dept, [t]);
   }
-  return Array.from(byDept.entries())
-    .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-    .map(([, list]) => [...list].sort((a, b) => a.teamCode.localeCompare(b.teamCode)));
-}
-
-function interleaveByDepartment(teams: Team[]): Team[] {
-  const cohorts = buildDepartmentCohorts(teams);
-  const mixed: Team[] = [];
-  let idx = 0;
-  let added = true;
-  while (added) {
-    added = false;
-    for (const c of cohorts) {
-      if (idx < c.length) {
-        mixed.push(c[idx]);
-        added = true;
-      }
-    }
-    idx += 1;
-  }
-  return mixed;
+  const cohorts = Array.from(byDept.entries())
+    .sort((a, b) => b[1].length - a[1].length || compareRoomNumbersNatural(a[0], b[0]))
+    .map(([department, list]) => ({
+      department,
+      teams: [...list].sort((a, b) => compareRoomNumbersNatural(a.teamCode, b.teamCode)),
+    }));
+  missingDeptTeams.sort((a, b) => compareRoomNumbersNatural(a.teamCode, b.teamCode));
+  return { cohorts, missingDeptTeams };
 }
 
 export function planAutoAllocation(
   db: ExpoDatabase,
-  mode: 'department_wise' | 'mixed',
 ): RoomAllocationPreview {
-  const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+  const activeRooms = db.rooms
+    .filter((r) => r.isActive !== false)
+    .sort((a, b) =>
+      compareRoomNumbersNatural(normalizeRoomNumber(a.roomNo), normalizeRoomNumber(b.roomNo)),
+    );
   const activeRoomSet = new Set(activeRooms.map((r) => normalizeRoomNumber(r.roomNo)));
   const activeTeams = db.teams.filter((t) => t.isActive !== false);
 
@@ -404,78 +458,131 @@ export function planAutoAllocation(
 
   const roomStates = activeRooms.map((r) => {
     const rNo = normalizeRoomNumber(r.roomNo);
-    const currentAssigned = activeTeams.filter(
+    const currentTeams = activeTeams.filter(
       (t) => resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === rNo,
-    ).length;
+    );
+    const existingDepts = new Set(
+      currentTeams.map((t) => (t.department ?? '').trim().toUpperCase()).filter(Boolean),
+    );
+    const hasMissingExistingDept = currentTeams.some((t) => !(t.department ?? '').trim());
+    const isMixedExisting =
+      existingDepts.size > 1 || (existingDepts.size > 0 && hasMissingExistingDept);
+    const lockedDepartment = isMixedExisting
+      ? '__MIXED__'
+      : existingDepts.size === 1
+        ? Array.from(existingDepts)[0]
+        : null;
+
     return {
       roomId: r.id,
       roomNo: rNo,
       building: r.building,
       floor: r.floor,
       capacity: r.capacity,
-      currentAssigned,
-      remaining: Math.max(0, r.capacity - currentAssigned),
+      currentAssigned: currentTeams.length,
+      remaining: Math.max(0, r.capacity - currentTeams.length),
+      lockedDepartment,
+      isMixedExisting,
       teamIds: [] as string[],
       teamCodes: [] as string[],
     };
   });
 
   const availableSlots = roomStates.reduce((s, r) => s + r.remaining, 0);
+  const { cohorts, missingDeptTeams } = buildDepartmentCohorts(eligibleTeams);
 
-  if (mode === 'department_wise') {
-    const cohorts = buildDepartmentCohorts(eligibleTeams);
-    for (const cohort of cohorts) {
-      // First look for a single room able to hold the entire remaining cohort (preserving department grouping)
-      let queue = [...cohort];
-      // Prefer a room already holding this department or smallest room fitting the cohort
-      while (queue.length > 0) {
-        const fitting = roomStates
-          .filter((r) => r.remaining >= queue.length)
-          .sort((a, b) => a.remaining - b.remaining || a.roomNo.localeCompare(b.roomNo));
-        if (fitting.length > 0) {
-          const target = fitting[0];
-          for (const t of queue) {
-            target.teamIds.push(t.id);
-            target.teamCodes.push(t.teamCode);
-            target.remaining -= 1;
-          }
-          queue = [];
-        } else {
-          // Otherwise pick room with the largest open slots so minimal splitting occurs
-          const open = roomStates
-            .filter((r) => r.remaining > 0)
-            .sort((a, b) => b.remaining - a.remaining || a.roomNo.localeCompare(b.roomNo));
-          if (open.length === 0) break;
-          const target = open[0];
-          const take = Math.min(target.remaining, queue.length);
-          const batch = queue.splice(0, take);
-          for (const t of batch) {
-            target.teamIds.push(t.id);
-            target.teamCodes.push(t.teamCode);
-            target.remaining -= 1;
-          }
+  const departmentSummary: DepartmentAllocationSummary[] = [];
+  const unallocatedTeams: UnallocatedTeamDetail[] = [];
+
+  for (const t of missingDeptTeams) {
+    unallocatedTeams.push({
+      teamId: t.id,
+      teamCode: t.teamCode,
+      teamName: t.teamName,
+      department: 'Unspecified',
+      reason: 'Missing department information.',
+    });
+  }
+  if (missingDeptTeams.length > 0) {
+    departmentSummary.push({
+      department: 'Missing Dept',
+      teamCount: missingDeptTeams.length,
+      allocatedCount: 0,
+      unallocatedCount: missingDeptTeams.length,
+    });
+  }
+
+  for (const { department, teams } of cohorts) {
+    const queue = [...teams];
+    let allocatedForDept = 0;
+
+    // Step 1: Fill existing partially occupied rooms belonging strictly to the same department first (natural room order)
+    const sameDeptPartialRooms = roomStates.filter(
+      (r) => r.lockedDepartment === department && r.remaining > 0 && !r.isMixedExisting,
+    );
+    for (const target of sameDeptPartialRooms) {
+      if (queue.length === 0) break;
+      const take = Math.min(target.remaining, queue.length);
+      const batch = queue.splice(0, take);
+      for (const t of batch) {
+        target.teamIds.push(t.id);
+        target.teamCodes.push(t.teamCode);
+        target.remaining -= 1;
+        allocatedForDept += 1;
+      }
+    }
+
+    // Step 2: Allocate additional completely empty rooms in natural room order without mixing departments
+    if (queue.length > 0) {
+      const emptyRooms = roomStates.filter(
+        (r) =>
+          r.lockedDepartment === null &&
+          r.currentAssigned === 0 &&
+          r.teamIds.length === 0 &&
+          r.remaining > 0,
+      );
+      for (const target of emptyRooms) {
+        if (queue.length === 0) break;
+        target.lockedDepartment = department;
+        const take = Math.min(target.remaining, queue.length);
+        const batch = queue.splice(0, take);
+        for (const t of batch) {
+          target.teamIds.push(t.id);
+          target.teamCodes.push(t.teamCode);
+          target.remaining -= 1;
+          allocatedForDept += 1;
         }
       }
     }
-  } else {
-    // Mixed mode: balance occupancy percentage and remaining slots across rooms while interleaving departments
-    const queue = interleaveByDepartment(eligibleTeams);
-    for (const t of queue) {
-      const open = roomStates
-        .filter((r) => r.remaining > 0)
-        .sort((a, b) => {
-          const occA = (a.currentAssigned + a.teamIds.length) / Math.max(1, a.capacity);
-          const occB = (b.currentAssigned + b.teamIds.length) / Math.max(1, b.capacity);
-          if (Math.abs(occA - occB) > 0.0001) return occA - occB;
-          if (b.remaining !== a.remaining) return b.remaining - a.remaining;
-          return a.roomNo.localeCompare(b.roomNo);
+
+    if (queue.length > 0) {
+      const anyOpenEmpty = roomStates.some(
+        (r) => r.lockedDepartment === null && r.remaining > 0,
+      );
+      const totalOpenAcrossAll = roomStates.reduce((s, r) => s + r.remaining, 0);
+      const reason =
+        totalOpenAcrossAll === 0
+          ? 'All available rooms are at full capacity.'
+          : !anyOpenEmpty
+            ? `No compatible empty or ${department}-only room slots remaining (remaining capacity belongs to other or mixed-department rooms).`
+            : `Insufficient compatible room capacity for ${department}.`;
+      for (const t of queue) {
+        unallocatedTeams.push({
+          teamId: t.id,
+          teamCode: t.teamCode,
+          teamName: t.teamName,
+          department,
+          reason,
         });
-      if (open.length === 0) break;
-      const target = open[0];
-      target.teamIds.push(t.id);
-      target.teamCodes.push(t.teamCode);
-      target.remaining -= 1;
+      }
     }
+
+    departmentSummary.push({
+      department,
+      teamCount: teams.length,
+      allocatedCount: allocatedForDept,
+      unallocatedCount: queue.length,
+    });
   }
 
   const plan: RoomAllocationPlanItem[] = roomStates.map((r) => ({
@@ -485,56 +592,86 @@ export function planAutoAllocation(
     floor: r.floor,
     capacity: r.capacity,
     currentAssigned: r.currentAssigned,
+    assignedDepartment:
+      r.lockedDepartment === '__MIXED__' ? 'Mixed (Locked)' : r.lockedDepartment,
     addingTeams: r.teamIds.length,
     projectedAssigned: r.currentAssigned + r.teamIds.length,
     remainingAfter: r.remaining,
+    isMixedExisting: r.isMixedExisting,
     teamIds: r.teamIds,
     teamCodes: r.teamCodes,
   }));
 
   const canAllocateCount = plan.reduce((s, p) => s + p.addingTeams, 0);
   const remainingUnassignedCount = Math.max(0, eligibleTeams.length - canAllocateCount);
-  const insufficientCapacityWarning =
-    eligibleTeams.length > availableSlots
-      ? `${eligibleTeams.length} teams require allocation, but only ${availableSlots} slots are available. ${remainingUnassignedCount} team${remainingUnassignedCount === 1 ? '' : 's'} will remain unassigned.`
-      : null;
+  const roomsRequiredCount = plan.filter((p) => p.addingTeams > 0).length;
+
+  let insufficientCapacityWarning: string | null = null;
+  if (remainingUnassignedCount > 0) {
+    if (eligibleTeams.length > availableSlots) {
+      insufficientCapacityWarning = `${eligibleTeams.length} teams require allocation, but only ${availableSlots} slots are available. ${remainingUnassignedCount} team${remainingUnassignedCount === 1 ? '' : 's'} will remain unassigned.`;
+    } else if (missingDeptTeams.length === remainingUnassignedCount) {
+      insufficientCapacityWarning = `${remainingUnassignedCount} team${remainingUnassignedCount === 1 ? ' is' : 's are'} missing department information and cannot be auto-allocated.`;
+    } else {
+      insufficientCapacityWarning = `${remainingUnassignedCount} team${remainingUnassignedCount === 1 ? '' : 's'} cannot be allocated because different departments cannot share a room or department information is missing.`;
+    }
+  }
 
   return {
-    mode,
+    mode: 'department_wise',
     eligibleCount: eligibleTeams.length,
     availableRoomsCount: roomStates.filter((r) => r.remaining > 0 || r.teamIds.length > 0).length,
     availableSlots,
     canAllocateCount,
     remainingUnassignedCount,
+    roomsRequiredCount,
     insufficientCapacityWarning,
+    departmentSummary,
+    unallocatedTeams,
     plan,
   };
 }
 
 export async function commitAutoAllocation(
   _db: ExpoDatabase,
-  mode: 'department_wise' | 'mixed',
 ): Promise<{
   assigned: number;
   remaining: number;
   preview: RoomAllocationPreview;
 }> {
   return withRoomLock(async (db) => {
-    if (db.rooms.filter((r) => r.isActive !== false).length === 0) {
+    const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+    if (activeRooms.length === 0) {
       throw new TeamCreationError('Add at least one room first.', 400);
     }
-    const preview = planAutoAllocation(db, mode);
+    const activeRoomSet = new Set(activeRooms.map((r) => normalizeRoomNumber(r.roomNo)));
+    const preview = planAutoAllocation(db);
     const teamsSnapshot = db.teams.map((t) => ({ ...t }));
     const teamById = new Map(db.teams.map((t) => [t.id, t]));
 
     try {
       let assigned = 0;
       for (const item of preview.plan) {
+        if (item.teamIds.length === 0) continue;
+        const room = activeRooms.find(
+          (r) => normalizeRoomNumber(r.roomNo) === item.roomNo,
+        );
+        if (!room) continue;
+        let currentInRoom = db.teams.filter(
+          (t) =>
+            t.isActive !== false &&
+            resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === item.roomNo,
+        ).length;
         for (const teamId of item.teamIds) {
+          if (currentInRoom >= room.capacity) break;
           const team = teamById.get(teamId);
-          if (team && !team.roomNo) {
+          const curRoomCanonical = team
+            ? resolveCanonicalRoomNo(team.roomNo, activeRooms).toUpperCase()
+            : '';
+          if (team && (!curRoomCanonical || !activeRoomSet.has(curRoomCanonical))) {
             team.roomNo = item.roomNo;
             assigned += 1;
+            currentInRoom += 1;
           }
         }
       }

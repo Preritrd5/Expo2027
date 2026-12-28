@@ -158,7 +158,10 @@ export const StudentPortal: React.FC<{
 
   useEffect(() => {
     const unsubscribe = subscribePortalSync((ev) => {
-      if (ev.type === 'certificate_access_updated' && !editOpenRef.current) {
+      if (
+        (ev.type === 'certificate_access_updated' || ev.type === 'rooms_updated') &&
+        !editOpenRef.current
+      ) {
         void load({ silent: true });
       }
     });

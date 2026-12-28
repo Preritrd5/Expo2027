@@ -2119,9 +2119,11 @@ router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), async (req
 });
 
 router.post('/admin/rooms/auto-allocate/preview', requireAuth, requireRole('admin'), (req, res) => {
-  const parsed = z.object({ mode: z.enum(['department_wise', 'mixed']) }).safeParse(req.body);
+  const parsed = z
+    .object({ mode: z.enum(['department_wise']).optional().default('department_wise') })
+    .safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Choose department-wise or mixed mode.' });
+    res.status(400).json({ error: 'Only department-wise auto-allocation is supported.' });
     return;
   }
   const db = getDb();
@@ -2129,18 +2131,20 @@ router.post('/admin/rooms/auto-allocate/preview', requireAuth, requireRole('admi
     res.status(400).json({ error: 'Add at least one room first.' });
     return;
   }
-  res.json(planAutoAllocation(db, parsed.data.mode));
+  res.json(planAutoAllocation(db));
 });
 
 router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), async (req, res) => {
-  const parsed = z.object({ mode: z.enum(['department_wise', 'mixed']) }).safeParse(req.body);
+  const parsed = z
+    .object({ mode: z.enum(['department_wise']).optional().default('department_wise') })
+    .safeParse(req.body ?? {});
   if (!parsed.success) {
-    res.status(400).json({ error: 'Choose department-wise or mixed mode.' });
+    res.status(400).json({ error: 'Only department-wise auto-allocation is supported.' });
     return;
   }
   const db = getDb();
   try {
-    const out = await commitAutoAllocation(db, parsed.data.mode);
+    const out = await commitAutoAllocation(db);
     res.json(out);
   } catch (err) {
     if (err instanceof TeamCreationError) {

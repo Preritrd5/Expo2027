@@ -56,6 +56,11 @@ export interface AdminRoomsSummary {
   occupancyPct: number;
 }
 
+export interface AutoAllocationStatus {
+  canAllocate: boolean;
+  disabledReason: string | null;
+}
+
 export interface AdminJudge extends Judge {
   evalCount: number;
   draftCount?: number;
