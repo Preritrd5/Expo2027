@@ -126,3 +126,37 @@ export function normalizeAssignedRooms(
   }
   return out;
 }
+
+/**
+ * Normalizes a department string and separates optional trailing section tokens
+ * (e.g. "CSE-A", "CSE B", "CSE (A)") into canonical department code ("CSE").
+ */
+export function normalizeDepartmentName(
+  rawDepartment?: string,
+  rawSection?: string,
+): string {
+  let clean = (rawDepartment ?? '').trim().toUpperCase();
+  if (!clean) return '';
+
+  // Remove parenthetical trailing single-char section: "CSE (A)" -> "CSE"
+  clean = clean.replace(/\s*\(([A-Z0-9])\)\s*$/i, '').trim();
+
+  const sec = (rawSection ?? '').trim().toUpperCase();
+  if (sec) {
+    const escapedSec = sec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const explicitSecRegex = new RegExp(`(?:\\s*[-_/\\s]\\s*)${escapedSec}$`);
+    const stripped = clean.replace(explicitSecRegex, '').trim();
+    if (stripped.length >= 2) {
+      clean = stripped;
+    }
+  }
+
+  // Also strip generic single-letter section suffix like "CSE-A", "ECE B", "AIML-C"
+  // while preserving multi-letter compound names like "AI-ML" or "CS-DS".
+  const genericSuffixMatch = clean.match(/^([A-Z0-9&-]{2,}?)\s*[-\s]\s*([A-Z])$/);
+  if (genericSuffixMatch && genericSuffixMatch[1].length >= 2) {
+    clean = genericSuffixMatch[1].trim();
+  }
+
+  return clean.replace(/\s+/g, ' ').trim();
+}

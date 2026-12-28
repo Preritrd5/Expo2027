@@ -1000,6 +1000,65 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
       );
     }
 
+    // Sync normalized public.room_judge_assignments table if migration has been applied
+    const rjaExistsRes = await client.query<{ exists: boolean }>(
+      `SELECT to_regclass('public.room_judge_assignments') IS NOT NULL AS exists`,
+    );
+    if (rjaExistsRes.rows[0]?.exists) {
+      const assignmentRows: Array<{
+        id: string;
+        roomId: string | null;
+        roomNo: string;
+        judgeId: string;
+        assignedAt: string;
+      }> = [];
+      const seenPairs = new Set<string>();
+      const roomByUpperNo = new Map(
+        db.rooms.map((r) => [resolveCanonicalRoomNo(r.roomNo, db.rooms).toUpperCase(), r]),
+      );
+      for (const j of db.judges) {
+        const canonicalRooms = normalizeAssignedRooms(j.assignedRooms ?? [], db.rooms);
+        for (const rNo of canonicalRooms) {
+          const upperNo = rNo.toUpperCase();
+          const key = `${upperNo}:${j.id}`;
+          if (seenPairs.has(key)) continue;
+          seenPairs.add(key);
+          const roomObj = roomByUpperNo.get(upperNo);
+          assignmentRows.push({
+            id: `rja_${upperNo}_${j.id}`,
+            roomId: roomObj?.id ?? null,
+            roomNo: upperNo,
+            judgeId: j.id,
+            assignedAt: j.updatedAt || j.createdAt || new Date().toISOString(),
+          });
+        }
+      }
+
+      const validAssignmentIds = assignmentRows.map((a) => a.id);
+      await client.query(
+        'DELETE FROM public.room_judge_assignments WHERE NOT (id = ANY($1::text[]))',
+        [validAssignmentIds],
+      );
+      if (assignmentRows.length > 0) {
+        await client.query(
+          `INSERT INTO public.room_judge_assignments (id, room_id, room_no, judge_id, source, assigned_at)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::timestamptz[])
+           ON CONFLICT (upper(room_no), judge_id) DO UPDATE SET
+             room_id = EXCLUDED.room_id,
+             room_no = EXCLUDED.room_no,
+             assigned_at = EXCLUDED.assigned_at`,
+          [
+            assignmentRows.map((a) => a.id),
+            assignmentRows.map((a) => a.roomId),
+            assignmentRows.map((a) => a.roomNo),
+            assignmentRows.map((a) => a.judgeId),
+            assignmentRows.map(() => 'manual'),
+            assignmentRows.map((a) => a.assignedAt),
+          ],
+        );
+      }
+    }
+
     await client.query('COMMIT');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});

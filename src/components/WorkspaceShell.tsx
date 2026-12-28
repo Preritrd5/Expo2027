@@ -731,7 +731,7 @@ export const WorkspaceShell: React.FC = () => {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: DURATION.button, ease: EASE_STANDARD }}
               >
-                <ErrorBoundary>
+                <ErrorBoundary resetKey={adminTab}>
                   <Suspense
                     fallback={
                       <SuspenseProgressBridge
@@ -763,7 +763,7 @@ export const WorkspaceShell: React.FC = () => {
                 </ErrorBoundary>
               </motion.div>
             ) : (
-              <ErrorBoundary>
+              <ErrorBoundary resetKey={user.role === 'judge' ? judgeTab : user.role}>
                 <Suspense
                   fallback={
                     <SuspenseProgressBridge

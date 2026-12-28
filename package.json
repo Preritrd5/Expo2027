@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "node --import tsx --watch-path=server.ts --watch-path=server server.ts",
     "start": "tsx server.ts",
     "build": "vite build",
     "preview": "vite preview",

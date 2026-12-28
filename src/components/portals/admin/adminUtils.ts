@@ -109,6 +109,15 @@ export interface EvalSubmissionDetail {
   history?: EvalRevisionEntry[];
 }
 
+export interface EvalSlotSummary {
+  judgeId: string;
+  judgeName: string;
+  totalScore: number | null;
+  maxTotal: number;
+  percentage: number | null;
+  status: string;
+}
+
 export interface EvalRow {
   teamId: string;
   teamCode: string;
@@ -126,11 +135,18 @@ export interface EvalRow {
   draftCount?: number;
   reopenedCount?: number;
   status?: 'UNASSIGNED' | 'NOT_STARTED' | 'PARTIALLY_EVALUATED' | 'COMPLETED';
+  judge1Score?: EvalSlotSummary | null;
+  judge2Score?: EvalSlotSummary | null;
+  finalScore?: number | null;
+  isFinalPublished?: boolean;
+  hasConflict?: boolean;
+  conflictReason?: string | null;
   avgScore: number;
   maxTotal: number;
   avgPercentage?: number;
   officialRank?: number | null;
   details: EvalSubmissionDetail[];
+  orphanedDetails?: EvalSubmissionDetail[];
   reopenedDetails?: EvalSubmissionDetail[];
 }
 
@@ -180,10 +196,24 @@ export interface AdminRoomCoverageItem {
   building: string;
   floor: string;
   capacity: number;
+  department?: string;
   teamsCount: number;
   judgesCount: number;
+  coverageStatus?:
+    | 'FULLY_COVERED'
+    | 'PARTIAL_COVERAGE'
+    | 'UNASSIGNED'
+    | 'EMPTY_ROOM'
+    | 'CONFLICT';
+  coverageLabel?: string;
   teams: Array<{ id: string; teamCode: string; teamName: string; projectTitle: string }>;
-  assignedJudges: Array<{ id: string; fullName: string; email: string; organization?: string }>;
+  assignedJudges: Array<{
+    id: string;
+    fullName: string;
+    email: string;
+    organization?: string;
+    department?: string;
+  }>;
   expectedEvaluations: number;
   submittedEvaluations: number;
   pendingEvaluations: number;
@@ -248,8 +278,19 @@ export interface OverviewPayload {
     totalRooms: number;
     assignedTeams: number;
     totalJudges: number;
+    activeJudges?: number;
     totalVolunteers: number;
     evaluatedTeams: number;
+    fullyEvaluatedTeams?: number;
+    partiallyEvaluatedTeams?: number;
+    occupiedRooms?: number;
+    fullyCoveredRooms?: number;
+    partiallyCoveredRooms?: number;
+    uncoveredRooms?: number;
+    expectedEvaluations?: number;
+    submittedEvaluations?: number;
+    pendingEvaluations?: number;
+    evaluationCompletionPct?: number;
     certificatesApproved: number;
   };
   departments: Array<{ department: string; teams: number; students: number; present: number }>;
@@ -387,14 +428,23 @@ export function computeAttentionItems(overview: OverviewPayload): AttentionItem[
 }
 
 export function attachOfficialRanks(rows: EvalRow[]): RankedEvalRow[] {
+  const isRankEligible = (r: EvalRow) =>
+    r.evalCount > 0 && (r.status === undefined || r.status === 'COMPLETED');
+
   const sorted = [...rows].sort((a, b) => {
-    if (b.evalCount > 0 && a.evalCount === 0) return 1;
-    if (a.evalCount > 0 && b.evalCount === 0) return -1;
-    if (a.evalCount === 0 && b.evalCount === 0) return a.teamCode.localeCompare(b.teamCode);
-    const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? (a.avgScore / a.maxTotal) * 100 : 0);
-    const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? (b.avgScore / b.maxTotal) * 100 : 0);
+    const aElig = isRankEligible(a);
+    const bElig = isRankEligible(b);
+    if (bElig && !aElig) return 1;
+    if (aElig && !bElig) return -1;
+    if (!aElig && !bElig) {
+      return b.evalCount - a.evalCount || a.teamCode.localeCompare(b.teamCode);
+    }
+    const scoreA = a.finalScore ?? a.avgScore;
+    const scoreB = b.finalScore ?? b.avgScore;
+    const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? (scoreA / a.maxTotal) * 100 : 0);
+    const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? (scoreB / b.maxTotal) * 100 : 0);
     if (Math.abs(pctB - pctA) > 0.0001) return pctB - pctA;
-    if (Math.abs(b.avgScore - a.avgScore) > 0.0001) return b.avgScore - a.avgScore;
+    if (Math.abs(scoreB - scoreA) > 0.0001) return scoreB - scoreA;
     if (b.evalCount !== a.evalCount) return b.evalCount - a.evalCount;
     return a.teamCode.localeCompare(b.teamCode);
   });
@@ -404,14 +454,15 @@ export function attachOfficialRanks(rows: EvalRow[]): RankedEvalRow[] {
   let lastRank = 0;
 
   return sorted.map((row) => {
-    if (row.evalCount <= 0) {
+    if (!isRankEligible(row)) {
       return { ...row, officialRank: null };
     }
     position += 1;
+    const scoreVal = row.finalScore ?? row.avgScore;
     const pct =
       row.avgPercentage ??
-      (row.maxTotal > 0 ? Math.round((row.avgScore / row.maxTotal) * 10000) / 100 : 0);
-    const scoreKey = `${pct.toFixed(2)}:${row.avgScore.toFixed(2)}`;
+      (row.maxTotal > 0 ? Math.round((scoreVal / row.maxTotal) * 10000) / 100 : 0);
+    const scoreKey = `${pct.toFixed(2)}:${scoreVal.toFixed(4)}`;
     if (lastScoreKey === scoreKey) {
       return { ...row, officialRank: lastRank };
     }

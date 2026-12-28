@@ -349,3 +349,82 @@ export async function downloadRoomAllocationPdf(
 
   doc.save('Innovnexus_Room_Allocation.pdf');
 }
+
+export async function downloadEvaluationResultsPdf(
+  rows: Array<{
+    officialRank?: number | null;
+    teamCode: string;
+    teamName: string;
+    department: string;
+    section: string;
+    roomNo: string;
+    judge1Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
+    judge2Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
+    finalScore?: number | null;
+    isFinalPublished?: boolean;
+    avgScore: number;
+    maxTotal: number;
+    status?: string;
+    details?: Array<{ judgeName: string; totalScore: number; maxTotal: number }>;
+  }>,
+  roundName = 'Main Project Evaluation',
+): Promise<void> {
+  const [{ jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Innovnexus — Official Dual-Judge Marks & Rankings', 14, 18);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`${roundName} · Generated ${new Date().toLocaleDateString()}`, 14, 24);
+
+  const fmtSlot = (slot?: { judgeName: string; totalScore: number | null; maxTotal: number } | null) =>
+    slot
+      ? slot.totalScore !== null
+        ? `${slot.judgeName}: ${slot.totalScore}/${slot.maxTotal}`
+        : `${slot.judgeName}: Pending`
+      : '—';
+
+  const body = rows.map((r) => {
+    const published =
+      r.isFinalPublished !== undefined ? r.isFinalPublished : r.status === 'COMPLETED';
+    const statusLabel =
+      r.status === 'COMPLETED'
+        ? 'Fully Evaluated'
+        : r.status === 'PARTIALLY_EVALUATED'
+          ? 'Partially Evaluated'
+          : r.status === 'UNASSIGNED'
+            ? 'Unassigned'
+            : 'Pending';
+    const finalDisplay = published
+      ? `${r.finalScore ?? r.avgScore}/${r.maxTotal}`
+      : 'Pending';
+    return [
+      published && r.officialRank !== null && r.officialRank !== undefined ? `#${r.officialRank}` : '—',
+      `${r.teamCode} · ${r.teamName}`,
+      `${r.department}-${r.section}`,
+      r.roomNo,
+      r.judge1Score ? fmtSlot(r.judge1Score) : r.details?.[0] ? `${r.details[0].judgeName}: ${r.details[0].totalScore}/${r.details[0].maxTotal}` : '—',
+      r.judge2Score ? fmtSlot(r.judge2Score) : r.details?.[1] ? `${r.details[1].judgeName}: ${r.details[1].totalScore}/${r.details[1].maxTotal}` : '—',
+      finalDisplay,
+      statusLabel,
+    ];
+  });
+
+  autoTable(doc, {
+    startY: 30,
+    head: [['Rank', 'Team', 'Dept', 'Room', 'Judge 1', 'Judge 2', 'Final Avg', 'Status']],
+    body,
+    theme: 'grid',
+    headStyles: { fillColor: [20, 36, 66], textColor: 255, fontSize: 8.5 },
+    bodyStyles: { fontSize: 8, textColor: [30, 41, 59] },
+  });
+
+  doc.save('Innovnexus_Evaluation_Results.pdf');
+}

@@ -88,6 +88,11 @@ export interface EvaluationResultsWorkbookInput {
     expectedJudges?: number;
     completedJudges?: number;
     evalCount: number;
+    judge1Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
+    judge2Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
+    finalScore?: number | null;
+    isFinalPublished?: boolean;
+    details?: Array<{ judgeName: string; totalScore: number; maxTotal: number }>;
     avgScore: number;
     maxTotal: number;
     avgPercentage?: number;
@@ -165,7 +170,7 @@ export async function buildEvaluationResultsWorkbook(
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: Team Rankings (official submitted evaluations only)
+  // Sheet 1: Team Rankings (official completed dual-judge evaluations only)
   const rankingHeaders = [
     'Official Rank',
     'Team Code',
@@ -174,10 +179,14 @@ export async function buildEvaluationResultsWorkbook(
     'Department',
     'Section',
     'Assigned Room',
+    'Judge 1',
+    'Judge 1 Marks',
+    'Judge 2',
+    'Judge 2 Marks',
     'Assigned Judges',
     'Completed Judges',
     'Pending Judges',
-    'Average Score',
+    'Final Average',
     'Max Total',
     'Percentage (%)',
     'Evaluation Status',
@@ -185,24 +194,51 @@ export async function buildEvaluationResultsWorkbook(
   const rankingRows = input.rows.map((r) => {
     const expected = r.expectedJudges ?? r.evalCount;
     const completed = r.completedJudges ?? r.evalCount;
+    const published =
+      r.isFinalPublished !== undefined
+        ? r.isFinalPublished
+        : r.status
+          ? r.status === 'COMPLETED'
+          : r.evalCount > 0;
+    const finalAvg = r.finalScore ?? r.avgScore;
+    const formatSlotMarks = (slot?: { judgeName: string; totalScore: number | null; maxTotal: number } | null) =>
+      slot && slot.totalScore !== null ? `${slot.totalScore}/${slot.maxTotal}` : slot ? 'Pending' : '—';
     return {
-      'Official Rank': r.officialRank !== null ? r.officialRank : 'Pending',
+      'Official Rank': published && r.officialRank !== null ? r.officialRank : 'Pending',
       'Team Code': r.teamCode,
       'Team Name': r.teamName,
       'Project Title': r.projectTitle,
       Department: r.department,
       Section: r.section,
       'Assigned Room': r.roomNo,
+      'Judge 1': r.judge1Score?.judgeName ?? r.details?.[0]?.judgeName ?? '—',
+      'Judge 1 Marks': r.judge1Score
+        ? formatSlotMarks(r.judge1Score)
+        : r.details?.[0]
+          ? `${r.details[0].totalScore}/${r.details[0].maxTotal}`
+          : '—',
+      'Judge 2': r.judge2Score?.judgeName ?? r.details?.[1]?.judgeName ?? '—',
+      'Judge 2 Marks': r.judge2Score
+        ? formatSlotMarks(r.judge2Score)
+        : r.details?.[1]
+          ? `${r.details[1].totalScore}/${r.details[1].maxTotal}`
+          : '—',
       'Assigned Judges': expected,
       'Completed Judges': completed,
       'Pending Judges': Math.max(0, expected - completed),
-      'Average Score': r.evalCount > 0 ? r.avgScore : 'Pending',
+      'Final Average': published ? finalAvg : 'Pending',
       'Max Total': r.maxTotal,
-      'Percentage (%)':
-        r.evalCount > 0
-          ? r.avgPercentage ?? Math.round((r.avgScore / Math.max(1, r.maxTotal)) * 10000) / 100
-          : 'Pending',
-      'Evaluation Status': r.status ?? (r.evalCount > 0 ? 'COMPLETED' : 'NOT_STARTED'),
+      'Percentage (%)': published
+        ? r.avgPercentage ?? Math.round((finalAvg / Math.max(1, r.maxTotal)) * 10000) / 100
+        : 'Pending',
+      'Evaluation Status':
+        r.status === 'COMPLETED'
+          ? 'Fully Evaluated'
+          : r.status === 'PARTIALLY_EVALUATED'
+            ? 'Partially Evaluated'
+            : r.status === 'UNASSIGNED'
+              ? 'Unassigned'
+              : 'Pending',
     };
   });
   XLSX.utils.book_append_sheet(

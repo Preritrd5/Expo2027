@@ -38,8 +38,7 @@ import {
   usePrefersReducedMotion,
 } from '../lib/motion.ts';
 import dennyPhoto from '../assets/images/faculty-denny-andrews.jpg';
-// TODO: Replace null below once Dr. Bhavya's portrait photograph is added to src/assets/images/faculty-bhavya.jpg
-const BHAVYA_PHOTO: string | null = null;
+import bhavyaPhoto from '../assets/images/faculty-bhavya.jpg';
 
 interface FacultyCoordinatorProfile {
   id: string;
@@ -64,7 +63,7 @@ const FACULTY_COORDINATORS: FacultyCoordinatorProfile[] = [
     name: 'Dr. Bhavya',
     initials: 'DB',
     designation: 'Faculty Coordinator',
-    photo: BHAVYA_PHOTO,
+    photo: bhavyaPhoto,
   },
 ];
 

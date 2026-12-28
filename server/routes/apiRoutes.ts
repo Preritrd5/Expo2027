@@ -84,6 +84,10 @@ import {
   upsertCriterion,
 } from '../services/evaluationService.ts';
 import {
+  commitJudgeAutoAllocation,
+  planJudgeAutoAllocation,
+} from '../services/judgeAllocationService.ts';
+import {
   JUDGE_IMPORT_HEADERS,
   ROOM_IMPORT_HEADERS,
   VOLUNTEER_IMPORT_HEADERS,
@@ -1387,6 +1391,14 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
   }));
 
   const totalVolunteers = (db.volunteers ?? []).length;
+  const evalPayload = buildAdminEvaluationsPayload(db);
+  const occupiedCoverage = evalPayload.roomCoverage.filter((c) => c.teamsCount > 0);
+  const fullyCoveredRooms = occupiedCoverage.filter((c) => c.judgesCount === 2).length;
+  const partiallyCoveredRooms = occupiedCoverage.filter((c) => c.judgesCount === 1).length;
+  const pendingEvaluations = Math.max(
+    0,
+    evalPayload.summary.expectedEvaluations - evalPayload.summary.submittedEvaluations,
+  );
 
   res.json({
     config: db.config,
@@ -1398,8 +1410,19 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
       totalRooms: activeRooms.length,
       assignedTeams,
       totalJudges: db.judges.length,
+      activeJudges: evalPayload.summary.activeJudges,
       totalVolunteers,
-      evaluatedTeams: evaluatedTeamIds.size,
+      evaluatedTeams: evalPayload.summary.fullyEvaluatedTeams || evaluatedTeamIds.size,
+      fullyEvaluatedTeams: evalPayload.summary.fullyEvaluatedTeams,
+      partiallyEvaluatedTeams: evalPayload.summary.partiallyEvaluatedTeams,
+      occupiedRooms: occupiedCoverage.length,
+      fullyCoveredRooms,
+      partiallyCoveredRooms,
+      uncoveredRooms: evalPayload.summary.uncoveredRooms,
+      expectedEvaluations: evalPayload.summary.expectedEvaluations,
+      submittedEvaluations: evalPayload.summary.submittedEvaluations,
+      pendingEvaluations,
+      evaluationCompletionPct: evalPayload.summary.overallProgressPct,
       certificatesApproved,
     },
     departments: Array.from(deptMap.values()),
@@ -2260,6 +2283,7 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
       specialization: z.string().trim().max(120).optional(),
       assignedRooms: z.array(z.string()).optional(),
       assignedTeamIds: z.array(z.string()).optional(),
+      enforceTwoJudgeLimit: z.boolean().optional(),
     })
     .safeParse(req.body);
   if (!parsed.success) {
@@ -2306,7 +2330,26 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
         judge.specialization = exp;
       }
       if (parsed.data.assignedRooms) {
-        judge.assignedRooms = normalizeAssignedRooms(parsed.data.assignedRooms, db.rooms);
+        const nextRooms = normalizeAssignedRooms(parsed.data.assignedRooms, db.rooms);
+        if (parsed.data.enforceTwoJudgeLimit && judge.isActive !== false) {
+          const prevSet = new Set(normalizeAssignedRooms(judge.assignedRooms ?? [], db.rooms));
+          for (const addedRoom of nextRooms) {
+            if (prevSet.has(addedRoom)) continue;
+            const otherActiveCount = db.judges.filter(
+              (other) =>
+                other.id !== judge.id &&
+                other.isActive !== false &&
+                normalizeAssignedRooms(other.assignedRooms ?? [], db.rooms).includes(addedRoom),
+            ).length;
+            if (otherActiveCount >= 2) {
+              throw new TeamCreationError(
+                `Room ${addedRoom} already has two active judges assigned. Maximum 2 active judges per room.`,
+                409,
+              );
+            }
+          }
+        }
+        judge.assignedRooms = nextRooms;
       }
       if (parsed.data.assignedTeamIds) {
         judge.assignedTeamIds = parsed.data.assignedTeamIds;
@@ -2327,6 +2370,66 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
     res.status(500).json({ error: 'Could not update judge.' });
   }
 });
+
+const judgeAutoAssignSchema = z.object({
+  allowCrossDepartment: z.boolean().optional().default(false),
+  overrides: z
+    .array(
+      z.object({
+        roomNo: z.string().trim().min(1).max(30),
+        judgeIds: z.array(z.string().trim().min(1)).max(2),
+      }),
+    )
+    .optional(),
+});
+
+router.post(
+  '/admin/judges/auto-assign/preview',
+  requireAuth,
+  requireRole('admin'),
+  (req, res) => {
+    const parsed = judgeAutoAssignSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid auto-assign preview request payload.' });
+      return;
+    }
+    const db = getDb();
+    try {
+      const preview = planJudgeAutoAllocation(db, parsed.data);
+      res.json(preview);
+    } catch (err) {
+      if (err instanceof TeamCreationError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Could not generate judge auto-assignment preview.' });
+    }
+  },
+);
+
+router.post(
+  '/admin/judges/auto-assign/commit',
+  requireAuth,
+  requireRole('admin'),
+  async (req, res) => {
+    const parsed = judgeAutoAssignSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid judge assignment confirmation payload.' });
+      return;
+    }
+    const db = getDb();
+    try {
+      const result = await commitJudgeAutoAllocation(db, parsed.data);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof TeamCreationError) {
+        res.status(err.status).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({ error: 'Could not commit automatic judge assignments.' });
+    }
+  },
+);
 
 router.post('/admin/judges/:id/access', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);

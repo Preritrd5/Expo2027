@@ -80,17 +80,23 @@ export const AdminEvaluationDetailModal: React.FC<{
             <div className="p-4 rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-4">
               <div>
                 <p className="type-caption">Official Average Score</p>
-                <p className="type-stat text-2xl">
-                  {row.avgScore}{' '}
-                  <span className="text-sm font-normal text-[var(--text-muted)]">
-                    / {row.maxTotal}
-                  </span>
-                  {row.avgPercentage !== undefined && row.evalCount > 0 && (
-                    <span className="text-sm font-semibold theme-accent-text ml-2">
-                      ({row.avgPercentage}%)
+                {row.status === 'COMPLETED' || row.isFinalPublished ? (
+                  <p className="type-stat text-2xl">
+                    {row.finalScore ?? row.avgScore}{' '}
+                    <span className="text-sm font-normal text-[var(--text-muted)]">
+                      / {row.maxTotal}
                     </span>
-                  )}
-                </p>
+                    {row.avgPercentage !== undefined && row.evalCount > 0 && (
+                      <span className="text-sm font-semibold theme-accent-text ml-2">
+                        ({row.avgPercentage}%)
+                      </span>
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-base font-semibold text-[var(--status-warning-text)] mt-1">
+                    Pending ({row.completedJudges ?? row.evalCount} of {row.expectedJudges ?? 2} submitted)
+                  </p>
+                )}
               </div>
               <div className="flex items-center gap-4">
                 <div className="text-right">
@@ -108,6 +114,13 @@ export const AdminEvaluationDetailModal: React.FC<{
                 </div>
               </div>
             </div>
+
+            {row.hasConflict && row.conflictReason && (
+              <Alert variant="warning">
+                <strong className="block font-semibold">Evaluation Conflict Notice</strong>
+                {row.conflictReason}
+              </Alert>
+            )}
 
             {/* Per-Judge Breakdown + Admin Reopen */}
             <div className="space-y-3">
@@ -224,6 +237,27 @@ export const AdminEvaluationDetailModal: React.FC<{
                   </div>
                 );
               })}
+
+              {(row.orphanedDetails?.length ?? 0) > 0 && (
+                <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                  <p className="type-overline text-[var(--status-warning-text)]">
+                    Historical / Replaced Judge Submissions Excluded from Average ({row.orphanedDetails!.length})
+                  </p>
+                  {row.orphanedDetails!.map((od, idx) => (
+                    <div
+                      key={od.evaluationId ?? `orphaned-${idx}`}
+                      className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--status-warning-border)] flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <span>
+                        <strong className="text-[var(--text-heading)]">{od.judgeName}</strong> (no longer assigned or disabled)
+                      </span>
+                      <Badge variant="neutral" className="font-mono">
+                        {od.totalScore} / {od.maxTotal} ({od.percentage}%)
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {(row.reopenedDetails?.length ?? 0) > 0 && (
                 <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">

@@ -973,7 +973,11 @@ test('End-to-end Room-Based Evaluation Integration: A-412 (10 teams × 3 judges 
     const rankingSheet = XLSX.utils.sheet_to_json<Record<string, unknown>>(
       parsedWb.Sheets['Team Rankings'],
     );
-    assert.ok(rankingSheet.some((r) => r['Team Name'] === 'Team Alpha 1' && r['Average Score'] === 43));
+    const alpha1Row = rankingSheet.find((r) => r['Team Name'] === 'Team Alpha 1');
+    assert.ok(alpha1Row);
+    assert.equal(alpha1Row['Evaluation Status'], 'Partially Evaluated');
+    assert.equal(alpha1Row['Final Average'], 'Pending');
+    assert.ok(alpha1Row['Judge 1 Marks'] && alpha1Row['Judge 2 Marks']);
     const judgeMarksSheet = XLSX.utils.sheet_to_json<Record<string, unknown>>(
       parsedWb.Sheets['Judge-Wise Marks'],
     );

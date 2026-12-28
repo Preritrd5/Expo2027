@@ -2,7 +2,9 @@ const SYNC_CHANNEL_NAME = 'inx_expo_sync_v1';
 
 export type PortalSyncEvent =
   | { type: 'certificate_access_updated'; enabled: boolean; at: number }
-  | { type: 'rooms_updated'; assignedCount?: number; at: number };
+  | { type: 'rooms_updated'; assignedCount?: number; at: number }
+  | { type: 'judges_updated'; assignedRooms?: number; at: number }
+  | { type: 'evaluations_updated'; at: number };
 
 export function broadcastPortalSync(event: PortalSyncEvent): void {
   if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return;

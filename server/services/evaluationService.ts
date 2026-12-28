@@ -11,6 +11,7 @@ import type {
 import {
   calculateEvaluation,
   normalizeAssignedRooms,
+  normalizeDepartmentName,
   resolveCanonicalRoomNo,
 } from '../../src/shared/evaluationUtils.ts';
 import { generateId } from '../auth.ts';
@@ -539,20 +540,95 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
   const activeJudges = db.judges.filter((j) => j.isActive !== false);
   const judgeById = new Map(db.judges.map((j) => [j.id, j]));
   const teamById = new Map(db.teams.map((t) => [t.id, t]));
+  const activeRooms = db.rooms.filter((r) => r.isActive !== false);
 
-  // Authoritative counts & room/team maps
-  const assignedJudgesByTeam = new Map<string, Judge[]>();
+  // Fast O(1) room resolution & pre-indexed maps to scale cleanly past 172 rooms / 2,064 teams
+  const roomByKey = new Map<string, string>();
+  for (const r of db.rooms) {
+    const clean = r.roomNo.trim().toUpperCase();
+    if (!clean) continue;
+    roomByKey.set(r.id, clean);
+    roomByKey.set(clean, clean);
+  }
+  const resolveRoomFast = (raw: string): string => {
+    const trimmed = (raw ?? '').trim();
+    if (!trimmed) return '';
+    return (
+      roomByKey.get(trimmed) ??
+      roomByKey.get(trimmed.toUpperCase().replace(/^ROOM\s+/i, '')) ??
+      trimmed.toUpperCase()
+    );
+  };
+
   const activeTeams = db.teams.filter((t) => t.isActive !== false);
-
+  const teamsByRoom = new Map<string, Team[]>();
+  const teamCanonicalRoom = new Map<string, string>();
   for (const t of activeTeams) {
-    const tRoom = resolveCanonicalRoomNo(t.roomNo, db.rooms);
-    const assigned = activeJudges.filter((j) => {
-      if (j.assignedTeamIds.includes(t.id)) return true;
-      if (!tRoom) return false;
-      const roomsSet = new Set(normalizeAssignedRooms(j.assignedRooms, db.rooms));
-      return roomsSet.has(tRoom);
-    });
-    assignedJudgesByTeam.set(t.id, assigned);
+    const tRoom = resolveRoomFast(t.roomNo);
+    teamCanonicalRoom.set(t.id, tRoom);
+    if (tRoom) {
+      const list = teamsByRoom.get(tRoom);
+      if (list) list.push(t);
+      else teamsByRoom.set(tRoom, [t]);
+    }
+  }
+
+  const judgeRoomsById = new Map<string, string[]>();
+  const judgesByRoom = new Map<string, Judge[]>();
+  const judgesByDirectTeamId = new Map<string, Judge[]>();
+  for (const j of activeJudges) {
+    const seenRm = new Set<string>();
+    const roomsNormalized: string[] = [];
+    for (const rawRm of j.assignedRooms ?? []) {
+      const c = resolveRoomFast(rawRm);
+      if (c && !seenRm.has(c)) {
+        seenRm.add(c);
+        roomsNormalized.push(c);
+        const list = judgesByRoom.get(c);
+        if (list) list.push(j);
+        else judgesByRoom.set(c, [j]);
+      }
+    }
+    judgeRoomsById.set(j.id, roomsNormalized);
+    for (const tid of j.assignedTeamIds ?? []) {
+      const list = judgesByDirectTeamId.get(tid);
+      if (list) list.push(j);
+      else judgesByDirectTeamId.set(tid, [j]);
+    }
+  }
+
+  const evalsByTeamId = new Map<string, Evaluation[]>();
+  const evalsByJudgeId = new Map<string, Evaluation[]>();
+  for (const ev of db.evaluations) {
+    const tList = evalsByTeamId.get(ev.teamId);
+    if (tList) tList.push(ev);
+    else evalsByTeamId.set(ev.teamId, [ev]);
+
+    const jList = evalsByJudgeId.get(ev.judgeId);
+    if (jList) jList.push(ev);
+    else evalsByJudgeId.set(ev.judgeId, [ev]);
+  }
+
+  const assignedJudgesByTeam = new Map<string, Judge[]>();
+  for (const t of activeTeams) {
+    const tRoom = teamCanonicalRoom.get(t.id) ?? '';
+    const roomJ = tRoom ? judgesByRoom.get(tRoom) ?? [] : [];
+    const directJ = judgesByDirectTeamId.get(t.id) ?? [];
+    if (directJ.length === 0) {
+      assignedJudgesByTeam.set(t.id, roomJ);
+    } else if (roomJ.length === 0) {
+      assignedJudgesByTeam.set(t.id, directJ);
+    } else {
+      const merged: Judge[] = [...roomJ];
+      const seenJ = new Set(roomJ.map((x) => x.id));
+      for (const j of directJ) {
+        if (!seenJ.has(j.id)) {
+          seenJ.add(j.id);
+          merged.push(j);
+        }
+      }
+      assignedJudgesByTeam.set(t.id, merged);
+    }
   }
 
   let expectedEvaluations = 0;
@@ -564,9 +640,9 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
   let teamsRequiringEvaluation = 0;
 
   const teamRowsRaw = activeTeams.map((t) => {
-    const canonicalRoom = resolveCanonicalRoomNo(t.roomNo, db.rooms);
+    const canonicalRoom = teamCanonicalRoom.get(t.id) ?? '';
     const expectedJudges = assignedJudgesByTeam.get(t.id) ?? [];
-    const teamAllEvals = db.evaluations.filter((e) => e.teamId === t.id);
+    const teamAllEvals = evalsByTeamId.get(t.id) ?? [];
     const teamSubmitted = teamAllEvals.filter((e) => (e.status ?? 'submitted') === 'submitted');
     const teamDrafts = teamAllEvals.filter((e) => e.status === 'draft');
     const teamReopened = teamAllEvals.filter((e) => e.status === 'reopened');
@@ -578,12 +654,13 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
 
     const expectedJudgeIds = new Set(expectedJudges.map((j) => j.id));
     const completedAssignedJudges = teamSubmitted.filter((e) => expectedJudgeIds.has(e.judgeId));
+    const orphanedSubmitted = teamSubmitted.filter((e) => !expectedJudgeIds.has(e.judgeId));
 
     let status: TeamEvalStatus;
     if (expectedJudges.length === 0) {
       status = 'UNASSIGNED';
       teamsAwaitingEvaluation += 1;
-    } else if (teamSubmitted.length === 0) {
+    } else if (completedAssignedJudges.length === 0) {
       status = 'NOT_STARTED';
       teamsAwaitingEvaluation += 1;
     } else if (completedAssignedJudges.length >= expectedJudges.length) {
@@ -594,34 +671,61 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       partiallyEvaluatedTeams += 1;
     }
 
-    // Equal-weight normalized average across official submitted evaluations (supports differing max totals cleanly)
-    const avgPercentage =
-      teamSubmitted.length > 0
-        ? Number(
-            (
-              teamSubmitted.reduce((sum, e) => {
-                const pct =
-                  typeof e.percentage === 'number'
-                    ? e.percentage
-                    : e.maxTotal > 0
-                      ? (e.totalScore / e.maxTotal) * 100
-                      : 0;
-                return sum + pct;
-              }, 0) / teamSubmitted.length
-            ).toFixed(2),
-          )
+    const officialEvals = completedAssignedJudges;
+    const hasReplacementConflict = orphanedSubmitted.length > 0;
+    const hasTooManyJudgesConflict = expectedJudges.length > 2;
+    const hasConflict = hasReplacementConflict;
+    const conflictReason = hasReplacementConflict
+      ? `${orphanedSubmitted.length} historical submission(s) from disabled or replaced judge(s) excluded from official average pending admin review.`
+      : hasTooManyJudgesConflict
+        ? `Room has ${expectedJudges.length} active judges assigned (standard panel is 2).`
+        : null;
+
+    // Equal-weight arithmetic average across official submitted evaluations (full precision)
+    const officialAvgPctExact =
+      officialEvals.length > 0
+        ? officialEvals.reduce((sum, e) => {
+            const pct =
+              typeof e.percentage === 'number'
+                ? e.percentage
+                : e.maxTotal > 0
+                  ? (e.totalScore / e.maxTotal) * 100
+                  : 0;
+            return sum + pct;
+          }, 0) / officialEvals.length
         : null;
 
     const allSameMax =
-      teamSubmitted.length > 0 &&
-      teamSubmitted.every((e) => Number(e.maxTotal) === Number(teamSubmitted[0].maxTotal));
+      officialEvals.length > 0 &&
+      officialEvals.every((e) => Number(e.maxTotal) === Number(officialEvals[0].maxTotal));
     const referenceMax = allSameMax
-      ? Number(teamSubmitted[0].maxTotal)
+      ? Number(officialEvals[0].maxTotal)
       : currentMaxTotal || 100;
+
+    const rawExactScore =
+      officialAvgPctExact !== null
+        ? (officialAvgPctExact / 100) * referenceMax
+        : null;
+
+    const isFinalPublished =
+      status === 'COMPLETED' && completedAssignedJudges.length > 0 && rawExactScore !== null;
+
+    // Publish full-precision finalScore ONLY when team is fully evaluated (never publish incomplete average)
+    const finalScore = isFinalPublished && rawExactScore !== null
+      ? Number(rawExactScore.toFixed(4))
+      : null;
+    const avgPercentage =
+      isFinalPublished && officialAvgPctExact !== null
+        ? Number(officialAvgPctExact.toFixed(2))
+        : officialEvals.length >= 2 && officialAvgPctExact !== null
+          ? Number(officialAvgPctExact.toFixed(2))
+          : null;
     const avgScore =
-      avgPercentage !== null
-        ? Number(((avgPercentage / 100) * referenceMax).toFixed(2))
-        : 0;
+      isFinalPublished && rawExactScore !== null
+        ? Number(rawExactScore.toFixed(2))
+        : officialEvals.length >= 2 && rawExactScore !== null
+          ? Number(rawExactScore.toFixed(2))
+          : 0;
 
     const buildDetailItem = (e: Evaluation) => {
       const j = judgeById.get(e.judgeId);
@@ -637,6 +741,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         judgeName: j?.fullName ?? 'Judge',
         judgeEmail: j?.email,
         status: e.status ?? 'submitted',
+        isActiveAssignedJudge: expectedJudgeIds.has(e.judgeId),
         totalScore: e.totalScore,
         maxTotal: e.maxTotal,
         percentage: pct,
@@ -653,8 +758,36 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       };
     };
 
-    const details = teamSubmitted.map(buildDetailItem);
+    const details = officialEvals.map(buildDetailItem);
+    const orphanedDetails = orphanedSubmitted.map(buildDetailItem);
     const reopenedDetails = teamReopened.map(buildDetailItem);
+
+    const assignedJudgeSlots = expectedJudges.map((j) => {
+      const sub = officialEvals.find((e) => e.judgeId === j.id);
+      const evAny = teamAllEvals.find((e) => e.judgeId === j.id);
+      return sub
+        ? {
+            judgeId: j.id,
+            judgeName: j.fullName,
+            totalScore: sub.totalScore,
+            maxTotal: sub.maxTotal,
+            percentage:
+              typeof sub.percentage === 'number'
+                ? sub.percentage
+                : sub.maxTotal > 0
+                  ? Number(((sub.totalScore / sub.maxTotal) * 100).toFixed(2))
+                  : 0,
+            status: 'submitted',
+          }
+        : {
+            judgeId: j.id,
+            judgeName: j.fullName,
+            totalScore: null,
+            maxTotal: referenceMax,
+            percentage: null,
+            status: evAny?.status ?? 'pending',
+          };
+    });
 
     return {
       teamId: t.id,
@@ -668,25 +801,34 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       roomNo: canonicalRoom || 'Unassigned',
       expectedJudges: expectedJudges.length,
       completedJudges: completedAssignedJudges.length,
-      submittedCount: teamSubmitted.length,
+      submittedCount: officialEvals.length,
       draftCount: teamDrafts.length,
       reopenedCount: teamReopened.length,
-      evalCount: teamSubmitted.length,
+      evalCount: officialEvals.length,
+      judge1Score: assignedJudgeSlots[0] ?? null,
+      judge2Score: assignedJudgeSlots[1] ?? null,
+      finalScore,
+      isFinalPublished,
       avgScore,
       maxTotal: referenceMax,
       avgPercentage: avgPercentage ?? 0,
       status,
+      hasConflict,
+      conflictReason,
       details,
+      orphanedDetails,
       reopenedDetails,
     };
   });
 
-  // Official Competition Rankings: strictly finalized/submitted teams with assigned judges & submissions
+  // Official Competition Rankings: strictly fully evaluated teams qualify (never publish partial scores into rankings)
   const rankEligible = teamRowsRaw
-    .filter((r) => r.submittedCount > 0 && r.expectedJudges > 0)
+    .filter((r) => r.status === 'COMPLETED' && r.submittedCount > 0 && r.expectedJudges > 0)
     .sort((a, b) => {
+      const scoreA = a.finalScore ?? a.avgScore;
+      const scoreB = b.finalScore ?? b.avgScore;
       if (b.avgPercentage !== a.avgPercentage) return b.avgPercentage - a.avgPercentage;
-      if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+      if (scoreB !== scoreA) return scoreB - scoreA;
       return a.teamCode.localeCompare(b.teamCode);
     });
 
@@ -770,32 +912,64 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
   }
 
   // Room coverage metrics
-  const roomCoverage = db.rooms.map((r) => {
-    const canonical = resolveCanonicalRoomNo(r.roomNo, db.rooms);
-    const roomTeams = activeTeams.filter(
-      (t) => resolveCanonicalRoomNo(t.roomNo, db.rooms) === canonical,
-    );
-    const roomJudges = activeJudges.filter((j) =>
-      normalizeAssignedRooms(j.assignedRooms, db.rooms).includes(canonical),
-    );
-    const roomTeamIds = new Set(roomTeams.map((t) => t.id));
+  const roomCoverage = activeRooms.map((r) => {
+    const canonical = resolveRoomFast(r.roomNo);
+    const roomTeams = teamsByRoom.get(canonical) ?? [];
+    const roomJudges = judgesByRoom.get(canonical) ?? [];
     const roomJudgeIds = new Set(roomJudges.map((j) => j.id));
 
+    const deptSet = Array.from(
+      new Set(
+        roomTeams
+          .map((t) => normalizeDepartmentName(t.department, t.section))
+          .filter(Boolean),
+      ),
+    );
+    const department =
+      roomTeams.length === 0
+        ? '—'
+        : deptSet.length === 0
+          ? 'Unspecified'
+          : deptSet.join(' / ');
+
     const expected = roomTeams.length * roomJudges.length;
-    const submitted = db.evaluations.filter(
-      (e) =>
-        roomTeamIds.has(e.teamId) &&
-        roomJudgeIds.has(e.judgeId) &&
-        (e.status ?? 'submitted') === 'submitted',
-    ).length;
-    const drafts = db.evaluations.filter(
-      (e) =>
-        roomTeamIds.has(e.teamId) &&
-        roomJudgeIds.has(e.judgeId) &&
-        e.status === 'draft',
-    ).length;
+    let submitted = 0;
+    let drafts = 0;
+    for (const t of roomTeams) {
+      for (const e of evalsByTeamId.get(t.id) ?? []) {
+        if (!roomJudgeIds.has(e.judgeId)) continue;
+        const st = e.status ?? 'submitted';
+        if (st === 'submitted') submitted += 1;
+        else if (st === 'draft') drafts += 1;
+      }
+    }
     const pending = Math.max(0, expected - submitted);
-    const progressPct = expected > 0 ? Math.min(100, Math.round((submitted / expected) * 100)) : 0;
+    const progressPct =
+      expected > 0 ? Math.min(100, Math.round((submitted / expected) * 100)) : 0;
+
+    let coverageStatus:
+      | 'FULLY_COVERED'
+      | 'PARTIAL_COVERAGE'
+      | 'UNASSIGNED'
+      | 'EMPTY_ROOM'
+      | 'CONFLICT';
+    let coverageLabel: string;
+    if (roomTeams.length === 0) {
+      coverageStatus = 'EMPTY_ROOM';
+      coverageLabel = 'Empty Room: Not Required';
+    } else if (roomJudges.length > 2) {
+      coverageStatus = 'CONFLICT';
+      coverageLabel = 'Assignment Conflict: Review Required';
+    } else if (roomJudges.length === 2) {
+      coverageStatus = 'FULLY_COVERED';
+      coverageLabel = 'Fully Covered: 2/2';
+    } else if (roomJudges.length === 1) {
+      coverageStatus = 'PARTIAL_COVERAGE';
+      coverageLabel = 'Partially Covered: 1/2';
+    } else {
+      coverageStatus = 'UNASSIGNED';
+      coverageLabel = 'Unassigned: 0/2';
+    }
 
     return {
       roomId: r.id,
@@ -803,13 +977,17 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       building: r.building,
       floor: r.floor,
       capacity: r.capacity,
+      department,
       teamsCount: roomTeams.length,
       judgesCount: roomJudges.length,
+      coverageStatus,
+      coverageLabel,
       assignedJudges: roomJudges.map((j) => ({
         id: j.id,
         fullName: j.fullName,
         email: j.email,
         organization: j.organization,
+        department: j.department ?? '',
       })),
       teams: roomTeams.map((t) => ({
         id: t.id,
@@ -827,31 +1005,39 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
 
   // Judge-level progress summary
   const judgeProgress = activeJudges.map((j) => {
-    const roomsNormalized = normalizeAssignedRooms(j.assignedRooms, db.rooms);
-    const roomSet = new Set(roomsNormalized);
-    const assigned = activeTeams.filter(
-      (t) =>
-        j.assignedTeamIds.includes(t.id) ||
-        (resolveCanonicalRoomNo(t.roomNo, db.rooms) !== '' &&
-          roomSet.has(resolveCanonicalRoomNo(t.roomNo, db.rooms))),
+    const roomsNormalized = judgeRoomsById.get(j.id) ?? [];
+    const assignedIds = new Set<string>();
+    for (const rNo of roomsNormalized) {
+      for (const t of teamsByRoom.get(rNo) ?? []) assignedIds.add(t.id);
+    }
+    for (const tid of j.assignedTeamIds ?? []) {
+      if (teamCanonicalRoom.has(tid)) assignedIds.add(tid);
+    }
+
+    const judgeEvals = (evalsByJudgeId.get(j.id) ?? []).filter((e) =>
+      assignedIds.has(e.teamId),
     );
-    const assignedIds = new Set(assigned.map((t) => t.id));
-    const judgeEvals = db.evaluations.filter(
-      (e) => e.judgeId === j.id && assignedIds.has(e.teamId),
-    );
-    const completed = judgeEvals.filter((e) => (e.status ?? 'submitted') === 'submitted').length;
-    const drafts = judgeEvals.filter((e) => e.status === 'draft').length;
-    const reopened = judgeEvals.filter((e) => e.status === 'reopened').length;
-    const pending = Math.max(0, assigned.length - completed);
+    let completed = 0;
+    let drafts = 0;
+    let reopened = 0;
+    for (const e of judgeEvals) {
+      const st = e.status ?? 'submitted';
+      if (st === 'submitted') completed += 1;
+      else if (st === 'draft') drafts += 1;
+      else if (st === 'reopened') reopened += 1;
+    }
+    const pending = Math.max(0, assignedIds.size - completed);
     const progressPct =
-      assigned.length > 0 ? Math.min(100, Math.round((completed / assigned.length) * 100)) : 0;
+      assignedIds.size > 0
+        ? Math.min(100, Math.round((completed / assignedIds.size) * 100))
+        : 0;
 
     return {
       judgeId: j.id,
       judgeName: j.fullName,
       organization: j.organization,
       assignedRooms: roomsNormalized,
-      assignedTeams: assigned.length,
+      assignedTeams: assignedIds.size,
       completedEvaluations: completed,
       pendingEvaluations: pending,
       draftEvaluations: drafts,
@@ -861,7 +1047,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
   });
 
   const assignedJudgesCount = activeJudges.filter(
-    (j) => normalizeAssignedRooms(j.assignedRooms, db.rooms).length > 0 || j.assignedTeamIds.length > 0,
+    (j) => (judgeRoomsById.get(j.id)?.length ?? 0) > 0 || (j.assignedTeamIds?.length ?? 0) > 0,
   ).length;
   const uncoveredRooms = roomCoverage.filter((c) => c.teamsCount > 0 && c.judgesCount === 0).length;
   const overallProgressPct =

@@ -15,6 +15,7 @@ import {
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Trash2,
   Upload,
   UserPlus,
@@ -26,6 +27,8 @@ import {
   exportEvaluationResultsExcel,
   exportToExcel,
 } from '../../../lib/excelUtils.ts';
+import { downloadEvaluationResultsPdf } from '../../../lib/pdfUtils.ts';
+import { broadcastPortalSync, subscribePortalSync } from '../../../lib/portalSync.ts';
 import type { JudgeImportHeader, RawGenericSheetRow } from '../../../shared/excelSchemas.ts';
 import type { EvaluationConfig, EvaluationCriterion } from '../../../shared/types.ts';
 import {
@@ -43,6 +46,7 @@ import {
   selectClass,
 } from '../../ui/Primitives.tsx';
 import {
+  DocumentLoader,
   FileSpreadsheetLoader,
   SkeletonStatGrid,
   SkeletonTable,
@@ -50,6 +54,11 @@ import {
 import { AdminCriteriaPanel } from './AdminCriteriaPanel.tsx';
 import { AdminEvaluationDetailModal } from './AdminEvaluationDetailModal.tsx';
 import { AdminFilterBar, AdminPageHeader, AdminPagination, AdminStatCard } from './AdminShared.tsx';
+import {
+  AutoAssignJudgesModal,
+  normalizeJudgeAutoPreview,
+  type JudgeAutoPreviewData,
+} from './AutoAssignJudgesModal.tsx';
 import { DirectoryImportModal } from './DirectoryImportModal.tsx';
 import {
   attachOfficialRanks,
@@ -77,10 +86,30 @@ type EvalStatusFilter =
 type JudgeAccountFilter = 'ALL' | 'activated' | 'not_activated' | 'disabled';
 
 function renderTeamEvalBadge(status?: string) {
-  if (status === 'COMPLETED') return <Badge variant="success">Completed</Badge>;
-  if (status === 'PARTIALLY_EVALUATED') return <Badge variant="accent">Partial</Badge>;
+  if (status === 'COMPLETED') return <Badge variant="success">Fully Evaluated</Badge>;
+  if (status === 'PARTIALLY_EVALUATED') return <Badge variant="accent">Partially Evaluated</Badge>;
   if (status === 'UNASSIGNED') return <Badge variant="warning">Unassigned</Badge>;
-  return <Badge variant="neutral">Not Started</Badge>;
+  return <Badge variant="neutral">Pending</Badge>;
+}
+
+function renderCoverageStatusBadge(
+  status?: AdminRoomCoverageItem['coverageStatus'],
+  judgesCount = 0,
+  teamsCount = 0,
+) {
+  if (status === 'EMPTY_ROOM' || teamsCount === 0) {
+    return <Badge variant="neutral">Empty Room: Not Required</Badge>;
+  }
+  if (status === 'CONFLICT' || judgesCount > 2) {
+    return <Badge variant="danger">Assignment Conflict: Review Required</Badge>;
+  }
+  if (status === 'FULLY_COVERED' || judgesCount === 2) {
+    return <Badge variant="success">Fully Covered: 2/2</Badge>;
+  }
+  if (status === 'PARTIAL_COVERAGE' || judgesCount === 1) {
+    return <Badge variant="warning">Partially Covered: 1/2</Badge>;
+  }
+  return <Badge variant="danger">Unassigned: 0/2</Badge>;
 }
 
 export const AdminJudges: React.FC<{
@@ -126,9 +155,19 @@ export const AdminJudges: React.FC<{
   const [templateBusy, setTemplateBusy] = useState(false);
   const [exportJudgesBusy, setExportJudgesBusy] = useState(false);
   const [exportingMarks, setExportingMarks] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [accessBusyId, setAccessBusyId] = useState<string | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
   const [busyAdd, setBusyAdd] = useState(false);
+
+  // Auto Assign Judges modal states (strictly independent)
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [autoPreview, setAutoPreview] = useState<JudgeAutoPreviewData | null>(null);
+  const [autoPreviewLoading, setAutoPreviewLoading] = useState(false);
+  const [autoCommitting, setAutoCommitting] = useState(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [allowCrossDept, setAllowCrossDept] = useState(false);
+  const [autoOverrides, setAutoOverrides] = useState<Record<string, string[]>>({});
 
   const [assignJudge, setAssignJudge] = useState<AdminJudge | null>(null);
   const [selectedRooms, setSelectedRooms] = useState<string[]>([]);
@@ -165,6 +204,8 @@ export const AdminJudges: React.FC<{
   });
 
   const controllerRef = useRef<AbortController | null>(null);
+  const autoPreviewControllerRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
 
@@ -224,10 +265,24 @@ export const AdminJudges: React.FC<{
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
     return () => {
+      mountedRef.current = false;
       controllerRef.current?.abort();
+      autoPreviewControllerRef.current?.abort();
     };
+  }, [load]);
+
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (
+        (ev.type === 'rooms_updated' || ev.type === 'evaluations_updated') &&
+        mountedRef.current
+      ) {
+        void load();
+      }
+    });
   }, [load]);
 
   useEffect(() => {
@@ -425,6 +480,7 @@ export const AdminJudges: React.FC<{
         onToastRef.current('success', 'Judge registered successfully.');
       }
       setAddOpen(false);
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save judge';
@@ -448,6 +504,7 @@ export const AdminJudges: React.FC<{
           ? `Enabled Judge Portal access for ${j.fullName}.`
           : `Disabled Judge Portal access for ${j.fullName}.`,
       );
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Could not update judge access');
@@ -476,6 +533,7 @@ export const AdminJudges: React.FC<{
         'success',
         `Successfully registered ${res.importedJudges} ${res.importedJudges === 1 ? 'judge' : 'judges'}.`,
       );
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
       return { ok: true, count: res.importedJudges };
     } catch (err) {
@@ -530,6 +588,7 @@ export const AdminJudges: React.FC<{
       onToastRef.current('success', `Updated assignments for ${assignJudge.fullName}.`);
       setAssignJudge(null);
       setConfirmRemovalWarning(false);
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Assignment failed');
@@ -560,7 +619,7 @@ export const AdminJudges: React.FC<{
       );
       await apiFetch(`/api/admin/judges/${judge.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ assignedRooms: nextRooms }),
+        body: JSON.stringify({ assignedRooms: nextRooms, enforceTwoJudgeLimit: true }),
       });
       onToastRef.current(
         'success',
@@ -568,6 +627,7 @@ export const AdminJudges: React.FC<{
       );
       setCoverageAssignRoom(null);
       setRoomAssignSelectedJudgeId('');
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Failed to assign judge.');
@@ -590,6 +650,7 @@ export const AdminJudges: React.FC<{
       });
       onToastRef.current('success', `Removed ${judge.fullName} from Room ${roomNo}.`);
       setRemoveRoomJudgeTarget(null);
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Failed to remove judge.');
@@ -605,11 +666,121 @@ export const AdminJudges: React.FC<{
       await apiFetch(`/api/admin/judges/${confirmJudge.id}`, { method: 'DELETE' });
       onToastRef.current('success', `Removed judge ${confirmJudge.fullName}.`);
       setConfirmJudge(null);
+      broadcastPortalSync({ type: 'judges_updated', at: Date.now() });
       await load();
     } catch (err) {
       onToastRef.current('error', err instanceof Error ? err.message : 'Could not remove judge');
     } finally {
       setBusyDelete(false);
+    }
+  };
+
+  const fetchAutoAssignPreview = useCallback(
+    async (nextCrossDept: boolean, nextOverrides: Record<string, string[]>) => {
+      autoPreviewControllerRef.current?.abort();
+      const controller = new AbortController();
+      autoPreviewControllerRef.current = controller;
+      setAutoPreviewLoading(true);
+      setAutoError(null);
+      try {
+        const overrideList = Object.entries(nextOverrides).map(([roomNo, judgeIds]) => ({
+          roomNo,
+          judgeIds,
+        }));
+        const raw = await apiFetch<unknown>('/api/admin/judges/auto-assign/preview', {
+          method: 'POST',
+          timeoutMs: 30_000,
+          signal: controller.signal,
+          body: JSON.stringify({
+            allowCrossDepartment: nextCrossDept,
+            ...(overrideList.length > 0 ? { overrides: overrideList } : {}),
+          }),
+        });
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const normalized = normalizeJudgeAutoPreview(raw);
+        setAutoPreview(normalized);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!mountedRef.current) return;
+        const msg = err instanceof Error ? err.message : 'Failed to generate judge assignment preview.';
+        setAutoError(msg);
+        onToastRef.current('error', msg);
+      } finally {
+        if (autoPreviewControllerRef.current === controller) {
+          autoPreviewControllerRef.current = null;
+        }
+        if (mountedRef.current) {
+          setAutoPreviewLoading(false);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleOpenAutoAssign = () => {
+    if (autoPreviewLoading || autoCommitting) return;
+    setAllowCrossDept(false);
+    setAutoOverrides({});
+    setAutoError(null);
+    setAutoModalOpen(true);
+    void fetchAutoAssignPreview(false, {});
+  };
+
+  const handleCloseAutoAssign = () => {
+    if (autoCommitting) return;
+    autoPreviewControllerRef.current?.abort();
+    setAutoModalOpen(false);
+    setAutoPreviewLoading(false);
+    setAutoError(null);
+    setAutoOverrides({});
+  };
+
+  const handleConfirmAutoAssign = async () => {
+    if (!autoPreview || autoCommitting) return;
+    setAutoCommitting(true);
+    setAutoError(null);
+    try {
+      const overrideList = Object.entries(autoOverrides).map(([roomNo, judgeIds]) => ({
+        roomNo,
+        judgeIds,
+      }));
+      const res = await apiFetch<{
+        addedAssignments: number;
+        affectedRooms: number;
+        affectedJudges: number;
+      }>('/api/admin/judges/auto-assign/commit', {
+        method: 'POST',
+        timeoutMs: 30_000,
+        body: JSON.stringify({
+          allowCrossDepartment: allowCrossDept,
+          ...(overrideList.length > 0 ? { overrides: overrideList } : {}),
+        }),
+      });
+      if (!mountedRef.current) return;
+      setAutoModalOpen(false);
+      setAutoPreview(null);
+      setAutoOverrides({});
+      setAutoCommitting(false);
+      onToastRef.current(
+        'success',
+        `Assigned ${res.addedAssignments} judge slot(s) across ${res.affectedRooms} room(s) (${res.affectedJudges} judge(s)).`,
+      );
+      broadcastPortalSync({
+        type: 'judges_updated',
+        assignedRooms: res.affectedRooms,
+        at: Date.now(),
+      });
+      await load();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Failed to commit automatic judge assignments.';
+      setAutoError(msg);
+      onToastRef.current('error', msg);
+      void load();
+    } finally {
+      if (mountedRef.current) {
+        setAutoCommitting(false);
+      }
     }
   };
 
@@ -721,6 +892,16 @@ export const AdminJudges: React.FC<{
             >
               {!exportingMarks && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
               {exportingMarks ? 'Preparing Excel...' : 'Export Results'}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={autoPreviewLoading}
+              disabled={autoPreviewLoading || autoCommitting}
+              onClick={handleOpenAutoAssign}
+            >
+              {!autoPreviewLoading && <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />}
+              Auto Assign Judges
             </Button>
             <Button size="sm" variant="primary" onClick={openAddJudge}>
               <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
@@ -938,7 +1119,7 @@ export const AdminJudges: React.FC<{
           )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {backendRoomCoverage.map((cov) => {
-              const needsJudge = cov.teamsCount > 0 && cov.assignedJudges.length === 0;
+              const roomFullOnJudges = cov.assignedJudges.length >= 2;
               return (
                 <Card key={cov.roomId} padding="md" className="space-y-3">
                   <div className="flex items-start justify-between gap-3">
@@ -950,11 +1131,13 @@ export const AdminJudges: React.FC<{
                         <Badge variant="neutral" className="font-mono">
                           {cov.teamsCount}/{cov.capacity} teams
                         </Badge>
-                        {needsJudge && (
-                          <Badge variant="warning">
-                            <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                            Needs Judge
-                          </Badge>
+                        {cov.department && cov.department !== '—' && (
+                          <Badge variant="info">{cov.department}</Badge>
+                        )}
+                        {renderCoverageStatusBadge(
+                          cov.coverageStatus,
+                          cov.assignedJudges.length,
+                          cov.teamsCount,
                         )}
                       </div>
                       <p className="type-caption mt-0.5">
@@ -977,11 +1160,13 @@ export const AdminJudges: React.FC<{
 
                   <div className="space-y-1.5">
                     <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)] font-semibold">
-                      Assigned Judges ({cov.assignedJudges.length})
+                      Assigned Judges ({cov.assignedJudges.length}/2)
                     </p>
                     {cov.assignedJudges.length === 0 ? (
                       <p className="text-xs text-[var(--text-subtle)]">
-                        No judges assigned to this room yet.
+                        {cov.teamsCount === 0
+                          ? 'Empty classroom — judge assignment not required.'
+                          : 'No judges assigned to this room yet.'}
                       </p>
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
@@ -1028,6 +1213,14 @@ export const AdminJudges: React.FC<{
                     <Button
                       size="sm"
                       variant="secondary"
+                      disabled={roomFullOnJudges || cov.teamsCount === 0}
+                      title={
+                        cov.teamsCount === 0
+                          ? 'Empty room does not require judges'
+                          : roomFullOnJudges
+                            ? 'Room already has 2 active judges assigned'
+                            : `Assign judge to ${cov.roomNo}`
+                      }
                       onClick={() => {
                         setCoverageAssignRoom(cov);
                         const firstCandidate = judges.find(
@@ -1039,7 +1232,7 @@ export const AdminJudges: React.FC<{
                       }}
                     >
                       <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                      Assign Judge
+                      {roomFullOnJudges ? '2/2 Covered' : 'Assign Judge'}
                     </Button>
                   </div>
                 </Card>
@@ -1171,9 +1364,36 @@ export const AdminJudges: React.FC<{
               <span className="font-medium text-[var(--text-secondary)]">
                 Rubric ({evaluationConfig.roundName}): {formatCriteriaSummary(criteria)}
               </span>
-              <span className="font-mono text-[var(--text-muted)] tabular-nums">
-                {evaluatedTeamsCount} / {rankedRows.length} teams with official scores ({evaluationPct}% submission rate)
-              </span>
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="font-mono text-[var(--text-muted)] tabular-nums">
+                  {evaluatedTeamsCount} / {rankedRows.length} teams with official scores ({evaluationPct}% submission rate)
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={exportingPdf}
+                  loadingIcon={<DocumentLoader variant="inline" />}
+                  disabled={rankedRows.length === 0 || exportingPdf}
+                  onClick={() => {
+                    if (exportingPdf) return;
+                    setExportingPdf(true);
+                    void downloadEvaluationResultsPdf(
+                      hasMarksFilters ? filteredMarks : rankedRows,
+                      evaluationConfig.roundName,
+                    )
+                      .then(() => {
+                        onToastRef.current('success', 'Evaluation results PDF download initiated.');
+                      })
+                      .catch(() => {
+                        onToastRef.current('error', 'Failed to generate evaluation results PDF.');
+                      })
+                      .finally(() => setExportingPdf(false));
+                  }}
+                >
+                  {!exportingPdf && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                  {exportingPdf ? 'Generating PDF...' : 'Export PDF'}
+                </Button>
+              </div>
             </div>
             <ProgressBar
               value={totalSubmissions}
@@ -1232,9 +1452,9 @@ export const AdminJudges: React.FC<{
                   className={selectClass}
                 >
                   <option value="ALL">All Statuses</option>
-                  <option value="COMPLETED">Completed</option>
+                  <option value="COMPLETED">Fully Evaluated</option>
                   <option value="PARTIALLY_EVALUATED">Partially Evaluated</option>
-                  <option value="NOT_STARTED">Not Started</option>
+                  <option value="NOT_STARTED">Pending</option>
                   <option value="UNASSIGNED">Unassigned</option>
                 </select>
               </>
@@ -1256,142 +1476,220 @@ export const AdminJudges: React.FC<{
           ) : (
             <>
               <div className="hidden md:block table-shell overflow-x-auto">
-                <table className="w-full text-base text-left min-w-[900px]">
+                <table className="w-full text-sm text-left min-w-[1040px]">
                   <thead className="table-head">
                     <tr>
-                      <th className="px-5 py-4 font-semibold">Official Rank</th>
-                      <th className="px-5 py-4 font-semibold">Team</th>
-                      <th className="px-5 py-4 font-semibold">Project</th>
-                      <th className="px-5 py-4 font-semibold">Room</th>
-                      <th className="px-5 py-4 font-semibold">Status</th>
-                      <th className="px-5 py-4 font-semibold">Judges</th>
-                      <th className="px-5 py-4 font-semibold text-right">Avg Marks</th>
-                      <th className="px-5 py-4 font-semibold text-right">Details</th>
+                      <th className="px-4 py-3.5 font-semibold">Rank</th>
+                      <th className="px-4 py-3.5 font-semibold">Team &amp; ID</th>
+                      <th className="px-4 py-3.5 font-semibold">Dept</th>
+                      <th className="px-4 py-3.5 font-semibold">Room</th>
+                      <th className="px-4 py-3.5 font-semibold">Judge 1 Marks</th>
+                      <th className="px-4 py-3.5 font-semibold">Judge 2 Marks</th>
+                      <th className="px-4 py-3.5 font-semibold text-right">Final Average</th>
+                      <th className="px-4 py-3.5 font-semibold">Status</th>
+                      <th className="px-4 py-3.5 font-semibold text-right">Details</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {pagedMarks.map((r) => (
-                      <tr key={r.teamId} className="table-row">
-                        <td className="px-5 py-4 font-mono text-[15px] whitespace-nowrap">
-                          {r.officialRank !== null ? (
-                            <Badge
-                              variant={r.officialRank <= 3 ? 'accent' : 'neutral'}
-                              className="font-mono"
-                            >
-                              #{r.officialRank}
-                            </Badge>
-                          ) : (
-                            <span className="text-[var(--text-muted)]">—</span>
-                          )}
-                        </td>
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          <p className="text-base font-semibold text-[var(--text-heading)]">{r.teamName}</p>
-                          <p className="type-mono-id text-[var(--text-muted)]">
-                            {r.teamCode} · {r.department}-{r.section}
-                          </p>
-                        </td>
-                        <td className="px-5 py-4 text-[15.5px] text-[var(--text-primary)] max-w-[240px] truncate">
-                          {r.projectTitle}
-                        </td>
-                        <td className="px-5 py-4 font-mono text-[15px] theme-accent-text whitespace-nowrap">
-                          {r.roomNo}
-                        </td>
-                        <td className="px-5 py-4 whitespace-nowrap">
-                          {renderTeamEvalBadge(r.status)}
-                        </td>
-                        <td className="px-5 py-4 text-[15px] font-mono tabular-nums text-[var(--text-secondary)]">
-                          {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount}
-                        </td>
-                        <td className="px-5 py-4 text-right font-mono text-base font-semibold tabular-nums whitespace-nowrap">
-                          {r.evalCount > 0 ? (
+                    {pagedMarks.map((r) => {
+                      const published =
+                        r.isFinalPublished !== undefined
+                          ? r.isFinalPublished
+                          : r.status === 'COMPLETED';
+                      const fmtJudgeSlot = (
+                        slot?: RankedEvalRow['judge1Score'],
+                        fallbackDetail?: RankedEvalRow['details'][number],
+                      ) => {
+                        if (slot) {
+                          return (
                             <div>
-                              <span className="text-[var(--text-heading)]">
-                                {r.avgScore}{' '}
-                                <span className="text-[var(--text-muted)] font-normal">/ {r.maxTotal}</span>
-                              </span>
-                              {r.avgPercentage !== undefined && (
-                                <p className="text-sm theme-accent-text font-normal">
-                                  {r.avgPercentage}%
-                                </p>
-                              )}
+                              <p className="font-medium text-[var(--text-heading)] truncate max-w-[140px]">
+                                {slot.judgeName}
+                              </p>
+                              <p className="font-mono text-xs text-[var(--text-muted)]">
+                                {slot.totalScore !== null
+                                  ? `${slot.totalScore}/${slot.maxTotal}`
+                                  : 'Pending'}
+                              </p>
                             </div>
-                          ) : (
-                            <span className="text-[15px] font-sans font-normal text-[var(--text-muted)]">
-                              Pending
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-5 py-4 text-right whitespace-nowrap">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={r.evalCount === 0 && (r.reopenedCount ?? 0) === 0}
-                            onClick={() => setDetailRow(r)}
-                          >
-                            <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                            Breakdown
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
+                          );
+                        }
+                        if (fallbackDetail) {
+                          return (
+                            <div>
+                              <p className="font-medium text-[var(--text-heading)] truncate max-w-[140px]">
+                                {fallbackDetail.judgeName}
+                              </p>
+                              <p className="font-mono text-xs text-[var(--text-muted)]">
+                                {fallbackDetail.totalScore}/{fallbackDetail.maxTotal}
+                              </p>
+                            </div>
+                          );
+                        }
+                        return <span className="text-[var(--text-muted)]">—</span>;
+                      };
+
+                      return (
+                        <tr key={r.teamId} className="table-row">
+                          <td className="px-4 py-3.5 font-mono whitespace-nowrap">
+                            {published && r.officialRank !== null ? (
+                              <Badge
+                                variant={r.officialRank <= 3 ? 'accent' : 'neutral'}
+                                className="font-mono"
+                              >
+                                #{r.officialRank}
+                              </Badge>
+                            ) : (
+                              <span className="text-[var(--text-muted)]">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <p className="font-semibold text-[var(--text-heading)]">{r.teamName}</p>
+                            <p className="type-mono-id text-[var(--text-muted)]">{r.teamCode}</p>
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap text-[var(--text-secondary)]">
+                            {r.department}-{r.section}
+                          </td>
+                          <td className="px-4 py-3.5 font-mono theme-accent-text whitespace-nowrap">
+                            {r.roomNo}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            {fmtJudgeSlot(r.judge1Score, r.details[0])}
+                          </td>
+                          <td className="px-4 py-3.5">
+                            {fmtJudgeSlot(r.judge2Score, r.details[1])}
+                          </td>
+                          <td className="px-4 py-3.5 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                            {published ? (
+                              <div>
+                                <span className="text-[var(--text-heading)]">
+                                  {r.finalScore ?? r.avgScore}{' '}
+                                  <span className="text-[var(--text-muted)] font-normal">
+                                    / {r.maxTotal}
+                                  </span>
+                                </span>
+                                {r.avgPercentage !== undefined && (
+                                  <p className="text-xs theme-accent-text font-normal">
+                                    {r.avgPercentage}%
+                                  </p>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs font-sans font-normal text-[var(--text-muted)]">
+                                Pending ({r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? 2})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {renderTeamEvalBadge(r.status)}
+                              {r.hasConflict && <Badge variant="danger">Conflict</Badge>}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={
+                                r.evalCount === 0 &&
+                                (r.reopenedCount ?? 0) === 0 &&
+                                (r.orphanedDetails?.length ?? 0) === 0
+                              }
+                              onClick={() => setDetailRow(r)}
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                              Breakdown
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
               <div className="grid grid-cols-1 gap-3 md:hidden">
-                {pagedMarks.map((r) => (
-                  <div
-                    key={r.teamId}
-                    className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-2.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          {r.officialRank !== null && (
-                            <Badge variant={r.officialRank <= 3 ? 'accent' : 'neutral'} className="font-mono">
-                              #{r.officialRank}
-                            </Badge>
-                          )}
-                          <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                            {r.teamName}
+                {pagedMarks.map((r) => {
+                  const published =
+                    r.isFinalPublished !== undefined
+                      ? r.isFinalPublished
+                      : r.status === 'COMPLETED';
+                  return (
+                    <div
+                      key={r.teamId}
+                      className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            {published && r.officialRank !== null && (
+                              <Badge variant={r.officialRank <= 3 ? 'accent' : 'neutral'} className="font-mono">
+                                #{r.officialRank}
+                              </Badge>
+                            )}
+                            <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                              {r.teamName}
+                            </p>
+                          </div>
+                          <p className="type-mono-id text-[var(--text-muted)] mt-0.5">
+                            {r.teamCode} · {r.department}-{r.section} · {r.roomNo}
                           </p>
                         </div>
-                        <p className="type-mono-id text-[var(--text-muted)] mt-0.5">
-                          {r.teamCode} · {r.department}-{r.section} · {r.roomNo}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0 font-mono text-sm font-semibold tabular-nums">
-                        {r.evalCount > 0 ? (
-                          <span>
-                            {r.avgScore}
-                            <span className="text-xs font-normal text-[var(--text-subtle)]">
-                              /{r.maxTotal}
+                        <div className="text-right shrink-0 font-mono text-sm font-semibold tabular-nums">
+                          {published ? (
+                            <span>
+                              {r.finalScore ?? r.avgScore}
+                              <span className="text-xs font-normal text-[var(--text-subtle)]">
+                                /{r.maxTotal}
+                              </span>
                             </span>
+                          ) : (
+                            renderTeamEvalBadge(r.status)
+                          )}
+                        </div>
+                      </div>
+                      {(r.judge1Score || r.judge2Score) && (
+                        <div className="grid grid-cols-2 gap-2 text-xs text-[var(--text-secondary)]">
+                          <span>
+                            J1: {r.judge1Score?.judgeName ?? '—'} (
+                            {r.judge1Score && r.judge1Score.totalScore !== null
+                              ? `${r.judge1Score.totalScore}/${r.judge1Score.maxTotal}`
+                              : 'Pending'}
+                            )
                           </span>
-                        ) : (
-                          renderTeamEvalBadge(r.status)
-                        )}
+                          <span>
+                            J2: {r.judge2Score?.judgeName ?? '—'} (
+                            {r.judge2Score && r.judge2Score.totalScore !== null
+                              ? `${r.judge2Score.totalScore}/${r.judge2Score.maxTotal}`
+                              : 'Pending'}
+                            )
+                          </span>
+                        </div>
+                      )}
+                      <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
+                        {r.projectTitle}
+                      </p>
+                      <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
+                        <span className="text-xs text-[var(--text-subtle)] tabular-nums">
+                          {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount} judges
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            r.evalCount === 0 &&
+                            (r.reopenedCount ?? 0) === 0 &&
+                            (r.orphanedDetails?.length ?? 0) === 0
+                          }
+                          onClick={() => setDetailRow(r)}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+                          Breakdown
+                        </Button>
                       </div>
                     </div>
-                    <p className="text-xs text-[var(--text-secondary)] line-clamp-2">
-                      {r.projectTitle}
-                    </p>
-                    <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
-                      <span className="text-xs text-[var(--text-subtle)] tabular-nums">
-                        {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount} judges
-                      </span>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={r.evalCount === 0 && (r.reopenedCount ?? 0) === 0}
-                        onClick={() => setDetailRow(r)}
-                      >
-                        <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
-                        Breakdown
-                      </Button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               <AdminPagination
@@ -1796,6 +2094,25 @@ export const AdminJudges: React.FC<{
             : 'This judge will no longer see teams from this room unless reassigned.'
         }
         confirmLabel="Remove from Room"
+      />
+
+      {/* Auto Assign Judges Modal */}
+      <AutoAssignJudgesModal
+        open={autoModalOpen}
+        preview={autoPreview}
+        loading={autoPreviewLoading}
+        committing={autoCommitting}
+        error={autoError}
+        overrides={autoOverrides}
+        onChangeOverrides={setAutoOverrides}
+        onToggleCrossDepartment={(next) => {
+          setAllowCrossDept(next);
+          setAutoOverrides({});
+          void fetchAutoAssignPreview(next, {});
+        }}
+        onRegenerate={() => void fetchAutoAssignPreview(allowCrossDept, autoOverrides)}
+        onConfirm={() => void handleConfirmAutoAssign()}
+        onClose={handleCloseAutoAssign}
       />
 
       {/* Detailed Evaluation View + Reopen Evaluation */}

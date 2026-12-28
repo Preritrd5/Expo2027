@@ -44,6 +44,7 @@ import {
 } from '../../ui/loaders/index.ts';
 import { AdminStatCard } from './AdminShared.tsx';
 import { ErrorBoundary } from '../../ui/ErrorBoundary.tsx';
+import { subscribePortalSync } from '../../../lib/portalSync.ts';
 import {
   calcRate,
   computeAttentionItems,
@@ -95,6 +96,18 @@ export const AdminOverview: React.FC<{
     return () => {
       controllerRef.current?.abort();
     };
+  }, [load]);
+
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (
+        ev.type === 'rooms_updated' ||
+        ev.type === 'judges_updated' ||
+        ev.type === 'evaluations_updated'
+      ) {
+        void load();
+      }
+    });
   }, [load]);
 
   if (loading) {
@@ -275,7 +288,7 @@ export const AdminOverview: React.FC<{
         <AdminStatCard
           label="Evaluated Teams"
           value={stats.evaluatedTeams}
-          sub={`${evaluationPct}% complete · ${pendingEvaluations} pending`}
+          sub={`${stats.evaluationCompletionPct ?? evaluationPct}% eval progress · ${stats.pendingEvaluations ?? pendingEvaluations} pending evals`}
           icon={ClipboardCheck}
           onClick={() => onNavigate('judges', { tab: 'judges', subTab: 'marks' })}
           actionHint="Marks"
@@ -302,14 +315,22 @@ export const AdminOverview: React.FC<{
         <AdminStatCard
           label="Active Expo Rooms"
           value={stats.totalRooms}
-          sub={`${roomAssignedPct}% of teams placed`}
+          sub={
+            stats.occupiedRooms !== undefined
+              ? `${stats.fullyCoveredRooms ?? 0}/${stats.occupiedRooms} 2/2 covered · ${roomAssignedPct}% teams placed`
+              : `${roomAssignedPct}% of teams placed`
+          }
           icon={MapPin}
           onClick={() => onNavigate('rooms')}
         />
         <AdminStatCard
           label="Registered Judges"
           value={stats.totalJudges}
-          sub="Evaluation panel members"
+          sub={
+            stats.activeJudges !== undefined
+              ? `${stats.activeJudges} active · ${stats.uncoveredRooms ?? 0} uncovered rooms`
+              : 'Evaluation panel members'
+          }
           icon={ClipboardCheck}
           onClick={() => onNavigate('judges')}
         />

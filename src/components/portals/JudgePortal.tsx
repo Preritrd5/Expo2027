@@ -151,7 +151,7 @@ export const JudgePortal: React.FC<{
   useEffect(() => {
     return subscribePortalSync((ev) => {
       if (
-        ev.type === 'rooms_updated' &&
+        (ev.type === 'rooms_updated' || ev.type === 'judges_updated') &&
         activeTab !== 'evaluate' &&
         !viewingTeam &&
         !deleteDraftTeam
