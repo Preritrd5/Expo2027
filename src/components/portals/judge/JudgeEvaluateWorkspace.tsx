@@ -30,7 +30,7 @@ import {
   TabGroup,
   inputClass,
 } from '../../ui/Primitives.tsx';
-import { CircularLoader } from '../../ui/loaders/index.ts';
+import { CubeLoader } from '../../ui/loaders/index.ts';
 import { computeLiveEvaluationSummary, formatDateTime } from '../portalUtils.ts';
 import type { AllocatedTeam } from './EvaluationDialog.tsx';
 
@@ -615,7 +615,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                 onClick={() => requestRoomSwitch('ALL')}
                 className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
                   selectedRoom === 'ALL'
-                    ? 'bg-[#D4A64E] text-[#191816] border-[#D4A64E]'
+                    ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
                     : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
                 }`}
               >
@@ -630,7 +630,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                     onClick={() => requestRoomSwitch(roomNo)}
                     className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
                       selectedRoom === roomNo
-                        ? 'bg-[#D4A64E] text-[#191816] border-[#D4A64E]'
+                        ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
                         : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
                     }`}
                   >
@@ -688,8 +688,8 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
       {/* Searchable Select Team Bar + Status Filter */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Left Panel: Team Selector & Queue */}
-        <div className="xl:col-span-4 min-w-0 space-y-4">
-          <Card className="overflow-hidden">
+        <div className="xl:col-span-5 2xl:col-span-4 min-w-0 space-y-4">
+          <Card>
             <div className="space-y-3 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <p className="type-overline">Select Team ({filteredTeams.length})</p>
@@ -727,7 +727,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                 </button>
 
                 {dropdownOpen && (
-                  <div className="absolute left-0 right-0 z-30 mt-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-xl p-2 space-y-2 max-h-80 overflow-y-auto">
+                  <div className="absolute left-0 right-0 z-30 mt-1.5 rounded-[var(--radius-sm)] border border-[var(--border-strong)] navy-elevated shadow-xl p-2 space-y-2 max-h-80 overflow-y-auto">
                     <SearchInput
                       value={searchQuery}
                       onChange={setSearchQuery}
@@ -750,7 +750,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                               onClick={() => requestTeamSwitch(t.id)}
                               className={`w-full text-left px-2.5 py-2 rounded-[var(--radius-sm)] text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                                 isCurrent
-                                  ? 'bg-[#D4A64E]/20 text-[var(--text-heading)] font-semibold'
+                                  ? 'bg-[rgba(37,99,235,0.24)] text-[var(--text-heading)] font-semibold border border-[rgba(165,211,255,0.45)]'
                                   : 'hover:bg-[var(--bg-interactive-hover)] text-[var(--text-primary)]'
                               }`}
                             >
@@ -828,7 +828,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                         onClick={() => requestTeamSwitch(t.id)}
                         className={`w-full text-left p-3 rounded-[var(--radius-sm)] border transition-colors cursor-pointer ${
                           active
-                            ? 'border-[#D4A64E] bg-[#D4A64E]/12'
+                            ? 'border-[#60A5FA] bg-[rgba(37,99,235,0.22)] shadow-xs'
                             : 'border-[var(--border-default)] theme-canvas-subtle hover:border-[var(--border-strong)]'
                         }`}
                       >
@@ -874,7 +874,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
         </div>
 
         {/* Right Panel: Selected Team Evaluation Form */}
-        <div className="xl:col-span-8 min-w-0 space-y-5">
+        <div className="xl:col-span-7 2xl:col-span-8 min-w-0 space-y-5">
           {!selectedTeam ? (
             <EmptyState
               icon={<Sparkles className="w-8 h-8 theme-accent-text" />}
@@ -1005,18 +1005,18 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                       <div className="text-xs font-medium">
                         {draftSyncState === 'saving' && (
                           <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                            <CircularLoader size={16} />
+                            <CubeLoader variant="compact" size={16} />
                             Saving draft...
                           </span>
                         )}
                         {draftSyncState === 'saved' && (
-                          <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--status-success-text)]">
                             <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
                             Draft saved{lastSavedAt ? ` · ${formatDateTime(lastSavedAt)}` : ''}
                           </span>
                         )}
                         {draftSyncState === 'dirty' && (
-                          <span className="inline-flex items-center gap-1.5 text-amber-300">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--status-warning-text)]">
                             <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                             Unsaved changes
                           </span>
@@ -1025,7 +1025,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => void handleSaveDraft({ silent: false })}
-                            className="inline-flex items-center gap-1.5 text-rose-400 hover:underline cursor-pointer"
+                            className="inline-flex items-center gap-1.5 text-[var(--status-danger-text)] hover:underline cursor-pointer"
                           >
                             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
                             {draftErrorMsg || 'Save failed — Retry'}
@@ -1052,7 +1052,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                           <div
                             key={c.id}
                             className={`p-4 rounded-[var(--radius-sm)] theme-canvas-subtle border transition-colors ${
-                              showError ? 'border-rose-500/50' : 'border-[var(--border-default)]'
+                              showError ? 'border-[var(--status-danger-border)]' : 'border-[var(--border-default)]'
                             }`}
                           >
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1092,7 +1092,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                                   }}
                                   aria-invalid={showError || undefined}
                                   className={`${inputClass} !w-28 text-right font-mono font-semibold ${
-                                    showError ? '!border-rose-500' : ''
+                                    showError ? '!border-[var(--auth-error)]' : ''
                                   } ${isLockedSubmitted ? 'opacity-75 cursor-not-allowed' : ''}`}
                                 />
                                 <span className="font-mono text-xs text-[var(--text-muted)] w-12">
@@ -1101,7 +1101,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                               </div>
                             </div>
                             {showError && (
-                              <p role="alert" className="text-xs text-rose-400 mt-1.5 inline-flex items-center gap-1">
+                              <p role="alert" className="text-xs text-[var(--status-danger-text)] mt-1.5 inline-flex items-center gap-1">
                                 <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                 {error}
                               </p>
@@ -1362,7 +1362,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
               >
                 {submitting ? (
                   <>
-                    <CircularLoader size={16} />
+                    <CubeLoader variant="compact" size={16} />
                     Submitting...
                   </>
                 ) : (

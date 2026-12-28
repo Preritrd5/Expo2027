@@ -399,7 +399,7 @@ export const AdminAttendance: React.FC<{
       />
 
       {/* Attendance Overview */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Enrolled Participants"
           value={allStudents.length}
@@ -525,7 +525,7 @@ export const AdminAttendance: React.FC<{
       ) : viewMode === 'teams' ? (
         <>
           <div className="hidden md:block table-shell overflow-x-auto">
-            <table className="w-full text-[15px] text-left min-w-[720px]">
+            <table className="w-full text-base text-left min-w-[720px]">
               <thead className="table-head">
                 <tr>
                   <th className="px-5 py-4 font-semibold">Team</th>
@@ -573,7 +573,7 @@ export const AdminAttendance: React.FC<{
             {pagedTeams.map((t) => {
               const pct = calcRate(t.presentCount, t.members.length);
               return (
-                <div key={t.id} className="rounded-[var(--radius-md)] theme-surface p-4 space-y-2.5">
+                <div key={t.id} className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
@@ -614,7 +614,7 @@ export const AdminAttendance: React.FC<{
       ) : (
         <>
           <div className="hidden md:block table-shell overflow-x-auto">
-            <table className="w-full text-[15px] text-left min-w-[840px]">
+            <table className="w-full text-base text-left min-w-[840px]">
               <thead className="table-head">
                 <tr>
                   <th className="px-5 py-4 font-semibold">Student</th>
@@ -702,7 +702,7 @@ export const AdminAttendance: React.FC<{
           </div>
           <div className="grid grid-cols-1 gap-3 md:hidden">
             {pagedStudents.map((s) => (
-              <div key={s.id} className="rounded-[var(--radius-md)] theme-surface p-4 space-y-2.5">
+              <div key={s.id} className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[var(--text-primary)] truncate">

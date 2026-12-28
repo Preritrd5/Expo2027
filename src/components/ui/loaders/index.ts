@@ -1,3 +1,4 @@
+export * from './CubeLoader.tsx';
 export * from './OrbitalLoader.tsx';
 export * from './TopProgressBar.tsx';
 export * from './Spinners.tsx';

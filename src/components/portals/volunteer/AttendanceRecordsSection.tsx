@@ -175,7 +175,7 @@ export const AttendanceRecordsSection: React.FC<{
         <>
           {/* Desktop Responsive Table */}
           <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-[15px] text-left min-w-[780px]">
+            <table className="w-full text-base text-left min-w-[780px]">
               <thead className="table-head">
                 <tr>
                   <th className="py-4 px-5 font-semibold">Student</th>

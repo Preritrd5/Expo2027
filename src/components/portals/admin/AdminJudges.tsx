@@ -731,7 +731,7 @@ export const AdminJudges: React.FC<{
       />
 
       {/* Overview Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Registered Judges"
           value={judges.length}
@@ -763,20 +763,18 @@ export const AdminJudges: React.FC<{
       </div>
 
       {/* Sub-navigation */}
-      <div className="overflow-x-auto">
-        <TabGroup
-          ariaLabel="Judges and evaluation modules"
-          activeId={subTab}
-          onChange={(id) => setSubTab(id as JudgesSubTab)}
-          tabs={[
-            { id: 'judges', label: `Judges (${judges.length})` },
-            { id: 'coverage', label: `Room Coverage (${rooms.length})` },
-            { id: 'criteria', label: `Evaluation Criteria (${criteria.filter((c) => c.isActive !== false).length})` },
-            { id: 'progress', label: 'Evaluation Progress' },
-            { id: 'marks', label: `Marks & Rankings (${rankedRows.length})` },
-          ]}
-        />
-      </div>
+      <TabGroup
+        ariaLabel="Judges and evaluation modules"
+        activeId={subTab}
+        onChange={(id) => setSubTab(id as JudgesSubTab)}
+        tabs={[
+          { id: 'judges', label: `Judges (${judges.length})` },
+          { id: 'coverage', label: `Room Coverage (${rooms.length})` },
+          { id: 'criteria', label: `Evaluation Criteria (${criteria.filter((c) => c.isActive !== false).length})` },
+          { id: 'progress', label: 'Evaluation Progress' },
+          { id: 'marks', label: `Marks & Rankings (${rankedRows.length})` },
+        ]}
+      />
 
       {/* SUBTAB 1: JUDGES */}
       {subTab === 'judges' && (
@@ -1005,7 +1003,7 @@ export const AdminJudges: React.FC<{
                                   onClick={() =>
                                     setRemoveRoomJudgeTarget({ roomNo: cov.roomNo, judge: fullJudge })
                                   }
-                                  className="text-[var(--text-muted)] hover:text-rose-400 cursor-pointer ml-0.5"
+                                  className="text-[var(--text-muted)] hover:text-[var(--status-danger-text)] cursor-pointer ml-0.5"
                                 >
                                   ×
                                 </button>
@@ -1117,38 +1115,42 @@ export const AdminJudges: React.FC<{
                 description="Register judges and assign them to rooms to monitor live scoring progress."
               />
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left min-w-[740px]">
-                  <thead className="border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-xs text-[var(--text-muted)]">
+              <div className="table-shell overflow-x-auto">
+                <table className="w-full text-base text-left min-w-[760px]">
+                  <thead className="table-head">
                     <tr>
-                      <th className="py-2.5 px-3 font-semibold">Judge</th>
-                      <th className="py-2.5 px-3 font-semibold">Assigned Rooms</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Teams</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Submitted</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Drafts</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Pending</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Completion</th>
+                      <th className="py-4 px-5 font-semibold">Judge</th>
+                      <th className="py-4 px-5 font-semibold">Assigned Rooms</th>
+                      <th className="py-4 px-5 font-semibold text-right">Teams</th>
+                      <th className="py-4 px-5 font-semibold text-right">Submitted</th>
+                      <th className="py-4 px-5 font-semibold text-right">Drafts</th>
+                      <th className="py-4 px-5 font-semibold text-right">Pending</th>
+                      <th className="py-4 px-5 font-semibold text-right">Completion</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border-default)]">
+                  <tbody>
                     {judgeProgress.map((jp) => (
-                      <tr key={jp.judgeId}>
-                      <td className="py-3.5 px-4">
-                          <p className="font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
-                          <p className="text-xs text-[var(--text-muted)]">{jp.organization}</p>
+                      <tr key={jp.judgeId} className="table-row">
+                        <td className="py-4 px-5">
+                          <p className="text-base font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
+                          <p className="text-sm text-[var(--text-muted)] mt-0.5">{jp.organization}</p>
                         </td>
-                        <td className="py-3.5 px-4 font-mono text-xs text-[var(--text-secondary)]">
+                        <td className="py-4 px-5 font-mono text-[15px] text-[var(--text-secondary)]">
                           {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono">{jp.assignedTeams}</td>
-                        <td className="py-3.5 px-4 text-right font-mono text-emerald-400">
+                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
+                          {jp.assignedTeams}
+                        </td>
+                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-success-text)]">
                           {jp.completedEvaluations}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-amber-300">
+                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-warning-text)]">
                           {jp.draftEvaluations}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono">{jp.pendingEvaluations}</td>
-                        <td className="py-3.5 px-4 text-right font-mono font-semibold theme-accent-text">
+                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
+                          {jp.pendingEvaluations}
+                        </td>
+                        <td className="py-4 px-5 text-right font-mono text-base font-bold tabular-nums theme-accent-text">
                           {jp.progressPct}%
                         </td>
                       </tr>
@@ -1254,7 +1256,7 @@ export const AdminJudges: React.FC<{
           ) : (
             <>
               <div className="hidden md:block table-shell overflow-x-auto">
-                <table className="w-full text-[15px] text-left min-w-[900px]">
+                <table className="w-full text-base text-left min-w-[900px]">
                   <thead className="table-head">
                     <tr>
                       <th className="px-5 py-4 font-semibold">Official Rank</th>
@@ -1270,7 +1272,7 @@ export const AdminJudges: React.FC<{
                   <tbody>
                     {pagedMarks.map((r) => (
                       <tr key={r.teamId} className="table-row">
-                        <td className="px-5 py-4 font-mono text-sm whitespace-nowrap">
+                        <td className="px-5 py-4 font-mono text-[15px] whitespace-nowrap">
                           {r.officialRank !== null ? (
                             <Badge
                               variant={r.officialRank <= 3 ? 'accent' : 'neutral'}
@@ -1283,24 +1285,24 @@ export const AdminJudges: React.FC<{
                           )}
                         </td>
                         <td className="px-5 py-4 whitespace-nowrap">
-                          <p className="font-semibold text-[var(--text-heading)]">{r.teamName}</p>
+                          <p className="text-base font-semibold text-[var(--text-heading)]">{r.teamName}</p>
                           <p className="type-mono-id text-[var(--text-muted)]">
                             {r.teamCode} · {r.department}-{r.section}
                           </p>
                         </td>
-                        <td className="px-5 py-4 text-[var(--text-primary)] max-w-[220px] truncate">
+                        <td className="px-5 py-4 text-[15.5px] text-[var(--text-primary)] max-w-[240px] truncate">
                           {r.projectTitle}
                         </td>
-                        <td className="px-5 py-4 font-mono text-sm theme-accent-text whitespace-nowrap">
+                        <td className="px-5 py-4 font-mono text-[15px] theme-accent-text whitespace-nowrap">
                           {r.roomNo}
                         </td>
                         <td className="px-5 py-4 whitespace-nowrap">
                           {renderTeamEvalBadge(r.status)}
                         </td>
-                        <td className="px-5 py-4 text-sm font-mono tabular-nums text-[var(--text-secondary)]">
+                        <td className="px-5 py-4 text-[15px] font-mono tabular-nums text-[var(--text-secondary)]">
                           {r.completedJudges ?? r.evalCount}/{r.expectedJudges ?? r.evalCount}
                         </td>
-                        <td className="px-5 py-4 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
+                        <td className="px-5 py-4 text-right font-mono text-base font-semibold tabular-nums whitespace-nowrap">
                           {r.evalCount > 0 ? (
                             <div>
                               <span className="text-[var(--text-heading)]">
@@ -1308,13 +1310,13 @@ export const AdminJudges: React.FC<{
                                 <span className="text-[var(--text-muted)] font-normal">/ {r.maxTotal}</span>
                               </span>
                               {r.avgPercentage !== undefined && (
-                                <p className="text-xs theme-accent-text font-normal">
+                                <p className="text-sm theme-accent-text font-normal">
                                   {r.avgPercentage}%
                                 </p>
                               )}
                             </div>
                           ) : (
-                            <span className="text-sm font-sans font-normal text-[var(--text-muted)]">
+                            <span className="text-[15px] font-sans font-normal text-[var(--text-muted)]">
                               Pending
                             </span>
                           )}
@@ -1340,7 +1342,7 @@ export const AdminJudges: React.FC<{
                 {pagedMarks.map((r) => (
                   <div
                     key={r.teamId}
-                    className="rounded-[var(--radius-md)] theme-surface p-4 space-y-2.5"
+                    className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-2.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">

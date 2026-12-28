@@ -107,6 +107,7 @@ export function createSeedDatabase(): ExpoDatabase {
     meta: {
       adminClaimed: false,
       version: 2,
+      certificateAccessEnabled: true,
     },
   };
 }

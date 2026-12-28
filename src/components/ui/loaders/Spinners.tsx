@@ -1,44 +1,21 @@
 import React from 'react';
 import { RefreshCw } from 'lucide-react';
+import { CubeLoader } from './CubeLoader.tsx';
 
 /**
- * Lightweight 14-18px thin circular stroke inheriting foreground color for action buttons.
+ * Compact Isometric Cube indicator inheriting button/inline layout proportions.
  */
 export const InlineSpinner: React.FC<{
   size?: number;
   className?: string;
   label?: string;
-}> = ({ size = 15, className = '', label }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 24 24"
-    fill="none"
-    role={label ? 'status' : undefined}
-    aria-hidden={label ? undefined : true}
-    aria-label={label}
-    className={`animate-spin shrink-0 ${className}`}
-  >
-    <circle
-      cx="12"
-      cy="12"
-      r="9.5"
-      stroke="currentColor"
-      strokeOpacity="0.22"
-      strokeWidth="2.2"
-    />
-    <path
-      d="M12 2.5A9.5 9.5 0 0 1 21.5 12"
-      stroke="currentColor"
-      strokeWidth="2.2"
-      strokeLinecap="round"
-    />
-  </svg>
+}> = ({ size = 16, className = '', label }) => (
+  <CubeLoader variant="compact" size={size} label={label} className={className} />
 );
 
 /**
- * Crisp 16-24px circular roller supporting both indeterminate auth actions and
- * determinate circular progress when genuine measurable progress is provided.
+ * Renders an indeterminate compact Isometric Cube loader unless a measurable numeric
+ * determinate progress value is explicitly provided.
  */
 export const CircularLoader: React.FC<{
   size?: number;
@@ -53,10 +30,21 @@ export const CircularLoader: React.FC<{
   className = '',
   accessibleLabel,
 }) => {
+  const hasProgress = typeof progress === 'number' && Number.isFinite(progress);
+  if (!hasProgress) {
+    return (
+      <CubeLoader
+        variant="compact"
+        size={size}
+        accessibleLabel={accessibleLabel}
+        className={className}
+      />
+    );
+  }
+
   const radius = 9.5;
   const circumference = 2 * Math.PI * radius;
-  const hasProgress = typeof progress === 'number' && Number.isFinite(progress);
-  const clamped = hasProgress ? Math.min(100, Math.max(0, progress)) : 0;
+  const clamped = Math.min(100, Math.max(0, progress));
   const dashOffset = circumference - (clamped / 100) * circumference;
 
   return (
@@ -67,11 +55,11 @@ export const CircularLoader: React.FC<{
       fill="none"
       role={accessibleLabel ? 'progressbar' : undefined}
       aria-label={accessibleLabel}
-      aria-valuenow={hasProgress && accessibleLabel ? Math.round(clamped) : undefined}
-      aria-valuemin={hasProgress && accessibleLabel ? 0 : undefined}
-      aria-valuemax={hasProgress && accessibleLabel ? 100 : undefined}
+      aria-valuenow={accessibleLabel ? Math.round(clamped) : undefined}
+      aria-valuemin={accessibleLabel ? 0 : undefined}
+      aria-valuemax={accessibleLabel ? 100 : undefined}
       aria-hidden={accessibleLabel ? undefined : true}
-      className={`${hasProgress ? '' : 'animate-spin'} shrink-0 ${className}`}
+      className={`shrink-0 ${className}`}
     >
       <circle
         cx="12"
@@ -81,63 +69,31 @@ export const CircularLoader: React.FC<{
         strokeOpacity="0.22"
         strokeWidth={strokeWidth}
       />
-      {hasProgress ? (
-        <circle
-          cx="12"
-          cy="12"
-          r={radius}
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
-          strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={dashOffset}
-          transform="rotate(-90 12 12)"
-          className="transition-[stroke-dashoffset] duration-200 ease-out"
-        />
-      ) : (
-        <path
-          d="M12 2.5a9.5 9.5 0 0 1 8.48 5.2"
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
-          strokeLinecap="round"
-        />
-      )}
+      <circle
+        cx="12"
+        cy="12"
+        r={radius}
+        stroke="currentColor"
+        strokeWidth={strokeWidth}
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={dashOffset}
+        transform="rotate(-90 12 12)"
+        className="transition-[stroke-dashoffset] duration-200 ease-out"
+      />
     </svg>
   );
 };
 
-const DOTS_ANGLES = [0, 45, 90, 135, 180, 225, 270, 315];
-
 /**
- * 8-dot graduated orbital loader dedicated to attendance check-in operations.
+ * Compact Isometric Cube indicator dedicated to attendance check-in operations.
  */
 export const DottedLoader: React.FC<{
   size?: number;
   className?: string;
   label?: string;
 }> = ({ size = 16, className = '', label }) => (
-  <span className={`inline-flex items-center gap-2 ${className}`}>
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      role={label ? 'status' : undefined}
-      aria-hidden={label ? undefined : true}
-      aria-label={label}
-      className="animate-spin shrink-0"
-    >
-      {DOTS_ANGLES.map((deg, idx) => {
-        const rad = (deg * Math.PI) / 180;
-        const cx = 12 + Math.cos(rad) * 8.4;
-        const cy = 12 + Math.sin(rad) * 8.4;
-        const opacity = 0.2 + (idx / (DOTS_ANGLES.length - 1)) * 0.8;
-        const r = 1.15 + (idx / (DOTS_ANGLES.length - 1)) * 0.7;
-        return <circle key={deg} cx={cx} cy={cy} r={r} fillOpacity={Number(opacity.toFixed(2))} />;
-      })}
-    </svg>
-    {label && <span className="text-xs font-medium">{label}</span>}
-  </span>
+  <CubeLoader variant="compact" size={size} label={label} className={className} />
 );
 
 /**
@@ -175,16 +131,18 @@ export const RefreshIndicator: React.FC<{
   className?: string;
 }> = ({ active = false, label, size = 'sm', className = '' }) => {
   const iconCls = size === 'sm' ? 'w-3.5 h-3.5' : 'w-4 h-4';
+  const cubeSize = size === 'sm' ? 14 : 16;
   return (
     <span
       role={active && label ? 'status' : undefined}
       aria-live={active && label ? 'polite' : undefined}
       className={`inline-flex items-center gap-1.5 ${className}`}
     >
-      <RefreshCw
-        className={`${iconCls} shrink-0 ${active ? 'animate-spin theme-accent-text' : ''}`}
-        aria-hidden="true"
-      />
+      {active ? (
+        <CubeLoader variant="compact" size={cubeSize} />
+      ) : (
+        <RefreshCw className={`${iconCls} shrink-0`} aria-hidden="true" />
+      )}
       {label && <span className="text-xs text-[var(--text-muted)]">{label}</span>}
     </span>
   );

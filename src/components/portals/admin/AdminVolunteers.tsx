@@ -20,7 +20,6 @@ import {
   downloadVolunteerImportTemplate,
   exportToExcel,
 } from '../../../lib/excelUtils.ts';
-import type { AttendancePdfRow } from '../../../lib/pdfUtils.ts';
 import type { RawGenericSheetRow, VolunteerImportHeader } from '../../../shared/excelSchemas.ts';
 import {
   Alert,
@@ -59,7 +58,7 @@ export const AdminVolunteers: React.FC<{
   onToast: (type: 'success' | 'error', message: string) => void;
 }> = ({ navigationHint, onClearHint, onToast }) => {
   const [volunteers, setVolunteers] = useState<VolunteerItem[]>([]);
-  const [attendanceRows, setAttendanceRows] = useState<Array<AttendancePdfRow & { markedBy?: string }>>([]);
+  const [totalCheckIns, setTotalCheckIns] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -102,21 +101,16 @@ export const AdminVolunteers: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const vRes = await apiFetch<{ volunteers: VolunteerItem[] }>('/api/admin/volunteers', {
-        signal: controller.signal,
-      });
+      const vRes = await apiFetch<{ volunteers: VolunteerItem[]; totalCheckIns?: number }>(
+        '/api/admin/volunteers',
+        { signal: controller.signal },
+      );
       if (controller.signal.aborted) return;
       setVolunteers(vRes.volunteers);
-
-      const aSettled = await Promise.allSettled([
-        apiFetch<{ rows: Array<AttendancePdfRow & { markedBy?: string }> }>(
-          '/api/volunteer/attendance-list',
-          { signal: controller.signal },
-        ),
-      ]);
-      if (!controller.signal.aborted && aSettled[0].status === 'fulfilled') {
-        setAttendanceRows(aSettled[0].value.rows);
-      }
+      setTotalCheckIns(
+        vRes.totalCheckIns ??
+          vRes.volunteers.reduce((sum, item) => sum + (item.checkInCount ?? 0), 0),
+      );
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       const msg = err instanceof Error ? err.message : 'Unable to load volunteers';
@@ -142,21 +136,7 @@ export const AdminVolunteers: React.FC<{
     onClearHint?.();
   }, [navigationHint, onClearHint]);
 
-  const checkInsByActor = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of attendanceRows) {
-      const actor = (row.markedBy ?? '').trim().toLowerCase();
-      if (!actor) continue;
-      counts.set(actor, (counts.get(actor) ?? 0) + 1);
-    }
-    return counts;
-  }, [attendanceRows]);
-
-  const getCheckInCount = (v: VolunteerItem) =>
-    (checkInsByActor.get(v.fullName.trim().toLowerCase()) ?? 0) +
-    (v.fullName.trim().toLowerCase() !== v.email.trim().toLowerCase()
-      ? checkInsByActor.get(v.email.trim().toLowerCase()) ?? 0
-      : 0);
+  const getCheckInCount = (v: VolunteerItem) => v.checkInCount ?? 0;
 
   const departments = useMemo(
     () => Array.from(new Set(volunteers.map((v) => v.department).filter(Boolean))).sort(),
@@ -422,6 +402,7 @@ export const AdminVolunteers: React.FC<{
       <AdminPageHeader
         title="Volunteer Management"
         description="Register event volunteers manually or via Excel. Registered volunteers create their password directly at /volunteer/signup."
+        stackedActions
         badge={<Badge variant="accent" className="font-mono">{volunteers.length} Registered</Badge>}
         actions={
           <>
@@ -463,7 +444,7 @@ export const AdminVolunteers: React.FC<{
         }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Registered Volunteers"
           value={volunteers.length}
@@ -484,7 +465,7 @@ export const AdminVolunteers: React.FC<{
         />
         <AdminStatCard
           label="Total Check-Ins Logged"
-          value={attendanceRows.length}
+          value={totalCheckIns}
           sub="Across all desk scans"
           icon={ScanLine}
         />

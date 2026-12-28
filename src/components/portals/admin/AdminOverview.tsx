@@ -138,27 +138,27 @@ export const AdminOverview: React.FC<{
   const attentionItems = computeAttentionItems(data);
 
   const attendanceDonutData = [
-    { name: 'Present', value: stats.presentStudents, color: 'var(--chart-gold-primary)' },
+    { name: 'Present', value: stats.presentStudents, color: 'var(--chart-primary)' },
     { name: 'Pending Check-in', value: stats.absentStudents, color: 'var(--chart-series-muted)' },
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* 1. Dashboard Introduction & Primary Quick Actions */}
-      <Card padding="md" className="space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0 flex-1 space-y-1.5">
+      <Card variant="hero" padding="md" className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs uppercase tracking-[0.16em] theme-accent-text font-semibold">
+              <span className="text-xs uppercase tracking-[0.14em] theme-accent-text font-semibold">
                 {config.clubName}
               </span>
               <span className="text-[var(--text-subtle)]" aria-hidden="true">·</span>
               <span className="text-xs text-[var(--text-muted)]">
-                Signed in as <strong className="font-medium text-[var(--text-primary)]">{user?.fullName || 'Administrator'}</strong>
+                Signed in as <strong className="font-semibold text-[var(--text-primary)]">{user?.fullName || 'Administrator'}</strong>
               </span>
             </div>
             <h2 className="type-page-title">{config.title}</h2>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-[13px] text-[var(--text-secondary)]">
               <span className="inline-flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 theme-accent-text shrink-0" aria-hidden="true" />
                 {config.eventDate}
@@ -182,55 +182,80 @@ export const AdminOverview: React.FC<{
         </div>
 
         {/* Practical Quick Actions */}
-        <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-subtle)] mr-1">
+        <div className="pt-3.5 border-t border-[var(--border-divider)] space-y-2.5 quick-actions-container">
+          <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-[var(--text-muted)]">
             Quick Actions
-          </span>
-          <Button
-            size="sm"
-            variant="primary"
-            onClick={() => onNavigate('teams', { tab: 'teams', openModal: 'add-team' })}
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            Add Team
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onNavigate('teams', { tab: 'teams', openModal: 'import-excel' })}
-          >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            Import Students
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => onNavigate('rooms')}>
-            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-            Manage Rooms
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => onNavigate('attendance')}>
-            <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
-            View Attendance
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => onNavigate('judges')}>
-            <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
-            Assign Judges
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => onNavigate('certificates')}>
-            <Award className="w-3.5 h-3.5" aria-hidden="true" />
-            Manage Certificates
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => onNavigate('volunteers', { tab: 'volunteers', openModal: 'add-volunteer' })}
-          >
-            <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-            Add Volunteer
-          </Button>
+          </p>
+          <div className="quick-actions-grid">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => onNavigate('teams', { tab: 'teams', openModal: 'add-team' })}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Add Team
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('teams', { tab: 'teams', openModal: 'import-excel' })}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <Upload className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Import Students
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('rooms')}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Manage Rooms
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('attendance')}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <ScanLine className="w-4 h-4 shrink-0" aria-hidden="true" />
+              View Attendance
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('judges')}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <ClipboardCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Assign Judges
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('certificates')}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <Award className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Manage Certificates
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('volunteers', { tab: 'volunteers', openModal: 'add-volunteer' })}
+              className="!min-h-[42px] !px-3.5 text-[13.5px]"
+            >
+              <UserPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Add Volunteer
+            </Button>
+          </div>
         </div>
       </Card>
 
       {/* 2. Primary KPI Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Registered Teams"
           value={stats.totalTeams}
@@ -266,7 +291,7 @@ export const AdminOverview: React.FC<{
       </div>
 
       {/* Secondary Operations Metrics */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Present Check-ins"
           value={stats.presentStudents}
@@ -368,7 +393,7 @@ export const AdminOverview: React.FC<{
                   <span className="flex items-center gap-2.5 text-sm font-medium text-[var(--text-primary)]">
                     <span
                       className="w-3 h-3 rounded-full shrink-0"
-                      style={{ backgroundColor: 'var(--chart-gold-primary)' }}
+                      style={{ backgroundColor: 'var(--chart-primary)' }}
                     />
                     Marked Present
                   </span>
@@ -411,7 +436,7 @@ export const AdminOverview: React.FC<{
                 Enrolled
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-3 h-3 rounded-[3px] bg-[var(--chart-gold-primary)]" />
+                <span className="w-3 h-3 rounded-[3px] bg-[var(--chart-primary)]" />
                 Present
               </span>
             </div>
@@ -456,7 +481,7 @@ export const AdminOverview: React.FC<{
                     <Bar
                       dataKey="present"
                       name="Present"
-                      fill="var(--chart-gold-primary)"
+                      fill="var(--chart-primary)"
                       radius={[5, 5, 0, 0]}
                       isAnimationActive={!reducedMotion}
                       animationDuration={520}

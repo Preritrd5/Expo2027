@@ -1,17 +1,12 @@
 import { Award, QrCode, Sparkles } from 'lucide-react';
 import crestLogo from '../../assets/branding/innovedge-logo-360.webp';
-import GoldenParticles from './GoldenParticles.tsx';
 import TypewriterQuote from './TypewriterQuote.tsx';
 
 export default function AuthBrandingPanel() {
   return (
     <aside className="auth-visual" aria-label="Innovnexus Project Expo">
       <div className="auth-visual-inner">
-        <div className="auth-ambient auth-ambient-top" aria-hidden="true" />
-        <div className="auth-ambient auth-ambient-bottom" aria-hidden="true" />
         <div className="auth-grid-background" aria-hidden="true" />
-
-        <GoldenParticles />
 
         <div className="auth-edition">
           <span className="auth-edition-dot" aria-hidden="true" />
@@ -21,7 +16,6 @@ export default function AuthBrandingPanel() {
 
         <div className="auth-visual-content">
           <div className="auth-crest-wrapper">
-            <div className="auth-crest-glow" aria-hidden="true" />
             <div className="auth-orbit auth-orbit-one" aria-hidden="true" />
             <div className="auth-orbit auth-orbit-two" aria-hidden="true" />
 

@@ -361,7 +361,7 @@ export const VolunteerPortal: React.FC<{
       </div>
 
       {/* 02. Attendance Overview Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="metrics-grid">
         <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
           <p className="type-caption">Total Enrolled</p>
           <div className="mt-auto space-y-1">

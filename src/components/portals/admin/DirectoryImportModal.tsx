@@ -211,21 +211,21 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
       maxWidth="max-w-5xl"
     >
       <div className="space-y-5">
-        <div className="rounded-[var(--radius-md)] bg-[#172544] border border-[rgba(147,197,253,0.2)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="accent" className="font-mono">
                 Step 1 · Template
               </Badge>
-              <span className="text-sm font-semibold text-[#FFFFFF]">{fileName}</span>
+              <span className="text-sm font-semibold text-[var(--text-heading)]">{fileName}</span>
               <Badge variant="neutral" className="font-mono">
                 Worksheet: {worksheetName}
               </Badge>
             </div>
-            <p className="text-sm text-[#CBD5E1]">
+            <p className="text-sm text-[var(--text-secondary)]">
               Requires {headers.length} columns ({headers.join(', ')}). Registered emails become
               eligible for{' '}
-              <span className="font-mono text-[#FAD038]">
+              <span className="font-mono font-semibold theme-accent-text">
                 {isVol ? '/volunteer/signup' : '/judge/signup'}
               </span>
               .
@@ -274,7 +274,7 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
           </div>
         ) : (
           <>
-            <div className="rounded-[var(--radius-md)] border border-dashed border-[rgba(147,197,253,0.38)] bg-[#0D1930] p-5 text-center space-y-3">
+            <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-strong)] bg-[var(--bg-canvas-subtle)] p-5 text-center space-y-3">
               <input
                 ref={inputRef}
                 type="file"
@@ -296,14 +296,14 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                 </Button>
                 {selectedFile && (
                   <>
-                    <span className="text-sm text-[#FFFFFF] font-medium min-w-0 max-w-full truncate">
+                    <span className="text-sm text-[var(--text-heading)] font-medium min-w-0 max-w-full truncate">
                       {selectedFile.name} ({formatBytes(selectedFile.size)})
                     </span>
                     <button
                       type="button"
                       disabled={parsing || submitting}
                       onClick={resetFile}
-                      className="text-xs text-[#FCA5A5] inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs text-[var(--status-danger-text)] inline-flex items-center gap-1 cursor-pointer hover:underline"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       Remove
@@ -326,45 +326,45 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
             {!parsing && !fatalError && activeAnalysis && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="p-3 rounded-[var(--radius-sm)] bg-[#172544] border border-[rgba(147,197,253,0.2)]">
-                    <p className="text-xs text-[#94A3B8]">Total Rows</p>
-                    <p className="text-xl font-bold text-[#FFFFFF] font-mono">
+                  <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                    <p className="text-xs text-[var(--text-muted)]">Total Rows</p>
+                    <p className="text-xl font-bold text-[var(--text-heading)] font-mono">
                       {activeAnalysis.totalRows}
                     </p>
                   </div>
-                  <div className="p-3 rounded-[var(--radius-sm)] bg-[rgba(16,185,129,0.16)] border border-[rgba(110,231,183,0.3)]">
-                    <p className="text-xs text-[#6EE7B7]">Valid Records</p>
-                    <p className="text-xl font-bold text-[#FFFFFF] font-mono">
+                  <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--status-success-bg)] border border-[var(--status-success-border)]">
+                    <p className="text-xs text-[var(--status-success-text)] font-medium">Valid Records</p>
+                    <p className="text-xl font-bold text-[var(--text-heading)] font-mono">
                       {activeAnalysis.validCount}
                     </p>
                   </div>
-                  <div className="p-3 rounded-[var(--radius-sm)] bg-[rgba(239,68,68,0.16)] border border-[rgba(252,165,165,0.3)]">
-                    <p className="text-xs text-[#FCA5A5]">Invalid Records</p>
-                    <p className="text-xl font-bold text-[#FFFFFF] font-mono">
+                  <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)]">
+                    <p className="text-xs text-[var(--status-danger-text)] font-medium">Invalid Records</p>
+                    <p className="text-xl font-bold text-[var(--text-heading)] font-mono">
                       {activeAnalysis.invalidCount}
                     </p>
                   </div>
-                  <div className="p-3 rounded-[var(--radius-sm)] bg-[rgba(250,208,56,0.14)] border border-[rgba(250,208,56,0.3)]">
-                    <p className="text-xs text-[#FCE074]">Existing Conflicts</p>
-                    <p className="text-xl font-bold text-[#FFFFFF] font-mono">
+                  <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--status-warning-bg)] border border-[var(--status-warning-border)]">
+                    <p className="text-xs text-[var(--status-warning-text)] font-medium">Existing Conflicts</p>
+                    <p className="text-xl font-bold text-[var(--text-heading)] font-mono">
                       {activeAnalysis.existingConflictsCount}
                     </p>
                   </div>
                 </div>
 
                 {sortedIssues.length > 0 && (
-                  <div className="rounded-[var(--radius-md)] bg-[rgba(239,68,68,0.16)] border border-[rgba(252,165,165,0.35)] p-4 space-y-2">
-                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#FCA5A5]">
+                  <div className="rounded-[var(--radius-md)] bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] p-4 space-y-2">
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--status-danger-text)]">
                       <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                       {sortedIssues.length} validation error(s) — fix the workbook before importing
                     </span>
-                    <ul className="max-h-44 overflow-y-auto divide-y divide-[rgba(252,165,165,0.16)] text-sm">
+                    <ul className="max-h-44 overflow-y-auto divide-y divide-[var(--status-danger-border)] text-sm">
                       {sortedIssues.map((issue, idx) => (
                         <li
                           key={`${issue.rowNumber}-${issue.column}-${idx}`}
-                          className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[#FFFFFF]"
+                          className="py-1.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[var(--text-primary)]"
                         >
-                          <span className="font-mono text-xs text-[#FCA5A5]">
+                          <span className="font-mono text-xs text-[var(--status-danger-text)]">
                             Row {issue.rowNumber} — {issue.column}
                           </span>
                           <span>{issue.message}</span>
@@ -375,7 +375,7 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                 )}
 
                 {sortedIssues.length === 0 && activeAnalysis.validCount > 0 && (
-                  <div className="rounded-[var(--radius-sm)] bg-[rgba(16,185,129,0.16)] border border-[rgba(110,231,183,0.35)] px-4 py-3 flex items-center gap-2 text-sm text-[#6EE7B7]">
+                  <div className="rounded-[var(--radius-sm)] bg-[var(--status-success-bg)] border border-[var(--status-success-border)] px-4 py-3 flex items-center gap-2 text-sm text-[var(--status-success-text)]">
                     <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                     <span>
                       All {activeAnalysis.validCount} record(s) validated cleanly and are ready for
@@ -385,9 +385,9 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                 )}
 
                 {isVol && volunteerAnalysis && volunteerAnalysis.volunteers.length > 0 && (
-                  <div className="rounded-[var(--radius-md)] border border-[rgba(147,197,253,0.2)] bg-[#0D1930] overflow-x-auto max-h-64">
+                  <div className="rounded-[var(--radius-md)] border border-[var(--border-default)] navy-card overflow-x-auto max-h-64">
                     <table className="w-full text-xs text-left min-w-[720px]">
-                      <thead className="sticky top-0 bg-[#172544] text-[#FAD038]">
+                      <thead className="sticky top-0 table-head">
                         <tr>
                           <th className="px-3 py-2.5">SRN</th>
                           <th className="px-3 py-2.5">Full Name</th>
@@ -396,11 +396,11 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                           <th className="px-3 py-2.5">Class</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#172544] text-[#F1F5F9]">
+                      <tbody className="divide-y divide-[var(--border-divider)] text-[var(--text-primary)]">
                         {volunteerAnalysis.volunteers.map((v) => (
                           <tr key={`${v.sourceRow}-${v.srn}`}>
-                            <td className="px-3 py-2 font-mono text-[#FAD038]">{v.srn}</td>
-                            <td className="px-3 py-2 font-medium">{v.fullName}</td>
+                            <td className="px-3 py-2 font-mono font-semibold theme-accent-text">{v.srn}</td>
+                            <td className="px-3 py-2 font-medium text-[var(--text-heading)]">{v.fullName}</td>
                             <td className="px-3 py-2">{v.email}</td>
                             <td className="px-3 py-2 font-mono">{v.phone}</td>
                             <td className="px-3 py-2">{v.className}</td>
@@ -412,9 +412,9 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                 )}
 
                 {!isVol && judgeAnalysis && judgeAnalysis.judges.length > 0 && (
-                  <div className="rounded-[var(--radius-md)] border border-[rgba(147,197,253,0.2)] bg-[#0D1930] overflow-x-auto max-h-64">
+                  <div className="rounded-[var(--radius-md)] border border-[var(--border-default)] navy-card overflow-x-auto max-h-64">
                     <table className="w-full text-xs text-left min-w-[720px]">
-                      <thead className="sticky top-0 bg-[#172544] text-[#FAD038]">
+                      <thead className="sticky top-0 table-head">
                         <tr>
                           <th className="px-3 py-2.5">Full Name</th>
                           <th className="px-3 py-2.5">Email</th>
@@ -423,10 +423,10 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
                           <th className="px-3 py-2.5">Expertise</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-[#172544] text-[#F1F5F9]">
+                      <tbody className="divide-y divide-[var(--border-divider)] text-[var(--text-primary)]">
                         {judgeAnalysis.judges.map((j) => (
                           <tr key={`${j.sourceRow}-${j.email}`}>
-                            <td className="px-3 py-2 font-medium">{j.fullName}</td>
+                            <td className="px-3 py-2 font-medium text-[var(--text-heading)]">{j.fullName}</td>
                             <td className="px-3 py-2">{j.email}</td>
                             <td className="px-3 py-2">{j.designation}</td>
                             <td className="px-3 py-2">{j.organization}</td>
@@ -440,7 +440,7 @@ export const DirectoryImportModal: React.FC<DirectoryImportModalProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[rgba(255,255,255,0.12)]">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[var(--border-divider)]">
               <Button variant="secondary" onClick={handleClose} disabled={submitting}>
                 Cancel
               </Button>

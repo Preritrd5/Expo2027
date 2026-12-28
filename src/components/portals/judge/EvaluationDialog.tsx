@@ -10,7 +10,7 @@ import {
   ProgressBar,
   inputClass,
 } from '../../ui/Primitives.tsx';
-import { CircularLoader } from '../../ui/loaders/index.ts';
+import { CubeLoader } from '../../ui/loaders/index.ts';
 import { computeLiveEvaluationSummary } from '../portalUtils.ts';
 
 export interface TeamMemberSummary {
@@ -291,7 +291,7 @@ export const EvaluationDialog: React.FC<{
                 type="submit"
                 variant="primary"
                 loading={saving}
-                loadingIcon={<CircularLoader size={15} />}
+                loadingIcon={<CubeLoader variant="compact" size={15} />}
                 disabled={saving || (submittedOnce && summary.hasErrors)}
               >
                 {saving

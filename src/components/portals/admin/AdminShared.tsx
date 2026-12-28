@@ -57,27 +57,24 @@ export const AdminStatCard: React.FC<{
 }> = ({ label, value, suffix = '', sub, icon: Icon, onClick, actionHint }) => {
   const inner = (
     <>
-      <div className="flex items-start justify-between gap-3">
-        <p className="text-[14px] font-medium leading-snug text-[var(--text-secondary)]">
+      <div className="metric-card-header flex items-start justify-between gap-3">
+        <p className="text-[14.5px] font-semibold leading-snug text-[#B0BDD1]">
           {label}
         </p>
         {Icon && (
-          <span
-            aria-hidden="true"
-            className="w-10 h-10 rounded-[var(--radius-sm)] theme-accent-soft border flex items-center justify-center shrink-0"
-          >
-            <Icon className="w-5 h-5" />
+          <span aria-hidden="true" className="navy-icon">
+            <Icon className="w-[21px] h-[21px]" />
           </span>
         )}
       </div>
       <div className="mt-auto pt-3">
-        <p className="type-stat text-[32px] sm:text-[38px] leading-none">
+        <p className="type-stat text-[34px] sm:text-[40px] leading-none text-[#FFFFFF]">
           <AnimatedNumber value={value} suffix={suffix} durationMs={420} />
         </p>
-        <div className="flex items-center justify-between gap-2 mt-2.5">
-          <p className="text-sm text-[var(--text-muted)] truncate">{sub}</p>
+        <div className="metric-card-footer flex items-center justify-between gap-2.5 mt-2.5">
+          <p className="text-[14px] text-[#B0BDD1] truncate">{sub}</p>
           {onClick && actionHint && (
-            <span className="text-[13px] font-semibold theme-accent-text shrink-0">{actionHint}</span>
+            <span className="text-[13.5px] font-semibold text-[#FFD447] shrink-0">{actionHint}</span>
           )}
         </div>
       </div>
@@ -89,14 +86,14 @@ export const AdminStatCard: React.FC<{
       <button
         type="button"
         onClick={onClick}
-        className="w-full h-full flex flex-col text-left dark-surface dark-card dark-card-interactive p-5 sm:p-6 cursor-pointer"
+        className="w-full h-full metric-card text-left navy-card navy-interactive cursor-pointer"
       >
         {inner}
       </button>
     );
   }
 
-  return <div className="h-full flex flex-col dark-surface dark-card p-5 sm:p-6">{inner}</div>;
+  return <div className="h-full metric-card navy-card">{inner}</div>;
 };
 
 export const AdminFilterBar: React.FC<{
@@ -122,7 +119,7 @@ export const AdminFilterBar: React.FC<{
   onResetFilters,
   filters,
 }) => (
-  <div className="dark-surface dark-card p-4 sm:p-5 space-y-3">
+  <div className="navy-card rounded-[var(--radius-card)] p-4 sm:p-5 space-y-3">
     <div className="flex flex-wrap items-center gap-2.5">
       <SearchInput
         value={search}
@@ -131,7 +128,11 @@ export const AdminFilterBar: React.FC<{
         ariaLabel={searchAriaLabel}
         className="flex-1 min-w-[min(100%,260px)] max-w-full lg:max-w-md"
       />
-      {filters && <div className="flex flex-wrap items-center gap-2 max-w-full">{filters}</div>}
+      {filters && (
+        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 max-w-full [&>select]:flex-1 sm:[&>select]:flex-initial [&>select]:min-w-[min(100%,150px)]">
+          {filters}
+        </div>
+      )}
       {hasActiveFilters && (
         <Button size="sm" variant="ghost" onClick={onResetFilters}>
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />

@@ -580,7 +580,7 @@ export const AdminRooms: React.FC<{
       />
 
       {/* Room Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5">
         <AdminStatCard
           label="Expo Rooms"
           value={rooms.length}
@@ -616,7 +616,7 @@ export const AdminRooms: React.FC<{
       {/* Unassigned Teams Queue */}
       {unassigned.length > 0 && (
         <div
-          className="rounded-[var(--radius-lg)] theme-surface p-5 border border-dashed space-y-3"
+          className="rounded-[var(--radius-card)] navy-card p-5 sm:p-6 border border-dashed space-y-3"
           style={{ borderColor: 'var(--status-warning-border)' }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1052,13 +1052,13 @@ export const AdminRooms: React.FC<{
               </div>
               <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
                 <p className="text-[var(--text-muted)]">Will Allocate</p>
-                <p className="font-mono font-bold text-base text-emerald-400 mt-0.5">
+                <p className="font-mono font-bold text-base text-[var(--status-success-text)] mt-0.5">
                   {allocPreview.canAllocateCount}
                 </p>
               </div>
               <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
                 <p className="text-[var(--text-muted)]">Left Unassigned</p>
-                <p className="font-mono font-bold text-base text-amber-300 mt-0.5">
+                <p className="font-mono font-bold text-base text-[var(--status-warning-text)] mt-0.5">
                   {allocPreview.remainingUnassignedCount}
                 </p>
               </div>
@@ -1094,7 +1094,7 @@ export const AdminRooms: React.FC<{
                         </span>
                       </td>
                       <td className="py-2 px-3 text-right font-mono">{p.currentAssigned}</td>
-                      <td className="py-2 px-3 text-right font-mono text-emerald-400">
+                      <td className="py-2 px-3 text-right font-mono text-[var(--status-success-text)]">
                         +{p.addingTeams}
                       </td>
                       <td className="py-2 px-3 text-right font-mono font-semibold">

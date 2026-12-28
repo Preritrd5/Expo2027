@@ -1,5 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
-import { ArrowRight, LoaderCircle } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
+import { CubeLoader } from '../ui/loaders/CubeLoader.tsx';
+import { LiquidRippleLayer, useLiquidRipple } from '../ui/LiquidRipple.tsx';
 
 interface AuthSubmitButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode;
@@ -13,19 +15,34 @@ export default function AuthSubmitButton({
   loadingText = 'Please wait…',
   disabled,
   className,
+  onPointerDown,
+  onKeyDown,
   ...props
 }: AuthSubmitButtonProps) {
+  const isDisabled = Boolean(disabled || loading);
+  const { ripples, onPointerDown: triggerRipple, onKeyDown: triggerKeyRipple } =
+    useLiquidRipple(isDisabled);
+
   return (
     <button
       {...props}
       type="submit"
-      disabled={disabled || loading}
+      disabled={isDisabled}
       aria-busy={loading}
-      className={`auth-submit ${className ?? ''}`}
+      onPointerDown={(e) => {
+        triggerRipple(e);
+        onPointerDown?.(e);
+      }}
+      onKeyDown={(e) => {
+        triggerKeyRipple(e);
+        onKeyDown?.(e);
+      }}
+      className={`inx-liquid-btn auth-submit ${className ?? ''}`}
     >
+      <LiquidRippleLayer ripples={ripples} variant="primary" />
       {loading ? (
         <>
-          <LoaderCircle size={20} className="auth-spinner" aria-hidden="true" />
+          <CubeLoader variant="compact" size={19} />
           <span>{loadingText}</span>
         </>
       ) : (

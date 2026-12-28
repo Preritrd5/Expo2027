@@ -55,6 +55,9 @@ export function getPool(): pg.Pool {
     max: isServerless ? 1 : 4,
     idleTimeoutMillis: isServerless ? 5_000 : 15_000,
     connectionTimeoutMillis: 10_000,
+    statement_timeout: 12_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
     allowExitOnIdle: isServerless,
     ssl: isLocalConnection(connectionString) ? undefined : { rejectUnauthorized: false },
   });

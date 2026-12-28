@@ -233,7 +233,7 @@ export const AdminEvaluationDetailModal: React.FC<{
                   {row.reopenedDetails!.map((rd, idx) => (
                     <div
                       key={rd.evaluationId ?? `reopened-${idx}`}
-                      className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-amber-400/40 space-y-2 text-xs"
+                      className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--status-warning-border)] space-y-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="font-semibold text-[var(--text-heading)]">

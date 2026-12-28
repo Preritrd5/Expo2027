@@ -108,6 +108,9 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
       roundName: 'Final Evaluation Round',
     };
   }
+  if (db.meta.certificateAccessEnabled === undefined) {
+    db.meta.certificateAccessEnabled = true;
+  }
 
   const currentVersion = db.meta.evaluationConfig.version || 1;
   for (const c of db.criteria) {
@@ -163,7 +166,7 @@ let inflightFetch: Promise<ExpoDatabase> | null = null;
 let saveChain: Promise<void> = Promise.resolve();
 let mutationQueue: Promise<unknown> = Promise.resolve();
 
-const MICRO_CACHE_TTL_MS = 400;
+const MICRO_CACHE_TTL_MS = 2_500;
 const mutationContext = new AsyncLocalStorage<ExpoDatabase>();
 
 export function resetDbCacheForTests(): void {
@@ -190,54 +193,73 @@ function toOptIso(val: unknown): string | undefined {
   return String(val);
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type PgRow = Record<string, any>;
+
+interface PgSnapshotPayload {
+  settings: {
+    config: ExpoConfig;
+    certificate_settings: CertificateTemplateSettings;
+    admin_claimed: boolean;
+    version: number;
+    evaluation_config: EvaluationConfig | null;
+    certificate_access_enabled: boolean | null;
+    certificate_access_updated_at: string | Date | null;
+    certificate_access_updated_by: string | null;
+  } | null;
+  users: PgRow[];
+  rooms: PgRow[];
+  teams: PgRow[];
+  members: PgRow[];
+  volunteers: PgRow[];
+  judges: PgRow[];
+  criteria: PgRow[];
+  evaluations: PgRow[];
+  activation_tokens: PgRow[];
+  verification_challenges: PgRow[];
+}
+
 async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
   const pool = getPool();
   const client = await pool.connect();
   let released = false;
-
-  let settingsRes;
-  let usersRes;
-  let roomsRes;
-  let teamsRes;
-  let membersRes;
-  let volunteersRes;
-  let judgesRes;
-  let criteriaRes;
-  let evaluationsRes;
-  let tokensRes;
-  let challengesRes;
+  let snapshot: PgSnapshotPayload | undefined;
 
   try {
-    settingsRes = await client.query<{
-      config: ExpoConfig;
-      certificate_settings: CertificateTemplateSettings;
-      admin_claimed: boolean;
-      version: number;
-      evaluation_config: EvaluationConfig | null;
-    }>(
-      'SELECT config, certificate_settings, admin_claimed, version, evaluation_config FROM public.expo_settings WHERE id = $1',
+    // Single round-trip JSON snapshot avoids 11x serial network latency against remote Supabase.
+    const snapshotRes = await client.query<{ snapshot: PgSnapshotPayload }>(
+      `SELECT json_build_object(
+        'settings', (
+          SELECT row_to_json(s) FROM (
+            SELECT config, certificate_settings, admin_claimed, version, evaluation_config,
+                   certificate_access_enabled, certificate_access_updated_at, certificate_access_updated_by
+            FROM public.expo_settings
+            WHERE id = $1
+          ) s
+        ),
+        'users', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.users ORDER BY created_at ASC) t), '[]'::json),
+        'rooms', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.rooms ORDER BY room_no ASC) t), '[]'::json),
+        'teams', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.teams ORDER BY created_at DESC) t), '[]'::json),
+        'members', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.team_members ORDER BY id ASC) t), '[]'::json),
+        'volunteers', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.volunteers ORDER BY created_at DESC) t), '[]'::json),
+        'judges', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.judges ORDER BY created_at ASC) t), '[]'::json),
+        'criteria', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC) t), '[]'::json),
+        'evaluations', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.evaluations ORDER BY updated_at DESC) t), '[]'::json),
+        'activation_tokens', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.activation_tokens ORDER BY created_at ASC) t), '[]'::json),
+        'verification_challenges', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.verification_challenges ORDER BY created_at ASC) t), '[]'::json)
+      ) AS snapshot`,
       ['default'],
     );
 
-    if (settingsRes.rows.length === 0) {
+    snapshot = snapshotRes.rows[0]?.snapshot;
+
+    if (!snapshot?.settings) {
       released = true;
       client.release();
       const seeded = ensureDbShape(createSeedDatabase());
       await persistDatabaseToPostgres(seeded);
       return seeded;
     }
-
-    // Query sequentially on a single borrowed client so each API request uses at most 1 DB connection
-    usersRes = await client.query('SELECT * FROM public.users ORDER BY created_at ASC');
-    roomsRes = await client.query('SELECT * FROM public.rooms ORDER BY room_no ASC');
-    teamsRes = await client.query('SELECT * FROM public.teams ORDER BY created_at DESC');
-    membersRes = await client.query('SELECT * FROM public.team_members ORDER BY id ASC');
-    volunteersRes = await client.query('SELECT * FROM public.volunteers ORDER BY created_at DESC');
-    judgesRes = await client.query('SELECT * FROM public.judges ORDER BY created_at ASC');
-    criteriaRes = await client.query('SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC');
-    evaluationsRes = await client.query('SELECT * FROM public.evaluations ORDER BY updated_at DESC');
-    tokensRes = await client.query('SELECT * FROM public.activation_tokens ORDER BY created_at ASC');
-    challengesRes = await client.query('SELECT * FROM public.verification_challenges ORDER BY created_at ASC');
   } finally {
     if (!released) {
       released = true;
@@ -245,7 +267,17 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     }
   }
 
-  const settings = settingsRes.rows[0];
+  const settings = snapshot.settings;
+  const usersRes = { rows: snapshot.users ?? [] };
+  const roomsRes = { rows: snapshot.rooms ?? [] };
+  const teamsRes = { rows: snapshot.teams ?? [] };
+  const membersRes = { rows: snapshot.members ?? [] };
+  const volunteersRes = { rows: snapshot.volunteers ?? [] };
+  const judgesRes = { rows: snapshot.judges ?? [] };
+  const criteriaRes = { rows: snapshot.criteria ?? [] };
+  const evaluationsRes = { rows: snapshot.evaluations ?? [] };
+  const tokensRes = { rows: snapshot.activation_tokens ?? [] };
+  const challengesRes = { rows: snapshot.verification_challenges ?? [] };
 
   const users: User[] = usersRes.rows.map((r) => ({
     id: r.id,
@@ -450,6 +482,9 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
         allowDecimals: false,
         roundName: 'Final Evaluation Round',
       },
+      certificateAccessEnabled: settings.certificate_access_enabled !== false,
+      certificateAccessUpdatedAt: toOptIso(settings.certificate_access_updated_at),
+      certificateAccessUpdatedBy: settings.certificate_access_updated_by ?? undefined,
     },
   });
 }
@@ -464,14 +499,20 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
 
     // 1. Settings singleton
     await client.query(
-      `INSERT INTO public.expo_settings (id, config, certificate_settings, admin_claimed, version, evaluation_config, updated_at)
-       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6::jsonb, now())
+      `INSERT INTO public.expo_settings (
+         id, config, certificate_settings, admin_claimed, version, evaluation_config,
+         certificate_access_enabled, certificate_access_updated_at, certificate_access_updated_by, updated_at
+       )
+       VALUES ($1, $2::jsonb, $3::jsonb, $4, $5, $6::jsonb, $7, COALESCE($8::timestamptz, now()), $9, now())
        ON CONFLICT (id) DO UPDATE SET
          config = EXCLUDED.config,
          certificate_settings = EXCLUDED.certificate_settings,
          admin_claimed = EXCLUDED.admin_claimed,
          version = EXCLUDED.version,
          evaluation_config = EXCLUDED.evaluation_config,
+         certificate_access_enabled = EXCLUDED.certificate_access_enabled,
+         certificate_access_updated_at = EXCLUDED.certificate_access_updated_at,
+         certificate_access_updated_by = EXCLUDED.certificate_access_updated_by,
          updated_at = now()`,
       [
         'default',
@@ -487,6 +528,9 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
             roundName: 'Final Evaluation Round',
           },
         ),
+        db.meta.certificateAccessEnabled !== false,
+        db.meta.certificateAccessUpdatedAt ?? null,
+        db.meta.certificateAccessUpdatedBy ?? null,
       ],
     );
 

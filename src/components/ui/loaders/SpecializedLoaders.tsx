@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, ImageOff } from 'lucide-react';
-import { CircularLoader } from './Spinners.tsx';
+import { CubeLoader } from './CubeLoader.tsx';
 
 /**
  * Image wrapper with aspect-matched shimmer placeholder, smooth load transition,
@@ -296,7 +296,7 @@ export const CertificateLoader: React.FC<{
         <path d="M41.5 49l-1 5 3.5-1.5 3.5 1.5-1-5" stroke="var(--accent)" strokeWidth="1.3" />
       </svg>
       <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-        <CircularLoader size={14} className="theme-accent-text" />
+        <CubeLoader variant="compact" size={16} />
         <span>{label}</span>
       </div>
     </div>

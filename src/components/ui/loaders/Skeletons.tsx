@@ -31,7 +31,7 @@ export const SkeletonStatGrid: React.FC<{
   showProgress = false,
 }) => (
   <div
-    className={`grid ${columnsClass} gap-3.5 sm:gap-4`}
+    className={`grid ${columnsClass} gap-4 lg:gap-5`}
     aria-busy="true"
     aria-label="Loading summary statistics"
   >
@@ -39,13 +39,13 @@ export const SkeletonStatGrid: React.FC<{
       <div
         key={idx}
         aria-hidden="true"
-        className="rounded-[var(--radius-card)] dark-surface theme-surface p-5 sm:p-6 flex flex-col justify-between gap-3"
+        className="metric-card navy-card"
       >
         <div className="flex items-start justify-between gap-3">
           <Skeleton className="h-4 w-28" rounded="xs" />
-          <Skeleton className="w-10 h-10 shrink-0" rounded="sm" />
+          <Skeleton className="w-12 h-12 shrink-0" rounded="md" />
         </div>
-        <div className="space-y-2.5 pt-1">
+        <div className="space-y-2.5 pt-2">
           <Skeleton className="h-9 w-16" rounded="sm" />
           {showProgress ? (
             <Skeleton className="h-2.5 w-full" rounded="full" />
@@ -79,7 +79,7 @@ export const SkeletonCardGrid: React.FC<{
       <div
         key={idx}
         aria-hidden="true"
-        className="rounded-[var(--radius-card)] dark-surface theme-surface p-5 space-y-4"
+        className="rounded-[var(--radius-card)] navy-card p-5 space-y-4"
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -117,7 +117,7 @@ export const SkeletonTable: React.FC<{
 }> = ({ columns, rows = 6, label = 'Loading records' }) => (
   <div aria-busy="true" aria-label={label}>
     {/* Desktop Table Skeleton */}
-    <div className="hidden md:block table-shell dark-surface overflow-hidden">
+    <div className="hidden md:block table-shell overflow-hidden">
       <table className="w-full text-left border-collapse">
         <thead className="table-head">
           <tr>
@@ -148,7 +148,7 @@ export const SkeletonTable: React.FC<{
     {/* Mobile Card List Skeleton */}
     <div className="md:hidden space-y-3" aria-hidden="true">
       {Array.from({ length: Math.min(rows, 5) }).map((_, idx) => (
-        <div key={idx} className="rounded-[var(--radius-card)] dark-surface theme-surface p-4 space-y-3">
+        <div key={idx} className="rounded-[var(--radius-card)] navy-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <Skeleton className="h-4 w-24" rounded="xs" />
             <Skeleton className="h-5 w-16" rounded="full" />
@@ -176,7 +176,7 @@ export const SkeletonChartCard: React.FC<{
   <div
     aria-busy="true"
     aria-label="Loading analytics chart"
-    className={`rounded-[var(--radius-card)] dark-surface theme-surface p-5 sm:p-6 space-y-4 ${className}`}
+    className={`rounded-[var(--radius-card)] navy-card p-5 sm:p-6 space-y-4 ${className}`}
   >
     <div aria-hidden="true" className="space-y-1.5">
       <Skeleton className="h-5 w-44" rounded="xs" />

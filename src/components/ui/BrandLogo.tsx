@@ -47,7 +47,7 @@ const SIZE_MAP: Record<BrandLogoSize, SizeConfig> = {
   },
   nav: {
     imgClass: 'w-8 h-8 min-[400px]:w-10 min-[400px]:h-10 sm:w-11 sm:h-11 lg:w-[52px] lg:h-[52px]',
-    textClass: 'text-[17px] min-[400px]:text-[20px] sm:text-[23px] lg:text-[26px]',
+    textClass: 'text-[15px] min-[375px]:text-[17px] min-[400px]:text-[20px] sm:text-[23px] lg:text-[26px]',
     gapClass: 'gap-2 min-[400px]:gap-3 sm:gap-3.5',
     source: 'small',
     intrinsic: 128,

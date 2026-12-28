@@ -192,7 +192,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
               const f = e.dataTransfer.files?.[0];
               if (f) void handleFile(f);
             }}
-            className="flex flex-col items-center justify-center gap-3 p-8 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--border-default)] hover:border-[#D4A64E] theme-canvas-subtle text-center cursor-pointer transition-colors"
+            className="flex flex-col items-center justify-center gap-3 p-8 rounded-[var(--radius-lg)] border-2 border-dashed border-[var(--border-default)] hover:border-[var(--accent)] theme-canvas-subtle text-center cursor-pointer transition-colors"
           >
             <Upload className="w-8 h-8 theme-accent-text" aria-hidden="true" />
             <div>
@@ -242,7 +242,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
                 />
               </label>
               <Button size="sm" variant="ghost" disabled={submitting} onClick={resetFile}>
-                <Trash2 className="w-3.5 h-3.5 text-rose-400" aria-hidden="true" />
+                <Trash2 className="w-3.5 h-3.5 text-[var(--status-danger-text)]" aria-hidden="true" />
                 Remove
               </Button>
             </div>
@@ -277,7 +277,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
                 <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                   Valid Rooms
                 </p>
-                <p className="text-lg font-bold font-mono text-emerald-400 mt-0.5">
+                <p className="text-lg font-bold font-mono text-[var(--status-success-text)] mt-0.5">
                   {analysis.validCount}
                 </p>
               </div>
@@ -285,7 +285,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
                 <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                   Invalid Rooms
                 </p>
-                <p className="text-lg font-bold font-mono text-rose-400 mt-0.5">
+                <p className="text-lg font-bold font-mono text-[var(--status-danger-text)] mt-0.5">
                   {analysis.invalidCount}
                 </p>
               </div>
@@ -293,7 +293,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
                 <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
                   Duplicate Rooms
                 </p>
-                <p className="text-lg font-bold font-mono text-amber-300 mt-0.5">
+                <p className="text-lg font-bold font-mono text-[var(--status-warning-text)] mt-0.5">
                   {analysis.duplicateCount}
                 </p>
               </div>
@@ -347,7 +347,7 @@ export const RoomImportModal: React.FC<RoomImportModalProps> = ({
                     return (
                       <tr
                         key={raw.rowNumber}
-                        className={hasErr ? 'bg-rose-500/8' : 'hover:bg-[var(--bg-interactive-hover)]/30'}
+                        className={hasErr ? 'bg-[var(--status-danger-bg)]' : 'hover:bg-[var(--bg-interactive-hover)]/45'}
                       >
                         <td className="py-2 px-3 font-mono text-[var(--text-muted)]">
                           {raw.rowNumber}

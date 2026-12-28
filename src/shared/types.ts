@@ -296,6 +296,12 @@ export interface CertificateTemplateSettings {
   updatedAt: string;
 }
 
+export interface CertificateAccessState {
+  enabled: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface ExpoDatabase {
   config: ExpoConfig;
   users: User[];
@@ -314,5 +320,8 @@ export interface ExpoDatabase {
     adminClaimed: boolean;
     version: number;
     evaluationConfig?: EvaluationConfig;
+    certificateAccessEnabled?: boolean;
+    certificateAccessUpdatedAt?: string;
+    certificateAccessUpdatedBy?: string;
   };
 }

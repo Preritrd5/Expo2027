@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import brandLogo from '../../assets/branding/innovedge-logo-128.webp';
 import AuthBrandingPanel from './AuthBrandingPanel.tsx';
+import { WarmBackground } from '../ui/WarmBackground.tsx';
 import './AuthLayout.css';
 
 interface AuthLayoutProps {
@@ -24,7 +25,8 @@ export default function AuthLayout({
   return (
     <main className="auth-layout">
       <section className="auth-form-panel" aria-labelledby="auth-page-title">
-        <div className={`auth-form-container ${wide ? 'auth-form-wide' : ''}`}>
+        <WarmBackground variant="auth-left" />
+        <div className={`auth-form-container relative z-10 ${wide ? 'auth-form-wide' : ''}`}>
           {onBack && (
             <div className="auth-top-nav">
               <button type="button" onClick={onBack} className="auth-back-link">

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   EASE_REFINED,
+  SPRING_LIQUID,
   SPRING_SNAPPY,
   modalBackdrop,
   modalPanel,
@@ -19,7 +20,12 @@ import {
 import { generateQrDataUrl } from '../../lib/qrUtils.ts';
 import { BrandLogo } from './BrandLogo.tsx';
 import {
-  InlineSpinner,
+  LiquidRippleLayer,
+  type LiquidRippleVariant,
+  useLiquidRipple,
+} from './LiquidRipple.tsx';
+import {
+  CubeLoader,
   QRLoader,
   Skeleton,
   SuccessCheckmark,
@@ -52,19 +58,19 @@ export const BrandMark: React.FC<{
    BUTTON SYSTEM & SHARED CLASS TOKENS
    ========================================================================== */
 export const inputClass =
-  'w-full min-w-0 min-h-[50px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-4 py-2.5 text-base text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150';
+  'w-full min-w-0 min-h-[50px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-4 py-2.5 text-base text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const selectClass =
-  'min-h-[50px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150';
+  'min-h-[50px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const selectCompactClass =
-  'min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150';
+  'min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const buttonPrimary =
-  'inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] theme-accent-btn disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer';
+  'btn-primary inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer';
 
 export const buttonSecondary =
-  'inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] bg-[var(--btn-secondary-bg)] text-[var(--btn-secondary-text)] hover:bg-[var(--btn-secondary-hover)] border border-[var(--border-dark)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer';
+  'inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] solid-button disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer';
 
 export const buttonOutline =
   'inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] bg-transparent text-[var(--btn-outline-text)] hover:bg-[var(--btn-outline-hover-bg)] border border-[var(--btn-outline-border)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer';
@@ -73,7 +79,7 @@ export const buttonGhost =
   'inline-flex items-center justify-center gap-2 min-h-[42px] px-3.5 py-2 text-[15px] font-medium rounded-[var(--radius-button)] bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-interactive-hover)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer';
 
 export const buttonDanger =
-  'inline-flex items-center justify-center gap-2 min-h-[42px] px-3.5 py-2 text-[14px] font-semibold rounded-[var(--radius-button)] bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-hover)] border border-[var(--status-danger-border)] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer';
+  'inline-flex items-center justify-center gap-2 min-h-[42px] px-3.5 py-2 text-[14px] font-semibold rounded-[var(--radius-button)] bg-[#DC2626] text-[#FFFFFF] hover:bg-[#B91C1C] border border-[#EF4444] disabled:opacity-50 disabled:cursor-not-allowed transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'gold' | 'outline' | 'ghost' | 'danger' | 'success';
 export type ButtonSize = 'sm' | 'md' | 'lg' | 'icon';
@@ -87,17 +93,16 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const VARIANT_MAP: Record<ButtonVariant, string> = {
   primary: 'theme-accent-btn font-semibold',
-  secondary:
-    'bg-[var(--btn-secondary-bg)] text-[var(--btn-secondary-text)] hover:bg-[var(--btn-secondary-hover)] border border-[var(--border-dark)] font-semibold',
+  secondary: 'solid-button font-semibold',
   gold: 'theme-gold-btn font-semibold',
   outline:
-    'bg-transparent text-[var(--btn-outline-text)] hover:bg-[var(--btn-outline-hover-bg)] border border-[var(--btn-outline-border)] font-semibold',
+    'bg-transparent text-[var(--btn-outline-text)] hover:bg-[var(--btn-outline-hover-bg)] hover:-translate-y-0.5 border border-[var(--btn-outline-border)] font-semibold',
   ghost:
     'bg-transparent text-[var(--text-secondary)] hover:text-[var(--text-heading)] hover:bg-[var(--bg-interactive-hover)] font-medium',
   danger:
-    'bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-hover)] border border-[var(--status-danger-border)] font-semibold',
+    'bg-[#DC2626] text-[#FFFFFF] hover:bg-[#B91C1C] hover:-translate-y-0.5 border border-[#EF4444] font-semibold shadow-sm',
   success:
-    'bg-[var(--status-success-bg)] text-[var(--status-success-text)] hover:bg-[var(--status-success-hover)] border border-[var(--status-success-border)] font-semibold',
+    'bg-[#15803D] text-[#FFFFFF] hover:bg-[#166534] hover:-translate-y-0.5 border border-[#22C55E] font-semibold shadow-sm',
 };
 
 const SIZE_MAP: Record<ButtonSize, string> = {
@@ -116,19 +121,37 @@ export const Button: React.FC<ButtonProps> = ({
   className = '',
   children,
   type = 'button',
+  onPointerDown,
+  onKeyDown,
   ...rest
-}) => (
-  <button
-    type={type}
-    disabled={disabled || loading}
-    aria-busy={loading || undefined}
-    className={`inline-flex items-center justify-center rounded-[var(--radius-button)] transition-[background-color,border-color,color,transform,box-shadow,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.985] disabled:active:scale-100 disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_MAP[variant]} ${SIZE_MAP[size]} ${className}`}
-    {...rest}
-  >
-    {loading && (loadingIcon ?? <InlineSpinner />)}
-    {children}
-  </button>
-);
+}) => {
+  const isDisabled = Boolean(disabled || loading);
+  const rippleVariant: LiquidRippleVariant = size === 'icon' ? 'icon' : variant;
+  const { ripples, onPointerDown: triggerRipple, onKeyDown: triggerKeyRipple } =
+    useLiquidRipple(isDisabled);
+
+  return (
+    <button
+      type={type}
+      disabled={isDisabled}
+      aria-busy={loading || undefined}
+      onPointerDown={(e) => {
+        triggerRipple(e);
+        onPointerDown?.(e);
+      }}
+      onKeyDown={(e) => {
+        triggerKeyRipple(e);
+        onKeyDown?.(e);
+      }}
+      className={`inx-liquid-btn inline-flex items-center justify-center rounded-[var(--radius-button)] transition-[background-color,border-color,color,transform,box-shadow,opacity] duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.975] disabled:active:scale-100 disabled:translate-y-0 disabled:opacity-50 disabled:cursor-not-allowed ${VARIANT_MAP[variant]} ${SIZE_MAP[size]} ${className}`}
+      {...rest}
+    >
+      <LiquidRippleLayer ripples={ripples} variant={rippleVariant} />
+      {loading && (loadingIcon ?? <CubeLoader variant="compact" size={16} />)}
+      {children}
+    </button>
+  );
+};
 
 /* ==========================================================================
    STATUS BADGES, ALERTS, CARDS & PROGRESS
@@ -243,23 +266,39 @@ export const Alert: React.FC<{
 
 export const Card: React.FC<{
   padding?: 'none' | 'sm' | 'md' | 'lg';
+  variant?: 'card' | 'hero' | 'content' | 'decorative';
   interactive?: boolean;
   className?: string;
   children: React.ReactNode;
-}> = ({ padding = 'md', interactive = false, className = '', children }) => {
+}> = ({
+  padding = 'md',
+  variant = 'card',
+  interactive = false,
+  className = '',
+  children,
+}) => {
   const pad =
     padding === 'none'
       ? ''
       : padding === 'sm'
         ? 'p-4 sm:p-5'
         : padding === 'lg'
-          ? 'p-6 sm:p-8'
+          ? 'p-6 sm:p-7'
           : 'p-5 sm:p-6';
+
+  const variantClass =
+    variant === 'hero'
+      ? 'navy-card navy-hero'
+      : variant === 'content'
+        ? 'navy-content'
+        : variant === 'decorative'
+          ? 'surface-decorative'
+          : 'navy-card';
 
   return (
     <div
-      className={`dark-surface dark-card rounded-[var(--radius-card)] ${
-        interactive ? 'dark-card-interactive' : ''
+      className={`${variantClass} ${
+        interactive ? 'navy-interactive' : ''
       } ${pad} ${className}`}
     >
       {children}
@@ -280,11 +319,11 @@ export const ProgressBar: React.FC<{
       aria-valuenow={pct}
       aria-valuemin={0}
       aria-valuemax={100}
-      className="h-2.5 rounded-[var(--radius-full)] bg-[var(--bg-canvas-secondary)] overflow-hidden"
+      className="h-2.5 rounded-[var(--radius-full)] bg-[var(--border-subtle)] overflow-hidden"
     >
       <div
         className="h-full rounded-[var(--radius-full)] transition-[width] duration-300 ease-out"
-        style={{ width: `${pct}%`, backgroundColor: 'var(--accent-metallic)' }}
+        style={{ width: `${pct}%`, background: 'var(--accent-gold-gradient)' }}
       />
     </div>
   );
@@ -362,44 +401,54 @@ export const TabGroup: React.FC<{
   const reducedMotion = usePrefersReducedMotion();
 
   return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={`flex flex-wrap max-w-full items-center gap-1 p-1.5 rounded-[var(--radius-md)] bg-[rgba(15,23,42,0.88)] backdrop-blur-md border border-[rgba(147,197,253,0.18)] ${
-        fullWidth ? 'w-full' : 'w-fit'
-      }`}
-    >
-      {tabs.map((tab) => {
-        const active = tab.id === activeId;
-        return (
-          <button
-            key={tab.id}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onChange(tab.id)}
-            className={`relative shrink-0 ${
-              fullWidth ? (compact ? 'flex-1 min-w-[60px]' : 'flex-1 min-w-[76px]') : ''
-            } ${
-              compact ? 'min-h-[36px] px-2.5 py-1.5 text-xs sm:text-[13px]' : 'min-h-[42px] px-3.5 sm:px-4 py-2 text-sm sm:text-[15px]'
-            } rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap text-center ${
-              active
-                ? 'text-[#001D4D] font-bold'
-                : 'text-[#CBD5E1] font-medium hover:text-white'
-            }`}
-          >
-            {active && (
-              <motion.span
-                layoutId={`tab-pill-${groupId}`}
-                transition={reducedMotion ? { duration: 0 } : SPRING_SNAPPY}
-                className="absolute inset-0 rounded-[var(--radius-sm)] bg-[#FAD038] shadow-xs"
-                aria-hidden="true"
-              />
-            )}
-            <span className="relative z-10">{tab.label}</span>
-          </button>
-        );
-      })}
+    <div className={fullWidth && compact ? 'inx-tabgroup-compact-wrap' : 'w-fit max-w-full min-w-0'}>
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        className={`${
+          fullWidth && compact
+            ? 'inx-tabgroup-compact'
+            : `flex flex-wrap max-w-full items-center ${fullWidth ? 'w-full' : 'w-fit'}`
+        } gap-1 p-1.5 rounded-[var(--radius-md)] theme-canvas-subtle`}
+      >
+        {tabs.map((tab) => {
+          const active = tab.id === activeId;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(tab.id)}
+              className={`relative min-w-0 ${
+                fullWidth
+                  ? compact
+                    ? 'w-full'
+                    : 'flex-1 min-w-[96px]'
+                  : 'shrink-0'
+              } ${
+                compact
+                  ? 'min-h-[36px] px-2 py-1.5 text-xs sm:text-[13px]'
+                  : 'min-h-[42px] px-3.5 sm:px-4 py-2 text-sm sm:text-[15px]'
+              } rounded-[var(--radius-sm)] transition-colors duration-150 cursor-pointer whitespace-nowrap truncate text-center ${
+                active
+                  ? 'text-[#FFFFFF] font-bold'
+                  : 'text-[var(--text-secondary)] font-medium hover:text-[var(--text-heading)]'
+              }`}
+            >
+              {active && (
+                <motion.span
+                  layoutId={`tab-pill-${groupId}`}
+                  transition={reducedMotion ? { duration: 0 } : SPRING_LIQUID}
+                  className="absolute inset-0 rounded-[var(--radius-sm)] bg-gradient-to-br from-[#307BFF] to-[#1854E8] border border-[rgba(165,211,255,0.65)] shadow-[0_6px_16px_rgba(37,99,235,0.28),inset_0_1px_0_rgba(255,255,255,0.38)]"
+                  aria-hidden="true"
+                />
+              )}
+              <span className="relative z-10">{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -601,7 +650,7 @@ export const Modal: React.FC<{
             exit="exit"
             onClick={onClose}
             aria-hidden="true"
-            className="fixed inset-0 backdrop-blur-sm"
+            className="fixed inset-0"
             style={{ backgroundColor: 'var(--bg-backdrop)' }}
           />
           <motion.div
@@ -620,17 +669,17 @@ export const Modal: React.FC<{
             style={{ boxShadow: 'var(--shadow-lg)' }}
           >
             {!hideHeader && (
-              <div className="shrink-0 flex items-start justify-between gap-3 sm:gap-4 px-5 sm:px-7 py-4 sm:py-5 border-b border-[var(--border-subtle)]">
+              <div className="shrink-0 flex items-start justify-between gap-3 sm:gap-4 px-5 sm:px-7 py-4 sm:py-5 border-b border-[#32466A]">
                 <div className="min-w-0 flex-1">
                   {headerContent ? (
                     <div className="space-y-2.5">
                       {headerContent}
                       <div>
-                        <h3 id={titleId} className="type-section-title break-words">
+                        <h3 id={titleId} className="type-section-title text-[#FFFFFF] break-words">
                           {title}
                         </h3>
                         {subtitle && (
-                          <p id={descId} className="type-caption mt-1 break-words">
+                          <p id={descId} className="type-caption text-[#B0BDD1] mt-1 break-words">
                             {subtitle}
                           </p>
                         )}
@@ -638,11 +687,11 @@ export const Modal: React.FC<{
                     </div>
                   ) : (
                     <>
-                      <h3 id={titleId} className="type-section-title break-words">
+                      <h3 id={titleId} className="type-section-title text-[#FFFFFF] break-words">
                         {title}
                       </h3>
                       {subtitle && (
-                        <p id={descId} className="type-caption mt-1 break-words">
+                        <p id={descId} className="type-caption text-[#B0BDD1] mt-1 break-words">
                           {subtitle}
                         </p>
                       )}
@@ -653,7 +702,7 @@ export const Modal: React.FC<{
                   type="button"
                   onClick={onClose}
                   aria-label="Close dialog"
-                  className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] transition-colors cursor-pointer shrink-0"
+                  className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" aria-hidden="true" />
                 </button>
@@ -688,7 +737,7 @@ export const ConfirmDialog: React.FC<{
 }) => (
   <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-md">
     <div className="space-y-5">
-      <p className="type-body-sm text-[var(--text-secondary)]">{description}</p>
+      <p className="type-body-sm text-[#D0DDEE] leading-relaxed">{description}</p>
       <div className="flex flex-wrap justify-end gap-2.5">
         <Button variant="secondary" onClick={onClose} disabled={busy}>
           Cancel
@@ -730,13 +779,10 @@ export const Toast: React.FC<{
           exit="exit"
           style={{
             zIndex: 'var(--z-toast)',
-            boxShadow: 'var(--shadow-lg)',
-            backgroundColor: 'rgba(15, 25, 48, 0.94)',
-            backdropFilter: 'blur(16px)',
-            WebkitBackdropFilter: 'blur(16px)',
-            borderColor:
-              toast.type === 'success' ? 'rgba(110, 231, 183, 0.36)' : 'rgba(252, 165, 165, 0.36)',
-            color: '#F8FAFC',
+            boxShadow: 'var(--shadow-floating)',
+            backgroundColor: '#213454',
+            borderColor: toast.type === 'success' ? '#2A6F5E' : '#8A3948',
+            color: '#FFFFFF',
             bottom: 'max(1.25rem, env(safe-area-inset-bottom))',
           }}
           className="dark-surface fixed left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md flex items-center gap-3 px-4 py-3.5 rounded-[var(--radius-md)] border text-[15px]"
@@ -779,24 +825,26 @@ export const EmptyState: React.FC<{
   onAction?: () => void;
   icon?: React.ReactNode;
 }> = ({ title, description, actionLabel, onAction, icon }) => (
-  <div className="dark-surface empty-state">
+  <div className="empty-state">
     <svg
       aria-hidden="true"
       viewBox="0 0 800 220"
-      className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-36 opacity-20"
+      className="pointer-events-none absolute inset-x-0 bottom-0 w-full h-36 opacity-25"
       fill="none"
     >
-      <path d="M0 160 Q 220 90 460 155 T 800 120" stroke="#60A5FA" strokeWidth="1.2" />
-      <path d="M0 190 Q 300 130 560 185 T 800 155" stroke="#FAD038" strokeWidth="1" />
+      <path d="M0 160 Q 220 90 460 155 T 800 120" stroke="#85AEDB" strokeWidth="1.4" />
+      <path d="M0 190 Q 300 130 560 185 T 800 155" stroke="#FFD447" strokeWidth="1.1" />
     </svg>
     <div className="relative z-10 empty-state-icon" aria-hidden="true">
       {icon ?? <Info className="w-8 h-8" />}
     </div>
     <div className="relative z-10 space-y-2 max-w-2xl">
-      <h4 className="text-[22px] sm:text-[28px] font-bold text-white leading-tight">
+      <h4 className="text-[22px] sm:text-[26px] font-bold text-[var(--text-heading)] leading-tight">
         {title}
       </h4>
-      <p className="text-[16px] sm:text-[17px] leading-relaxed text-[#CBD5E1]">{description}</p>
+      <p className="text-[15.5px] sm:text-[16.5px] leading-relaxed text-[var(--text-secondary)]">
+        {description}
+      </p>
     </div>
     {actionLabel && onAction && (
       <div className="relative z-10 pt-2">

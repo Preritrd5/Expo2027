@@ -34,19 +34,74 @@ function isMemoryTestMode(): boolean {
 }
 
 export function cleanEnvValue(raw?: string): string {
-  let val = (raw ?? '').trim();
-  while (
-    val.length >= 2 &&
-    ((val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'")))
-  ) {
-    val = val.slice(1, -1).trim();
+  let val = (raw ?? '')
+    .trim()
+    .replace(/(?:\\r|\\n)+$/gi, '')
+    .trim();
+  while (val.length >= 2) {
+    if (
+      (val.startsWith('\\"') && val.endsWith('\\"')) ||
+      (val.startsWith("\\'") && val.endsWith("\\'"))
+    ) {
+      val = val.slice(2, -2).trim();
+      continue;
+    }
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1).trim();
+      continue;
+    }
+    break;
   }
+  val = val.replace(/^(?:Bearer|apikey)\s+/i, '').trim();
   return val;
 }
 
+function normalizeSupabaseUrl(raw: string): string {
+  const cleaned = cleanEnvValue(raw)
+    .replace(/\/+(auth|rest|storage|realtime)\/v1.*$/i, '')
+    .replace(/\/+$/, '');
+  return cleaned;
+}
+
 function isUsableSecretKey(val: string): boolean {
-  return Boolean(val) && !val.startsWith('sb_publishable_') && !val.startsWith('YOUR_');
+  return (
+    Boolean(val) &&
+    !val.startsWith('sb_publishable_') &&
+    !val.startsWith('YOUR_') &&
+    !val.includes('[') &&
+    !val.includes('YOUR_')
+  );
+}
+
+function classifyKeyFormat(val: string): string {
+  if (!val) return 'missing';
+  if (val.startsWith('sb_secret_')) return 'sb_secret';
+  if (val.startsWith('sb_publishable_')) return 'sb_publishable';
+  if (val.startsWith('eyJ')) return 'jwt';
+  return 'other';
+}
+
+export function getCandidateSecretKeys(): string[] {
+  const rawCandidates = [
+    process.env.SUPABASE_SECRET_KEY,
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_SERVICE_KEY,
+    process.env.VITE_SUPABASE_SECRET_KEY,
+  ];
+  const valid: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawCandidates) {
+    const cleaned = cleanEnvValue(raw);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    if (isUsableSecretKey(cleaned)) {
+      valid.push(cleaned);
+    }
+  }
+  return valid;
 }
 
 export function getSupabaseConfig(): {
@@ -55,11 +110,10 @@ export function getSupabaseConfig(): {
   secretKey: string;
   jwksUrl: string;
 } {
-  const url = (
-    cleanEnvValue(process.env.SUPABASE_URL) ||
-    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL) ||
-    cleanEnvValue(process.env.VITE_SUPABASE_URL)
-  ).replace(/\/+$/, '');
+  const url =
+    normalizeSupabaseUrl(process.env.SUPABASE_URL ?? '') ||
+    normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL ?? '') ||
+    normalizeSupabaseUrl(process.env.VITE_SUPABASE_URL ?? '');
 
   const publishableKey =
     cleanEnvValue(process.env.SUPABASE_PUBLISHABLE_KEY) ||
@@ -69,13 +123,11 @@ export function getSupabaseConfig(): {
     cleanEnvValue(process.env.VITE_SUPABASE_PUBLISHABLE_KEY) ||
     cleanEnvValue(process.env.VITE_SUPABASE_ANON_KEY);
 
-  const primarySecret = cleanEnvValue(process.env.SUPABASE_SECRET_KEY);
-  const serviceRoleSecret = cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
-  const secretKey = isUsableSecretKey(primarySecret)
-    ? primarySecret
-    : isUsableSecretKey(serviceRoleSecret)
-      ? serviceRoleSecret
-      : primarySecret || serviceRoleSecret;
+  const usableSecrets = getCandidateSecretKeys();
+  const primaryFallback =
+    cleanEnvValue(process.env.SUPABASE_SECRET_KEY) ||
+    cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const secretKey = usableSecrets[0] ?? primaryFallback;
 
   const jwksUrl =
     cleanEnvValue(process.env.SUPABASE_JWKS_URL) ||
@@ -101,23 +153,24 @@ function createStatelessAnonClient(): SupabaseClient {
   });
 }
 
-function createStatelessAdminClient(): SupabaseClient {
+function createStatelessAdminClient(overrideSecretKey?: string): SupabaseClient {
   const { url, secretKey } = getSupabaseConfig();
-  if (!url || !secretKey || secretKey.startsWith('YOUR_')) {
+  const chosenKey = overrideSecretKey ?? secretKey;
+  if (!url || !chosenKey || chosenKey.startsWith('YOUR_')) {
     throw new SupabaseAuthError(
       'Supabase server secret key is not configured on the server.',
       503,
       'supabase_secret_missing',
     );
   }
-  if (secretKey.startsWith('sb_publishable_')) {
+  if (chosenKey.startsWith('sb_publishable_')) {
     throw new SupabaseAuthError(
       'SUPABASE_SECRET_KEY is configured with a publishable key instead of a secret/service_role key.',
       503,
       'supabase_secret_invalid',
     );
   }
-  return createClient(url, secretKey, {
+  return createClient(url, chosenKey, {
     auth: {
       autoRefreshToken: false,
       persistSession: false,
@@ -364,11 +417,28 @@ export async function verifySupabaseJwt(token: string): Promise<SupabaseVerified
   return null;
 }
 
-function mapSupabaseAdminError(err: { message?: string; status?: number; code?: string }): SupabaseAuthError {
+function isSecretKeyRejection(err: { message?: string; status?: number }): boolean {
+  const msg = err.message || '';
+  return /invalid api key|jwt|apikey|not allowed/i.test(msg) || err.status === 401;
+}
+
+function mapSupabaseAdminError(
+  err: { message?: string; status?: number; code?: string },
+  diag?: { host?: string; keyFormat?: string },
+): SupabaseAuthError {
   const msg = err.message || 'Authentication service error.';
-  if (/invalid api key|jwt|apikey/i.test(msg) || err.status === 401) {
+  if (isSecretKeyRejection(err)) {
+    const hostSuffix = diag?.host ? ` for ${diag.host}` : '';
+    const detailSuffix = msg ? ` (${err.status ?? 'auth'}: ${msg})` : '';
+    console.error('[supabaseAuth admin auth rejection]', {
+      status: err.status ?? null,
+      code: err.code ?? null,
+      message: msg,
+      host: diag?.host ?? null,
+      keyFormat: diag?.keyFormat ?? null,
+    });
     return new SupabaseAuthError(
-      'Supabase server secret key is missing or unauthorized. Update SUPABASE_SECRET_KEY in server configuration.',
+      `Supabase server secret key is missing or unauthorized${detailSuffix}. Update SUPABASE_SECRET_KEY${hostSuffix} in server configuration.`,
       503,
       'supabase_secret_invalid',
     );
@@ -381,6 +451,47 @@ function mapSupabaseAdminError(err: { message?: string; status?: number; code?: 
     );
   }
   return new SupabaseAuthError(msg, err.status && err.status >= 400 ? err.status : 500, err.code);
+}
+
+type AdminResult<TData> =
+  | { data: TData; error: null }
+  | { data: { user: null }; error: { message?: string; status?: number; code?: string } }
+  | { data: null; error: { message?: string; status?: number; code?: string } };
+
+async function withAdminClientRetry<TData>(
+  fn: (admin: SupabaseClient) => Promise<AdminResult<TData>>,
+): Promise<TData> {
+  const { url } = getSupabaseConfig();
+  let host = '';
+  try {
+    host = url ? new URL(url).host : '';
+  } catch {
+    host = url;
+  }
+  const candidates = getCandidateSecretKeys();
+  if (candidates.length === 0) {
+    // Delegate to createStatelessAdminClient to raise specific missing vs publishable key error
+    createStatelessAdminClient();
+  }
+
+  let lastErr: { message?: string; status?: number; code?: string } | null = null;
+  let lastFormat = 'missing';
+  for (const key of candidates) {
+    lastFormat = classifyKeyFormat(key);
+    const admin = createStatelessAdminClient(key);
+    const res = await fn(admin);
+    if (!res.error) {
+      return res.data;
+    }
+    lastErr = res.error;
+    if (!isSecretKeyRejection(res.error)) {
+      throw mapSupabaseAdminError(res.error, { host, keyFormat: lastFormat });
+    }
+  }
+  throw mapSupabaseAdminError(
+    lastErr ?? { message: 'Could not complete Supabase admin request.' },
+    { host, keyFormat: lastFormat },
+  );
 }
 
 export async function provisionSupabaseAuthUser(params: {
@@ -413,16 +524,17 @@ export async function provisionSupabaseAuthUser(params: {
     return { authUserId, email };
   }
 
-  const admin = createStatelessAdminClient();
-  const { data, error } = await admin.auth.admin.createUser({
-    email,
-    password: params.password,
-    email_confirm: true,
-    user_metadata: { full_name: params.fullName },
-    app_metadata: { app_user_id: params.appUserId },
-  });
-  if (error || !data.user) {
-    throw mapSupabaseAdminError(error ?? { message: 'Could not create Supabase Auth user.' });
+  const data = await withAdminClientRetry((admin) =>
+    admin.auth.admin.createUser({
+      email,
+      password: params.password,
+      email_confirm: true,
+      user_metadata: { full_name: params.fullName },
+      app_metadata: { app_user_id: params.appUserId },
+    }),
+  );
+  if (!data.user) {
+    throw new SupabaseAuthError('Could not create Supabase Auth user.', 500);
   }
   return {
     authUserId: data.user.id,
@@ -448,8 +560,7 @@ export async function deleteSupabaseAuthUser(authUserId: string): Promise<void> 
   }
 
   try {
-    const admin = createStatelessAdminClient();
-    await admin.auth.admin.deleteUser(authUserId);
+    await withAdminClientRetry((admin) => admin.auth.admin.deleteUser(authUserId));
   } catch {
     // best-effort rollback
   }
@@ -468,14 +579,12 @@ export async function updateSupabaseUserPassword(
     return;
   }
 
-  const admin = createStatelessAdminClient();
-  const { error } = await admin.auth.admin.updateUserById(authUserId, {
-    password: newPassword,
-    email_confirm: true,
-  });
-  if (error) {
-    throw mapSupabaseAdminError(error);
-  }
+  await withAdminClientRetry((admin) =>
+    admin.auth.admin.updateUserById(authUserId, {
+      password: newPassword,
+      email_confirm: true,
+    }),
+  );
 }
 
 export async function signInWithSupabasePassword(

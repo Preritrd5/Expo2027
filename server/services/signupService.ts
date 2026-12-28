@@ -227,22 +227,29 @@ export async function migrateLegacyUserToSupabase(
     user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
     await saveDb();
   } catch (err) {
-    if (err instanceof SupabaseAuthError && err.status === 409) {
+    if (
+      err instanceof SupabaseAuthError &&
+      (err.status === 409 ||
+        err.code === 'supabase_secret_invalid' ||
+        err.code === 'supabase_secret_missing')
+    ) {
       const verified = await signInWithSupabasePassword(user.email, plainPassword).catch(() => null);
-      if (!verified) {
+      if (verified) {
+        await signOutSupabaseSession({
+          accessToken: verified.accessToken,
+          authUserId: verified.authUserId,
+          scope: 'local',
+        });
+        user.authUserId = verified.authUserId;
+        user.authProvider = 'supabase';
+        user.migratedToSupabaseAt = new Date().toISOString();
+        user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
+        await saveDb();
+        return;
+      }
+      if (err.status === 409) {
         throw new AuthWorkflowError('Invalid email or password.', 401);
       }
-      await signOutSupabaseSession({
-        accessToken: verified.accessToken,
-        authUserId: verified.authUserId,
-        scope: 'local',
-      });
-      user.authUserId = verified.authUserId;
-      user.authProvider = 'supabase';
-      user.migratedToSupabaseAt = new Date().toISOString();
-      user.passwordHash = SUPABASE_AUTH_SENTINEL_HASH;
-      await saveDb();
-      return;
     }
     if (err instanceof SupabaseAuthError) {
       throw new AuthWorkflowError(err.message, err.status);

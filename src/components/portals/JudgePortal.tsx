@@ -302,8 +302,11 @@ export const JudgePortal: React.FC<{
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <Skeleton className="h-32" />
+      <div className="space-y-6" aria-busy="true" aria-label="Loading assigned projects">
+        <div className="navy-card rounded-[var(--radius-card)] p-5 sm:p-6 space-y-3">
+          <Skeleton className="h-6 w-64 max-w-full" rounded="sm" />
+          <Skeleton className="h-4 w-96 max-w-full" rounded="xs" />
+        </div>
         <SkeletonStatGrid count={4} />
         <SkeletonCardGrid count={4} columnsClass="grid-cols-1 md:grid-cols-2" />
       </div>
@@ -409,54 +412,54 @@ export const JudgePortal: React.FC<{
 
           {/* 5 Operational KPI Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-            <Card className="h-full flex flex-col justify-between gap-2">
+            <Card padding="none" className="metric-card !min-h-[146px]">
               <p className="type-overline">Assigned Rooms</p>
-              <div className="mt-auto space-y-1">
-                <p className="text-3xl font-bold font-mono text-[var(--text-heading)] tabular-nums">
+              <div className="mt-auto pt-3 space-y-1">
+                <p className="text-3xl font-extrabold font-mono text-[#FFFFFF] tabular-nums">
                   <AnimatedNumber value={roomOptions.length} />
                 </p>
-                <p className="text-xs text-[var(--text-muted)] truncate">
+                <p className="text-sm text-[#B0BDD1] truncate">
                   {roomOptions.length > 0 ? roomOptions.join(', ') : 'None assigned'}
                 </p>
               </div>
             </Card>
-            <Card className="h-full flex flex-col justify-between gap-2">
+            <Card padding="none" className="metric-card !min-h-[146px]">
               <p className="type-overline">Assigned Teams</p>
-              <div className="mt-auto space-y-1">
-                <p className="text-3xl font-bold font-mono text-[var(--text-heading)] tabular-nums">
+              <div className="mt-auto pt-3 space-y-1">
+                <p className="text-3xl font-extrabold font-mono text-[#FFFFFF] tabular-nums">
                   <AnimatedNumber value={teams.length} />
                 </p>
-                <p className="text-xs text-[var(--text-muted)]">
+                <p className="text-sm text-[#B0BDD1]">
                   Auto-synced from room allocation
                 </p>
               </div>
             </Card>
-            <Card className="h-full flex flex-col justify-between gap-2">
+            <Card padding="none" className="metric-card !min-h-[146px]">
               <p className="type-overline">Completed Evaluations</p>
-              <div className="mt-auto space-y-1">
-                <p className="text-3xl font-bold font-mono text-emerald-400 tabular-nums">
+              <div className="mt-auto pt-3 space-y-1">
+                <p className="text-3xl font-extrabold font-mono text-[var(--status-success-text)] tabular-nums">
                   <AnimatedNumber value={completedTeams.length} />
                 </p>
-                <p className="text-xs text-[var(--text-muted)]">
+                <p className="text-sm text-[#B0BDD1]">
                   Official locked submissions
                 </p>
               </div>
             </Card>
-            <Card className="h-full flex flex-col justify-between gap-2">
+            <Card padding="none" className="metric-card !min-h-[146px]">
               <p className="type-overline">Pending Evaluations</p>
-              <div className="mt-auto space-y-1">
-                <p className="text-3xl font-bold font-mono text-amber-300 tabular-nums">
+              <div className="mt-auto pt-3 space-y-1">
+                <p className="text-3xl font-extrabold font-mono text-[var(--status-warning-text)] tabular-nums">
                   <AnimatedNumber value={pendingTeams.length} />
                 </p>
-                <p className="text-xs text-[var(--text-muted)]">
+                <p className="text-sm text-[#B0BDD1]">
                   {draftTeams.length} saved as draft
                 </p>
               </div>
             </Card>
-            <Card className="sm:col-span-2 lg:col-span-1 h-full flex flex-col justify-between gap-2">
+            <Card padding="none" className="sm:col-span-2 lg:col-span-1 metric-card !min-h-[146px]">
               <p className="type-overline">Progress</p>
-              <div className="mt-auto space-y-2">
-                <p className="text-3xl font-bold font-mono theme-accent-text tabular-nums">
+              <div className="mt-auto pt-3 space-y-2">
+                <p className="text-3xl font-extrabold font-mono text-[#FFD447] tabular-nums">
                   {progressPct}%
                 </p>
                 <ProgressBar value={completedTeams.length} max={Math.max(1, teams.length)} />
@@ -556,7 +559,7 @@ export const JudgePortal: React.FC<{
                   <button
                     type="button"
                     onClick={() => navigateTab('evaluate', nextToEvaluate.id)}
-                    className="w-full p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[#D4A64E]/40 hover:border-[#D4A64E] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                    className="solid-button w-full p-3.5 rounded-[var(--radius-sm)] text-left flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div>
                       <p className="text-sm font-semibold text-[var(--text-heading)]">
@@ -575,7 +578,7 @@ export const JudgePortal: React.FC<{
                 <button
                   type="button"
                   onClick={() => navigateTab('drafts')}
-                  className="w-full p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] hover:border-[var(--border-strong)] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  className="glass-button w-full p-3.5 rounded-[var(--radius-sm)] text-left flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div>
                     <p className="text-sm font-semibold text-[var(--text-heading)]">
@@ -591,7 +594,7 @@ export const JudgePortal: React.FC<{
                 <button
                   type="button"
                   onClick={() => navigateTab('completed')}
-                  className="w-full p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] hover:border-[var(--border-strong)] text-left flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  className="glass-button w-full p-3.5 rounded-[var(--radius-sm)] text-left flex items-center justify-between gap-3 cursor-pointer"
                 >
                   <div>
                     <p className="text-sm font-semibold text-[var(--text-heading)]">
@@ -601,7 +604,7 @@ export const JudgePortal: React.FC<{
                       Inspect locked marks and submission timestamps
                     </p>
                   </div>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                  <CheckCircle2 className="w-4 h-4 text-[var(--status-success-text)] shrink-0" aria-hidden="true" />
                 </button>
               </div>
             </Card>
@@ -694,7 +697,7 @@ export const JudgePortal: React.FC<{
                       </div>
                     </div>
                     {t.evaluation?.reopenedReason && (
-                      <p className="text-xs text-amber-300 mt-2">
+                      <p className="text-xs text-[var(--status-warning-text)] mt-2">
                         Reopened by Admin: {t.evaluation.reopenedReason}
                       </p>
                     )}
@@ -704,7 +707,7 @@ export const JudgePortal: React.FC<{
                         size="sm"
                         onClick={() => setDeleteDraftTeam(t)}
                       >
-                        <Trash2 className="w-4 h-4 text-rose-400" aria-hidden="true" />
+                        <Trash2 className="w-4 h-4 text-[var(--status-danger-text)]" aria-hidden="true" />
                         Delete Draft
                       </Button>
                       <Button
@@ -798,7 +801,7 @@ export const JudgePortal: React.FC<{
           ) : (
             <Card padding="none">
               <div className="overflow-x-auto">
-                <table className="w-full text-[15px] min-w-[780px]">
+                <table className="w-full text-base min-w-[780px]">
                   <thead className="table-head">
                     <tr className="text-left">
                       <th className="py-4 px-5 font-semibold">Team</th>

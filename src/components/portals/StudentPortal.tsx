@@ -14,6 +14,7 @@ import {
   GraduationCap,
   KeyRound,
   Layers,
+  Lock,
   MapPin,
   Maximize2,
   QrCode,
@@ -22,7 +23,8 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { apiFetch } from '../../lib/api.ts';
+import { apiFetch, ApiError } from '../../lib/api.ts';
+import { subscribePortalSync } from '../../lib/portalSync.ts';
 import { generateQrDataUrl, triggerBlobDownload } from '../../lib/qrUtils.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import type { CertificateTemplateSettings, Room, Team, TeamMember } from '../../shared/types.ts';
@@ -39,7 +41,7 @@ import {
 } from '../ui/Primitives.tsx';
 import {
   BatchProgressPanel,
-  CertificateLoader,
+  CubeLoader,
   Skeleton,
   SkeletonCardGrid,
   SkeletonStatGrid,
@@ -59,6 +61,7 @@ interface StudentMeResponse {
   student: TeamMember | null;
   team: (Team & { leaderName: string; room: Room | null }) | null;
   members: TeamMember[];
+  certificateAccessEnabled?: boolean;
   certificateSettings: CertificateTemplateSettings | null;
 }
 
@@ -151,7 +154,28 @@ export const StudentPortal: React.FC<{
     };
   }, [load]);
 
-  usePortalFocusSync(() => void load({ silent: true }), !editOpen && !saving);
+  usePortalFocusSync(() => void load({ silent: true }), !editOpen && !saving, 2_000);
+
+  useEffect(() => {
+    const unsubscribe = subscribePortalSync((ev) => {
+      if (ev.type === 'certificate_access_updated' && !editOpenRef.current) {
+        void load({ silent: true });
+      }
+    });
+    const pollTimer = window.setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        !editOpenRef.current &&
+        !saving
+      ) {
+        void load({ silent: true });
+      }
+    }, 10_000);
+    return () => {
+      unsubscribe();
+      window.clearInterval(pollTimer);
+    };
+  }, [load, saving]);
 
   const openEditModal = () => {
     if (!data?.team) return;
@@ -274,14 +298,34 @@ export const StudentPortal: React.FC<{
   };
 
   const handleDownloadMemberCertificate = async (member: TeamMember) => {
-    if (!data?.team || !data.certificateSettings || certBusyId || certZipBusy) return;
+    if (
+      !data?.team ||
+      data.certificateAccessEnabled === false ||
+      !data.certificateSettings ||
+      certBusyId ||
+      certZipBusy
+    ) {
+      return;
+    }
     setCertBusyId(member.id);
     setCertError(null);
     try {
+      const authorized = await apiFetch<{
+        team: Team;
+        member: TeamMember;
+        settings: CertificateTemplateSettings;
+      }>(`/api/student/certificates/${encodeURIComponent(member.id)}/download`);
       const { downloadStudentCertificatePdf } = await import('../../lib/pdfUtils.ts');
-      await downloadStudentCertificatePdf(member, data.team, data.certificateSettings);
-      onToast('success', `Certificate PDF generated for ${member.fullName}.`);
+      await downloadStudentCertificatePdf(
+        authorized.member,
+        authorized.team,
+        authorized.settings,
+      );
+      onToast('success', `Certificate PDF generated for ${authorized.member.fullName}.`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        void load({ silent: true });
+      }
       const msg = err instanceof Error ? err.message : 'Failed to generate certificate PDF.';
       setCertError(msg);
       onToast('error', msg);
@@ -291,18 +335,37 @@ export const StudentPortal: React.FC<{
   };
 
   const handleDownloadAllCertificates = async () => {
-    if (!data?.team || !data.certificateSettings || certZipBusy || certBusyId) return;
+    if (
+      !data?.team ||
+      data.certificateAccessEnabled === false ||
+      !data.certificateSettings ||
+      certZipBusy ||
+      certBusyId
+    ) {
+      return;
+    }
     setCertZipBusy(true);
     setCertError(null);
     try {
+      const authorized = await apiFetch<{
+        team: Team;
+        members: TeamMember[];
+        settings: CertificateTemplateSettings;
+      }>('/api/student/certificates/archive/bundle');
       const { downloadTeamCertificatesZip } = await import('../../lib/pdfUtils.ts');
       await downloadTeamCertificatesZip(
-        [{ ...data.team, members: data.members }],
-        data.certificateSettings,
+        [{ ...authorized.team, members: authorized.members }],
+        authorized.settings,
         setCertZipProgress,
       );
-      onToast('success', `Downloaded certificates ZIP for ${data.members.length} participant(s).`);
+      onToast(
+        'success',
+        `Downloaded certificates ZIP for ${authorized.members.length} participant(s).`,
+      );
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403) {
+        void load({ silent: true });
+      }
       const msg = err instanceof Error ? err.message : 'Could not build certificate archive.';
       setCertError(msg);
       onToast('error', msg);
@@ -443,7 +506,10 @@ export const StudentPortal: React.FC<{
   const presentCount = members.filter((m) => m.present).length;
   const pendingCount = Math.max(0, members.length - presentCount);
   const attendancePct = calcAttendancePercentage(presentCount, members.length);
-  const certificateAvailable = Boolean(team.certificateApproved && certificateSettings);
+  const certificateAccessEnabled = data.certificateAccessEnabled !== false;
+  const certificateAvailable = Boolean(
+    certificateAccessEnabled && team.certificateApproved && certificateSettings,
+  );
 
   return (
     <div className="space-y-7">
@@ -472,34 +538,34 @@ export const StudentPortal: React.FC<{
 
       {/* 02. Overview Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-        <Card padding="sm" className="h-full flex flex-col justify-between gap-1.5">
-          <p className="type-caption">Team</p>
-          <div className="mt-auto space-y-1">
-            <p className="text-base font-bold text-[var(--text-heading)] truncate">{team.teamName}</p>
+        <Card padding="none" className="metric-card !min-h-[146px]">
+          <p className="type-overline">Team</p>
+          <div className="mt-auto pt-3 space-y-1">
+            <p className="text-base font-bold text-[#FFFFFF] truncate">{team.teamName}</p>
             <p className="type-mono-id theme-accent-text font-semibold">{team.teamCode}</p>
           </div>
         </Card>
 
-        <Card padding="sm" className="h-full flex flex-col justify-between gap-1.5">
-          <p className="type-caption">Total Participants</p>
-          <div className="mt-auto space-y-1">
-            <p className="type-stat text-2xl sm:text-3xl">{members.length}</p>
-            <p className="text-sm text-[var(--text-muted)] tabular-nums">
+        <Card padding="none" className="metric-card !min-h-[146px]">
+          <p className="type-overline">Total Participants</p>
+          <div className="mt-auto pt-3 space-y-1">
+            <p className="type-stat text-2xl sm:text-3xl text-[#FFFFFF]">{members.length}</p>
+            <p className="text-sm text-[#B0BDD1] tabular-nums">
               1 Leader · {Math.max(0, members.length - 1)} Member(s)
             </p>
           </div>
         </Card>
 
-        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
-          <p className="type-caption">Assigned Room</p>
-          <div className="mt-auto space-y-1.5">
+        <Card padding="none" className="metric-card !min-h-[146px]">
+          <p className="type-overline">Assigned Room</p>
+          <div className="mt-auto pt-3 space-y-1.5">
             {team.roomNo ? (
               <>
                 <Badge variant="accent" className="font-mono">
                   <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
                   Room {team.roomNo}
                 </Badge>
-                <p className="text-sm text-[var(--text-muted)] truncate">
+                <p className="text-sm text-[#B0BDD1] truncate">
                   {team.room ? `${team.room.building} · ${team.room.floor}` : 'Room Assigned'}
                 </p>
               </>
@@ -509,32 +575,44 @@ export const StudentPortal: React.FC<{
                   <Clock className="w-3.5 h-3.5" aria-hidden="true" />
                   Room Pending
                 </Badge>
-                <p className="text-sm text-[var(--text-muted)]">Awaiting allocation</p>
+                <p className="text-sm text-[#B0BDD1]">Awaiting allocation</p>
               </>
             )}
           </div>
         </Card>
 
-        <Card padding="sm" className="h-full flex flex-col justify-between gap-2">
-          <p className="type-caption">Attendance Progress</p>
-          <div className="mt-auto space-y-1">
-            <p className="type-stat text-2xl">{attendancePct}%</p>
-            <p className="text-sm text-[var(--text-muted)] tabular-nums">
+        <Card padding="none" className="metric-card !min-h-[146px]">
+          <p className="type-overline">Attendance Progress</p>
+          <div className="mt-auto pt-3 space-y-1">
+            <p className="type-stat text-2xl sm:text-3xl text-[#FFFFFF]">{attendancePct}%</p>
+            <p className="text-sm text-[#B0BDD1] tabular-nums">
               {presentCount} present · {pendingCount} pending
             </p>
           </div>
         </Card>
 
-        <Card padding="sm" className="sm:col-span-2 lg:col-span-1 h-full flex flex-col justify-between gap-2">
-          <p className="type-caption">Certificates</p>
-          <div className="mt-auto space-y-1.5">
-            <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
-              <Award className="w-3.5 h-3.5" aria-hidden="true" />
-              {certificateAvailable ? 'Released' : 'Awaiting Release'}
-            </Badge>
-            <p className="text-sm text-[var(--text-muted)]">
-              {certificateAvailable ? 'Ready to download' : 'Pending admin approval'}
-            </p>
+        <Card padding="none" className="sm:col-span-2 lg:col-span-1 metric-card !min-h-[146px]">
+          <p className="type-overline">Certificates</p>
+          <div className="mt-auto pt-3 space-y-1.5">
+            {!certificateAccessEnabled ? (
+              <>
+                <Badge variant="neutral">
+                  <Lock className="w-3.5 h-3.5 text-[#FFD447]" aria-hidden="true" />
+                  Locked
+                </Badge>
+                <p className="text-sm text-[#B0BDD1]">Downloads paused by admin</p>
+              </>
+            ) : (
+              <>
+                <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+                  <Award className="w-3.5 h-3.5" aria-hidden="true" />
+                  {certificateAvailable ? 'Released' : 'Awaiting Release'}
+                </Badge>
+                <p className="text-sm text-[#B0BDD1]">
+                  {certificateAvailable ? 'Ready to download' : 'Pending admin approval'}
+                </p>
+              </>
+            )}
           </div>
         </Card>
       </div>
@@ -735,8 +813,8 @@ export const StudentPortal: React.FC<{
                   </Badge>
                 </div>
 
-                {/* High-contrast white QR canvas even inside dark card */}
-                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[#071633]/65 border border-[var(--border-subtle)] p-4 gap-2">
+                {/* High-contrast white QR canvas inside solid navy card */}
+                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] p-4 gap-2">
                   <div className="p-2 rounded-[var(--radius-xs)] bg-white">
                     <QRImage
                       value={m.qrToken}
@@ -874,79 +952,115 @@ export const StudentPortal: React.FC<{
             <h2 className="type-section-title">Certificates</h2>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
-              {certificateAvailable ? 'Released' : 'Awaiting Release'}
-            </Badge>
-            {certificateAvailable && certificateSettings && (
-              <Button
-                size="sm"
-                variant="primary"
-                loading={certZipBusy}
-                disabled={certZipBusy || Boolean(certBusyId)}
-                onClick={() => void handleDownloadAllCertificates()}
-              >
-                <Archive className="w-4 h-4" aria-hidden="true" />
-                {certZipBusy
-                  ? 'Packing ZIP...'
-                  : `Download All (${members.length})`}
-              </Button>
+            {!certificateAccessEnabled ? (
+              <Badge variant="neutral">
+                <Lock className="w-3.5 h-3.5 text-[#FFD447]" aria-hidden="true" />
+                Locked
+              </Badge>
+            ) : (
+              <>
+                <Badge variant={certificateAvailable ? 'success' : 'neutral'}>
+                  {certificateAvailable ? 'Released' : 'Awaiting Release'}
+                </Badge>
+                {certificateAvailable && certificateSettings && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={certZipBusy}
+                    loadingIcon={<CubeLoader variant="compact" size={15} />}
+                    disabled={certZipBusy || Boolean(certBusyId)}
+                    onClick={() => void handleDownloadAllCertificates()}
+                  >
+                    <Archive className="w-4 h-4" aria-hidden="true" />
+                    {certZipBusy
+                      ? 'Preparing download...'
+                      : `Download All (${members.length})`}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>
 
-        {certZipProgress && (
-          <BatchProgressPanel
-            stage={certZipProgress.stage}
-            completed={certZipProgress.completed}
-            total={certZipProgress.total}
-            percent={certZipProgress.percent}
-          />
-        )}
-
-        {certError && <Alert variant="error">{certError}</Alert>}
-
-        {certificateAvailable && certificateSettings ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {members.map((m) => {
-              const busyThis = certBusyId === m.id;
-              return (
-                <div
-                  key={m.id}
-                  className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
-                      {m.fullName}
-                    </p>
-                    <p className="type-mono-id text-[var(--text-muted)]">
-                      {m.studentCode} · {m.isLeader ? 'Leader' : 'Member'}
-                    </p>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={busyThis}
-                    loadingIcon={<CertificateLoader variant="inline" label="" />}
-                    disabled={Boolean(certBusyId) || certZipBusy}
-                    onClick={() => void handleDownloadMemberCertificate(m)}
-                  >
-                    {!busyThis && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
-                    {busyThis ? 'Generating...' : 'PDF'}
-                  </Button>
-                </div>
-              );
-            })}
+        {!certificateAccessEnabled ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-[var(--radius-md)] bg-[#142442] border border-[#344B73] py-10 px-6 text-center flex flex-col items-center justify-center gap-3.5"
+          >
+            <div
+              aria-hidden="true"
+              className="w-14 h-14 rounded-2xl bg-[#263858] border border-[#3B5480] text-[#FFD447] flex items-center justify-center shadow-[0_6px_16px_rgba(10,20,40,0.28)]"
+            >
+              <Lock className="w-7 h-7" />
+            </div>
+            <div className="space-y-1.5 max-w-md">
+              <h3 className="text-lg font-bold text-[#FFFFFF]">
+                Certificate downloads are paused
+              </h3>
+              <p className="text-sm text-[#B0BDD1] leading-relaxed">
+                Your administrator has temporarily disabled certificate downloads. Please check back
+                later.
+              </p>
+            </div>
           </div>
         ) : (
-          <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] py-8 px-6 text-center space-y-1.5">
-            <p className="text-sm font-medium text-[var(--text-heading)]">
-              Certificates awaiting administrative release
-            </p>
-            <p className="type-caption max-w-md mx-auto">
-              Once an Administrator approves <span className="font-medium">{team.teamName}</span>,
-              individual participation certificates for every registered team member will unlock here.
-            </p>
-          </div>
+          <>
+            {certZipProgress && (
+              <BatchProgressPanel
+                stage={certZipProgress.stage}
+                completed={certZipProgress.completed}
+                total={certZipProgress.total}
+                percent={certZipProgress.percent}
+              />
+            )}
+
+            {certError && <Alert variant="error">{certError}</Alert>}
+
+            {certificateAvailable && certificateSettings ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {members.map((m) => {
+                  const busyThis = certBusyId === m.id;
+                  return (
+                    <div
+                      key={m.id}
+                      className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                          {m.fullName}
+                        </p>
+                        <p className="type-mono-id text-[var(--text-muted)]">
+                          {m.studentCode} · {m.isLeader ? 'Leader' : 'Member'}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={busyThis}
+                        loadingIcon={<CubeLoader variant="compact" size={15} />}
+                        disabled={Boolean(certBusyId) || certZipBusy}
+                        onClick={() => void handleDownloadMemberCertificate(m)}
+                      >
+                        {!busyThis && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
+                        {busyThis ? 'Generating certificate...' : 'PDF'}
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] py-8 px-6 text-center space-y-1.5">
+                <p className="text-sm font-medium text-[var(--text-heading)]">
+                  Certificates awaiting administrative release
+                </p>
+                <p className="type-caption max-w-md mx-auto">
+                  Once an Administrator approves <span className="font-medium">{team.teamName}</span>,
+                  individual participation certificates for every registered team member will unlock here.
+                </p>
+              </div>
+            )}
+          </>
         )}
       </Card>
 

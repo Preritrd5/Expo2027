@@ -6,20 +6,27 @@ import {
   Download,
   FileText,
   Image as ImageIcon,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Square,
   Trash2,
   Users,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
+import { broadcastPortalSync } from '../../../lib/portalSync.ts';
 import {
   downloadStudentCertificatePdf,
   downloadTeamCertificatesZip,
   type CertificateZipProgress,
 } from '../../../lib/pdfUtils.ts';
-import type { CertificateSignatory, CertificateTemplateSettings } from '../../../shared/types.ts';
+import type {
+  CertificateAccessState,
+  CertificateSignatory,
+  CertificateTemplateSettings,
+} from '../../../shared/types.ts';
 import {
   Alert,
   Badge,
@@ -32,10 +39,10 @@ import {
   inputClass,
   selectClass,
 } from '../../ui/Primitives.tsx';
+import { LiquidRippleLayer, useLiquidRipple } from '../../ui/LiquidRipple.tsx';
 import {
   BatchProgressPanel,
-  CertificateLoader,
-  InlineSpinner,
+  CubeLoader,
   SkeletonCardGrid,
   SkeletonStatGrid,
 } from '../../ui/loaders/index.ts';
@@ -60,6 +67,11 @@ export const AdminCertificates: React.FC<{
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [savedSettings, setSavedSettings] = useState<CertificateTemplateSettings | null>(null);
   const [settings, setSettings] = useState<CertificateTemplateSettings | null>(null);
+  const [certificateAccess, setCertificateAccess] = useState<CertificateAccessState>({
+    enabled: true,
+  });
+  const [accessToggleBusy, setAccessToggleBusy] = useState(false);
+  const [disableAccessConfirmOpen, setDisableAccessConfirmOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -82,6 +94,7 @@ export const AdminCertificates: React.FC<{
   const [leaderPdfTeamId, setLeaderPdfTeamId] = useState<string | null>(null);
   const [togglingCertId, setTogglingCertId] = useState<string | null>(null);
   const [assetError, setAssetError] = useState<string | null>(null);
+  const accessToggleRipple = useLiquidRipple(accessToggleBusy);
 
   const controllerRef = useRef<AbortController | null>(null);
   const onToastRef = useRef(onToast);
@@ -96,7 +109,10 @@ export const AdminCertificates: React.FC<{
     try {
       const [tRes, cRes] = await Promise.all([
         apiFetch<{ teams: AdminTeam[] }>('/api/admin/teams', { signal: controller.signal }),
-        apiFetch<{ settings: CertificateTemplateSettings }>('/api/admin/certificate-settings', {
+        apiFetch<{
+          settings: CertificateTemplateSettings;
+          certificateAccess?: CertificateAccessState;
+        }>('/api/admin/certificate-settings', {
           signal: controller.signal,
         }),
       ]);
@@ -104,6 +120,9 @@ export const AdminCertificates: React.FC<{
         setTeams(tRes.teams);
         setSavedSettings(cRes.settings);
         setSettings(cRes.settings);
+        if (cRes.certificateAccess) {
+          setCertificateAccess(cRes.certificateAccess);
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -387,6 +406,48 @@ export const AdminCertificates: React.FC<{
     });
   };
 
+  const commitCertificateAccess = async (nextEnabled: boolean) => {
+    if (accessToggleBusy) return;
+    setAccessToggleBusy(true);
+    try {
+      const res = await apiFetch<{ certificateAccess: CertificateAccessState }>(
+        '/api/admin/certificate-access',
+        {
+          method: 'POST',
+          body: JSON.stringify({ enabled: nextEnabled }),
+        },
+      );
+      setCertificateAccess(res.certificateAccess);
+      setDisableAccessConfirmOpen(false);
+      broadcastPortalSync({
+        type: 'certificate_access_updated',
+        enabled: res.certificateAccess.enabled,
+        at: Date.now(),
+      });
+      onToast(
+        'success',
+        res.certificateAccess.enabled
+          ? 'Student certificate access enabled. Released certificates are downloadable again.'
+          : 'Student certificate access disabled. Existing certificates remain preserved.',
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to update student certificate access.';
+      onToast('error', msg);
+    } finally {
+      setAccessToggleBusy(false);
+    }
+  };
+
+  const handleToggleCertificateAccessClick = () => {
+    if (accessToggleBusy) return;
+    if (certificateAccess.enabled) {
+      setDisableAccessConfirmOpen(true);
+    } else {
+      void commitCertificateAccess(true);
+    }
+  };
+
   if (loading || !settings) {
     return (
       <div className="space-y-6" aria-busy="true" aria-label="Loading certificates">
@@ -426,25 +487,25 @@ export const AdminCertificates: React.FC<{
               size="sm"
               variant="secondary"
               loading={samplePdfBusy}
-              loadingIcon={<CertificateLoader variant="inline" label="" />}
+              loadingIcon={<CubeLoader variant="compact" size={15} />}
               disabled={teams.length === 0 || samplePdfBusy}
               onClick={() => void handlePreviewSamplePdf()}
             >
               {!samplePdfBusy && <FileText className="w-3.5 h-3.5" aria-hidden="true" />}
-              {samplePdfBusy ? 'Generating PDF...' : 'Sample PDF'}
+              {samplePdfBusy ? 'Generating certificate...' : 'Sample PDF'}
             </Button>
             <Button
               size="sm"
               variant="primary"
               loading={zipBusy}
-              loadingIcon={<CertificateLoader variant="inline" label="" />}
+              loadingIcon={<CubeLoader variant="compact" size={15} />}
               disabled={approvedTeams.length === 0 || zipBusy}
               onClick={() => void handleDownloadZip()}
             >
               {!zipBusy && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
               {zipBusy
                 ? zipProgress?.stage === 'compressing'
-                  ? `Compressing ${zipProgress.percent}%`
+                  ? `Preparing download (${zipProgress.percent}%)`
                   : `Generating (${zipProgress?.completed ?? 0}/${zipProgress?.total ?? 0})`
                 : selectedApprovedCount > 0
                   ? `Download Selected ZIP (${selectedApprovedCount})`
@@ -467,8 +528,110 @@ export const AdminCertificates: React.FC<{
         />
       )}
 
+      {/* Student Certificate Access Control Panel */}
+      <div
+        role="region"
+        aria-label="Student Certificate Access control"
+        className="navy-card rounded-[var(--radius-card)] p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border border-[var(--border-default)]"
+      >
+        <div className="flex items-start gap-4 min-w-0">
+          <span aria-hidden="true" className="navy-icon">
+            {certificateAccess.enabled ? (
+              <ShieldCheck className="w-5 h-5" />
+            ) : (
+              <Lock className="w-5 h-5" />
+            )}
+          </span>
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h3 className="text-base sm:text-lg font-bold text-[#FFFFFF]">
+                Student Certificate Access
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                  certificateAccess.enabled
+                    ? 'bg-[#163C38] text-[#6EE7B7] border-[#2A6F5E]'
+                    : 'bg-[#334155] text-[#CBD5E1] border-[#475569]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    certificateAccess.enabled ? 'bg-[#34D399]' : 'bg-[#94A3B8]'
+                  }`}
+                />
+                {certificateAccess.enabled ? 'Enabled' : 'Disabled'}
+              </span>
+            </div>
+            <p className="text-sm text-[#B0BDD1]">
+              Controls PDF and ZIP downloads for all students.
+            </p>
+            <p className="text-xs text-[#B0BDD1]">
+              Existing certificates, release statuses, and student records remain preserved.
+              {certificateAccess.updatedAt && (
+                <span className="ml-1.5 font-mono opacity-85">
+                  · Updated {new Date(certificateAccess.updatedAt).toLocaleString()}
+                </span>
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between sm:justify-end gap-3.5 shrink-0 pt-2 lg:pt-0 border-t lg:border-t-0 border-[var(--border-subtle)]">
+          <div className="text-left lg:text-right">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[#B0BDD1]">
+              Current Access
+            </p>
+            <p
+              className={`text-sm font-bold ${
+                certificateAccess.enabled ? 'text-[#6EE7B7]' : 'text-[#CBD5E1]'
+              }`}
+            >
+              {certificateAccess.enabled ? 'ON · Downloads Active' : 'OFF · Downloads Paused'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={certificateAccess.enabled}
+            aria-label="Toggle Student Certificate Access"
+            disabled={accessToggleBusy}
+            onClick={handleToggleCertificateAccessClick}
+            onPointerDown={accessToggleRipple.onPointerDown}
+            onKeyDown={accessToggleRipple.onKeyDown}
+            className={`inx-liquid-btn relative inline-flex items-center h-9 w-[68px] shrink-0 rounded-full border transition-colors duration-200 cursor-pointer active:scale-[0.97] focus:outline-none focus:ring-2 focus:ring-[#2563EB] disabled:opacity-60 disabled:cursor-not-allowed ${
+              certificateAccess.enabled
+                ? 'bg-[#16865B] border-[#22C55E]'
+                : 'bg-[#475569] border-[#64748B]'
+            }`}
+          >
+            <LiquidRippleLayer ripples={accessToggleRipple.ripples} variant="success" />
+            <span className="sr-only">
+              {certificateAccess.enabled
+                ? 'Disable student certificate access'
+                : 'Enable student certificate access'}
+            </span>
+            <span
+              aria-hidden="true"
+              className={`inx-switch-knob inline-flex items-center justify-center w-7 h-7 rounded-full bg-[#FFFFFF] text-[#142442] text-[10px] font-extrabold shadow-sm ${
+                certificateAccess.enabled ? 'translate-x-[34px]' : 'translate-x-[3px]'
+              }`}
+            >
+              {accessToggleBusy ? (
+                <CubeLoader variant="compact" size={12} />
+              ) : certificateAccess.enabled ? (
+                'ON'
+              ) : (
+                'OFF'
+              )}
+            </span>
+          </button>
+        </div>
+      </div>
+
       {/* Certificate KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Total Teams"
           value={teams.length}
@@ -646,10 +809,10 @@ export const AdminCertificates: React.FC<{
                   return (
                     <div
                       key={t.id}
-                      className={`dark-surface p-4 rounded-[var(--radius-md)] border transition-colors flex flex-col justify-between gap-3 ${
+                      className={`navy-card p-4 rounded-[var(--radius-md)] border transition-colors flex flex-col justify-between gap-3 ${
                         t.certificateApproved
-                          ? 'bg-[rgba(23,37,68,0.92)] border-[#FAD038]/65 shadow-[var(--shadow-card)]'
-                          : 'theme-surface border-[var(--border-dark)]'
+                          ? 'border-[rgba(255,212,71,0.58)] shadow-[var(--shadow-card)]'
+                          : 'border-[var(--border-default)]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -688,7 +851,7 @@ export const AdminCertificates: React.FC<{
                           className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-interactive)] cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           {togglingCertId === t.id ? (
-                            <InlineSpinner size={14} />
+                            <CubeLoader variant="compact" size={14} />
                           ) : t.certificateApproved ? (
                             <CheckSquare className="w-4 h-4 theme-accent-text" aria-hidden="true" />
                           ) : (
@@ -724,7 +887,7 @@ export const AdminCertificates: React.FC<{
                               className="inline-flex items-center gap-1 text-xs theme-accent-text hover:underline cursor-pointer disabled:opacity-60"
                             >
                               {leaderPdfTeamId === t.id ? (
-                                <CertificateLoader variant="inline" label="Generating..." />
+                                <CubeLoader variant="compact" size={13} label="Generating certificate..." />
                               ) : (
                                 <>
                                   <Download className="w-3 h-3" aria-hidden="true" />
@@ -1057,6 +1220,17 @@ export const AdminCertificates: React.FC<{
             : `This will withhold certificate access in the Student Portal for ${selectedTeams.length} selected team(s) (${selectedStudentsCount} student(s)).`
         }
         confirmLabel={bulkAction === 'release' ? 'Release Certificates' : 'Withhold Certificates'}
+      />
+
+      {/* Disable Global Student Certificate Access Confirmation */}
+      <ConfirmDialog
+        open={disableAccessConfirmOpen}
+        onClose={() => !accessToggleBusy && setDisableAccessConfirmOpen(false)}
+        onConfirm={() => void commitCertificateAccess(false)}
+        busy={accessToggleBusy}
+        title="Disable Student Certificate Access?"
+        description="This will immediately pause individual PDF and bulk ZIP downloads across the Student Portal. Existing released certificates, certificate IDs, evaluations, and student records remain preserved."
+        confirmLabel="Disable Access"
       />
     </div>
   );

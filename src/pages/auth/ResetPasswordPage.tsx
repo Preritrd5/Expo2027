@@ -9,7 +9,7 @@ import {
   validatePassword,
 } from '../../components/auth/authValidation.ts';
 import { navigate } from '../../lib/router.tsx';
-import { CircularLoader } from '../../components/ui/loaders/index.ts';
+import { CubeLoader } from '../../components/ui/loaders/index.ts';
 
 export default function ResetPasswordPage() {
   const token = useMemo(
@@ -95,10 +95,7 @@ export default function ResetPasswordPage() {
       backLabel="Back to Sign In"
     >
       {checking ? (
-        <div className="py-10 flex flex-col items-center justify-center gap-3 text-[#3d5070]">
-          <CircularLoader size={24} className="text-[#003080]" />
-          <p className="text-sm font-medium m-0">Verifying reset link…</p>
-        </div>
+        <CubeLoader variant="section" size={68} message="Preparing sign-in..." />
       ) : done ? (
         <div className="space-y-4">
           <div className="auth-alert auth-alert-info" role="status">

@@ -399,8 +399,10 @@ test('Unified Supabase Native Auth: eligibility gating, atomic rollback, legacy 
   }
 });
 
-test('Supabase config strips accidental quotes from deployment env vars and falls back to SUPABASE_SERVICE_ROLE_KEY', async () => {
-  const { cleanEnvValue, getSupabaseConfig } = await import('../server/services/supabaseAuth.ts');
+test('Supabase config strips accidental quotes, Bearer prefix, and URL suffixes from deployment env vars', async () => {
+  const { cleanEnvValue, getCandidateSecretKeys, getSupabaseConfig } = await import(
+    '../server/services/supabaseAuth.ts'
+  );
   const prevUrl = process.env.SUPABASE_URL;
   const prevPub = process.env.SUPABASE_PUBLISHABLE_KEY;
   const prevSec = process.env.SUPABASE_SECRET_KEY;
@@ -409,17 +411,19 @@ test('Supabase config strips accidental quotes from deployment env vars and fall
   try {
     assert.equal(cleanEnvValue(' "sb_secret_abc123" '), 'sb_secret_abc123');
     assert.equal(cleanEnvValue(" 'sb_publishable_xyz' "), 'sb_publishable_xyz');
+    assert.equal(cleanEnvValue('\\"Bearer sb_secret_trimmed\\"\\n'), 'sb_secret_trimmed');
 
-    process.env.SUPABASE_URL = '"https://demo.supabase.co/"';
+    process.env.SUPABASE_URL = '"https://demo.supabase.co/auth/v1/"';
     process.env.SUPABASE_PUBLISHABLE_KEY = '"sb_publishable_testkey"';
     process.env.SUPABASE_SECRET_KEY = '"sb_publishable_wrong"';
-    process.env.SUPABASE_SERVICE_ROLE_KEY = "'sb_secret_fallbackkey'";
+    process.env.SUPABASE_SERVICE_ROLE_KEY = "'Bearer sb_secret_fallbackkey'";
 
     const cfg = getSupabaseConfig();
     assert.equal(cfg.url, 'https://demo.supabase.co');
     assert.equal(cfg.publishableKey, 'sb_publishable_testkey');
     assert.equal(cfg.secretKey, 'sb_secret_fallbackkey');
     assert.equal(cfg.jwksUrl, 'https://demo.supabase.co/auth/v1/.well-known/jwks.json');
+    assert.deepEqual(getCandidateSecretKeys(), ['sb_secret_fallbackkey']);
   } finally {
     if (prevUrl !== undefined) process.env.SUPABASE_URL = prevUrl;
     else delete process.env.SUPABASE_URL;

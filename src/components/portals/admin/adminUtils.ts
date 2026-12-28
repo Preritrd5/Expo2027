@@ -215,6 +215,7 @@ export interface VolunteerItem {
   section: string;
   className: string;
   isActive: boolean;
+  checkInCount?: number;
   accountStatus?: UserAccountStatus;
   createdAt: string;
 }

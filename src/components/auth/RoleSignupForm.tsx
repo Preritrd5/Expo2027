@@ -221,7 +221,7 @@ export default function RoleSignupForm({ config }: { config: RoleSignupConfig })
           error={shouldShowError('confirmPassword')}
         />
 
-        <AuthSubmitButton loading={busy} disabled={busy} loadingText="Creating account...">
+        <AuthSubmitButton loading={busy} disabled={busy} loadingText="Creating your account...">
           Create Account
         </AuthSubmitButton>
 

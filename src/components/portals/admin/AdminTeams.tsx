@@ -548,6 +548,7 @@ export const AdminTeams: React.FC<{
       <AdminPageHeader
         title="Teams & QR Passes"
         description="Manage registered project teams, student rosters, spreadsheet imports, and individual QR passes."
+        stackedActions
         badge={<Badge variant="accent" className="font-mono">{teams.length} Teams</Badge>}
         actions={
           <>
@@ -595,7 +596,7 @@ export const AdminTeams: React.FC<{
       />
 
       {/* Compact Stats Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div className="metrics-grid">
         <AdminStatCard
           label="Registered Teams"
           value={teams.length}
@@ -704,7 +705,7 @@ export const AdminTeams: React.FC<{
         <>
           {/* Desktop Table */}
           <div className="hidden md:block table-shell overflow-x-auto">
-            <table className="w-full text-[15px] text-left min-w-[920px]">
+            <table className="w-full text-base text-left min-w-[920px]">
               <thead className="table-head">
                 <tr>
                   <th className="px-5 py-4 font-semibold">Team</th>
@@ -832,7 +833,7 @@ export const AdminTeams: React.FC<{
             {paginated.map((t) => (
               <div
                 key={t.id}
-                className="rounded-[var(--radius-md)] theme-surface p-4 space-y-3"
+                className="rounded-[var(--radius-card)] navy-card p-4 sm:p-5 space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">

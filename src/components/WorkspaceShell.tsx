@@ -42,9 +42,12 @@ import {
   SearchInput,
   Toast,
 } from './ui/Primitives.tsx';
+import { WarmBackground } from './ui/WarmBackground.tsx';
+import { LiquidRippleLayer, useLiquidRipple } from './ui/LiquidRipple.tsx';
+import { LiquidSidebarIndicator } from './ui/LiquidSidebarIndicator.tsx';
 import {
+  CubeLoader,
   SuspenseProgressBridge,
-  WorkspaceInitFallback,
 } from './ui/loaders/index.ts';
 import {
   DURATION,
@@ -217,9 +220,17 @@ export const WorkspaceShell: React.FC = () => {
   );
 
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuRipple = useLiquidRipple();
+  const sidebarCollapseRipple = useLiquidRipple();
+  const accountTriggerRipple = useLiquidRipple();
   const drawerTriggerRef = useRef<HTMLButtonElement | null>(null);
   const drawerCloseRef = useRef<HTMLButtonElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const desktopNavRef = useRef<HTMLElement | null>(null);
+  const mobileNavRef = useRef<HTMLElement | null>(null);
+  const desktopItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const mobileItemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   useNoIndexMeta(user?.role === 'admin');
 
@@ -286,7 +297,11 @@ export const WorkspaceShell: React.FC = () => {
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setAccountOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setAccountOpen(false);
+        accountTriggerRef.current?.focus();
+      }
     };
     window.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
@@ -407,7 +422,7 @@ export const WorkspaceShell: React.FC = () => {
   });
 
   const renderSidebarContent = (scope: 'desktop' | 'mobile', collapsed: boolean) => (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full min-h-0">
       {/* Brand Block */}
       <div
         className={`h-[84px] flex items-center border-b border-white/15 shrink-0 ${
@@ -428,7 +443,7 @@ export const WorkspaceShell: React.FC = () => {
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label="Close navigation menu"
-            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#CBD5E1] hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -438,29 +453,47 @@ export const WorkspaceShell: React.FC = () => {
       {/* Navigation Group */}
       <div className={`flex-1 min-h-0 overflow-y-auto py-4 ${collapsed ? 'px-3' : 'px-3.5 sm:px-4'}`}>
         {!collapsed && (
-          <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#94A3B8]">
+          <p className="px-3 mb-2.5 text-[12px] font-bold uppercase tracking-[0.12em] text-[#B0BDD1]">
             Navigation
           </p>
         )}
-        <nav aria-label={`${portalLabel} navigation`} className="space-y-2">
+        <nav
+          ref={scope === 'desktop' ? desktopNavRef : mobileNavRef}
+          aria-label={`${portalLabel} navigation`}
+          className="sidebar-nav-stage space-y-2"
+        >
+          <LiquidSidebarIndicator
+            containerRef={scope === 'desktop' ? desktopNavRef : mobileNavRef}
+            itemRefs={scope === 'desktop' ? desktopItemRefs : mobileItemRefs}
+            activeId={activeNavId}
+            layoutVersion={`${scope}-${collapsed ? 'c' : 'e'}-${roleNavItems.length}-${scope === 'mobile' && drawerOpen ? 'open' : 'closed'}`}
+            particleCount={scope === 'mobile' ? 6 : 8}
+            filterId={scope === 'desktop' ? 'sidebar-goo-desktop' : 'sidebar-goo-mobile'}
+          />
           {roleNavItems.map((item) => {
             const Icon = item.icon;
             const active = activeNavId === item.id;
+            const map = scope === 'desktop' ? desktopItemRefs.current : mobileItemRefs.current;
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  if (el) map.set(item.id, el);
+                  else map.delete(item.id);
+                }}
                 type="button"
                 title={collapsed ? item.label : undefined}
                 aria-label={collapsed ? item.label : undefined}
                 aria-current={active ? 'page' : undefined}
+                data-active={active ? 'true' : undefined}
                 onClick={() => handleNavSelect(item.id)}
                 className={`sidebar-link ${
                   collapsed ? 'justify-center px-2' : ''
                 }`}
               >
                 <Icon
-                  className={`w-[22px] h-[22px] shrink-0 transition-colors ${
-                    active ? 'text-white' : 'text-[#CBD5E1]'
+                  className={`w-[21px] h-[21px] shrink-0 transition-colors ${
+                    active ? 'text-[#FFFFFF]' : 'text-[#B0BDD1]'
                   }`}
                   aria-hidden="true"
                 />
@@ -471,8 +504,8 @@ export const WorkspaceShell: React.FC = () => {
         </nav>
       </div>
 
-      {/* Account & Outlined Gold Sign Out Footer */}
-      <div className="p-4 border-t border-white/15 space-y-3 shrink-0">
+      {/* Account & Sign Out Footer */}
+      <div className="p-4 border-t border-[#32466A] space-y-3 shrink-0">
         <div
           className={`sidebar-profile flex items-center ${
             collapsed ? 'justify-center p-2' : 'gap-3'
@@ -481,16 +514,16 @@ export const WorkspaceShell: React.FC = () => {
           <span
             aria-hidden="true"
             title={`${user.fullName} (${user.email})`}
-            className="w-10 h-10 rounded-[10px] bg-[#FAD038] text-[#001D4D] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
+            className="w-10 h-10 rounded-[10px] bg-[#FFD447] text-[#142442] border border-[#EAC035] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
           >
             {userInitials}
           </span>
           {!collapsed && (
             <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-semibold text-white truncate">
+              <p className="text-[15px] font-semibold text-[#FFFFFF] truncate">
                 {user.fullName}
               </p>
-              <p className="text-[13px] text-[#94A3B8] truncate">
+              <p className="text-[13px] text-[#B0BDD1] truncate">
                 {ROLE_LABELS[user.role]} · {user.email}
               </p>
             </div>
@@ -514,14 +547,13 @@ export const WorkspaceShell: React.FC = () => {
 
   return (
     <div className="portal-layout" data-collapsed={sidebarCollapsed ? 'true' : 'false'}>
-      {/* Desktop Floating Curved Charcoal Sidebar (Stationary inside 100dvh shell) */}
-      <div className="hidden lg:block min-w-0 h-full min-h-0">
-        <aside className="app-sidebar dark-surface">
-          {renderSidebarContent('desktop', sidebarCollapsed)}
-        </aside>
-      </div>
+      <WarmBackground variant="portal" />
+      {/* Desktop Floating Curved Navy Sidebar (Grid Col 1, Stationary inside 100dvh shell) */}
+      <aside className="app-sidebar navy-sidebar dark-surface">
+        {renderSidebarContent('desktop', sidebarCollapsed)}
+      </aside>
 
-      {/* Mobile Navigation Drawer (Rounded exposed corners) */}
+      {/* Mobile Navigation Drawer */}
       <AnimatePresence>
         {drawerOpen && (
           <div
@@ -537,7 +569,7 @@ export const WorkspaceShell: React.FC = () => {
               animate="visible"
               exit="exit"
               onClick={() => setDrawerOpen(false)}
-              className="fixed inset-0 backdrop-blur-xs"
+              className="fixed inset-0"
               style={{ backgroundColor: 'var(--bg-backdrop)' }}
             />
             <motion.aside
@@ -545,7 +577,7 @@ export const WorkspaceShell: React.FC = () => {
               initial="hidden"
               animate="visible"
               exit="exit"
-              className="relative z-10 w-[288px] max-w-[86vw] dark-surface bg-gradient-to-b from-[rgba(15,23,42,0.94)] to-[rgba(7,38,99,0.94)] backdrop-blur-xl border-r border-white/15 rounded-r-[32px] h-[100dvh] overflow-y-auto shadow-[var(--shadow-floating)]"
+              className="relative z-10 w-[288px] max-w-[86vw] navy-sidebar dark-surface rounded-r-[32px] h-[100dvh] overflow-y-auto shadow-[var(--shadow-floating)]"
               style={{
                 paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
               }}
@@ -560,28 +592,34 @@ export const WorkspaceShell: React.FC = () => {
       <div className="portal-main">
         {/* Floating Horizontal Capsule Portal Navbar (Stationary top flex-shrink: 0) */}
         <header
-          className="shrink-0 relative"
+          className="shrink-0 relative px-0"
           style={{ zIndex: 'var(--z-sticky)' }}
         >
-          <div className="app-navbar dark-surface">
+          <div className="app-navbar slate-navbar dark-surface">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <button
                 ref={drawerTriggerRef}
                 type="button"
                 onClick={() => setDrawerOpen(true)}
+                onPointerDown={mobileMenuRipple.onPointerDown}
+                onKeyDown={mobileMenuRipple.onKeyDown}
                 aria-label="Open navigation menu"
-                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-white/10 border border-white/15 text-white hover:bg-white/20 cursor-pointer shrink-0"
+                className="inx-liquid-btn lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-[#4E5668] border border-[#5E677C] text-white hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,border-color,transform] duration-150 cursor-pointer shrink-0"
               >
+                <LiquidRippleLayer ripples={mobileMenuRipple.ripples} variant="icon" />
                 <Menu className="w-5 h-5" aria-hidden="true" />
               </button>
 
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed((c) => !c)}
+                onPointerDown={sidebarCollapseRipple.onPointerDown}
+                onKeyDown={sidebarCollapseRipple.onKeyDown}
                 aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
                 title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-                className="hidden lg:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full bg-white/10 border border-white/15 text-[#CBD5E1] hover:text-[#FAD038] hover:bg-white/20 transition-colors cursor-pointer shrink-0"
+                className="inx-liquid-btn hidden lg:inline-flex min-w-[44px] min-h-[44px] items-center justify-center rounded-full bg-[#4E5668] border border-[#5E677C] text-[#E2EAF4] hover:text-[#FFD447] hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,color,transform] duration-150 cursor-pointer shrink-0"
               >
+                <LiquidRippleLayer ripples={sidebarCollapseRipple.ripples} variant="icon" />
                 {sidebarCollapsed ? (
                   <PanelLeftOpen className="w-5 h-5" aria-hidden="true" />
                 ) : (
@@ -590,16 +628,16 @@ export const WorkspaceShell: React.FC = () => {
               </button>
 
               <div className="min-w-0 flex items-center gap-2">
-                <span className="hidden sm:inline text-sm font-semibold text-[#FAD038] shrink-0">
+                <span className="hidden sm:inline text-sm font-semibold text-[#FFD447] shrink-0">
                   {portalLabel}
                 </span>
                 <span
-                  className="hidden sm:inline text-sm text-[#94A3B8] shrink-0"
+                  className="hidden sm:inline text-sm text-[#B0BDD1] shrink-0"
                   aria-hidden="true"
                 >
                   /
                 </span>
-                <h1 className="text-[15px] sm:text-xl font-bold text-white truncate">
+                <h1 className="text-[15px] sm:text-xl font-bold text-[#FFFFFF] truncate">
                   {activeNavLabel}
                 </h1>
               </div>
@@ -607,26 +645,30 @@ export const WorkspaceShell: React.FC = () => {
 
             <div className="flex items-center gap-2 sm:gap-3 shrink-0">
 
-              <div className="relative" ref={accountMenuRef}>
+              <div className="relative shrink-0" ref={accountMenuRef}>
                 <button
+                  ref={accountTriggerRef}
                   type="button"
                   onClick={() => setAccountOpen((v) => !v)}
+                  onPointerDown={accountTriggerRipple.onPointerDown}
+                  onKeyDown={accountTriggerRipple.onKeyDown}
                   aria-expanded={accountOpen}
                   aria-haspopup="menu"
                   aria-label={`Account menu for ${user.fullName}`}
-                  className="min-h-[40px] sm:min-h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-white/15 bg-white/10 hover:bg-white/18 hover:border-[#FAD038]/60 transition-colors cursor-pointer"
+                  className="inx-liquid-btn h-[40px] sm:h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-[#5E677C] bg-[#4E5668] hover:bg-[#5A6378] hover:border-[#FFD447] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 cursor-pointer"
                 >
+                  <LiquidRippleLayer ripples={accountTriggerRipple.ripples} variant="icon" />
                   <span
                     aria-hidden="true"
-                    className="w-8 h-8 rounded-full bg-[#FAD038] text-[#001D4D] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
+                    className="w-8 h-8 rounded-full bg-[#FFD447] text-[#142442] border border-[#EAC035] flex items-center justify-center font-mono text-xs font-extrabold shrink-0"
                   >
                     {userInitials}
                   </span>
-                  <span className="hidden xl:block text-[15px] font-semibold text-white max-w-[150px] truncate">
+                  <span className="hidden xl:block text-[15px] font-semibold text-[#FFFFFF] max-w-[150px] truncate">
                     {user.fullName}
                   </span>
                   <ChevronDown
-                    className={`w-4 h-4 text-[#CBD5E1] transition-transform duration-150 ${
+                    className={`w-4 h-4 text-[#E2EAF4] transition-transform duration-150 ${
                       accountOpen ? 'rotate-180' : ''
                     }`}
                     aria-hidden="true"
@@ -642,17 +684,16 @@ export const WorkspaceShell: React.FC = () => {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={reducedMotion ? undefined : { opacity: 0, y: 4, scale: 0.98 }}
                       transition={{ duration: DURATION.instant, ease: EASE_STANDARD }}
-                      className="dark-surface absolute right-0 mt-3 w-72 rounded-[20px] bg-[rgba(12,20,38,0.95)] backdrop-blur-xl border border-white/15 p-4 space-y-3.5 z-50"
-                      style={{ boxShadow: 'var(--shadow-floating)' }}
+                      className="dark-surface account-dropdown space-y-3.5"
                     >
-                      <div className="pb-3 border-b border-white/15 space-y-1">
+                      <div className="pb-3 border-b border-[#32466A] space-y-1">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="text-[15px] font-semibold text-white truncate">
+                          <p className="text-[15px] font-semibold text-[#FFFFFF] truncate">
                             {user.fullName}
                           </p>
                           <Badge variant="accent">{ROLE_LABELS[user.role]}</Badge>
                         </div>
-                        <p className="text-sm text-[#94A3B8] truncate">{user.email}</p>
+                        <p className="text-sm text-[#B0BDD1] truncate">{user.email}</p>
                       </div>
 
                       <Button
@@ -676,7 +717,7 @@ export const WorkspaceShell: React.FC = () => {
         </header>
 
         <div ref={scrollContainerRef} className="portal-scroll-area">
-          <main className="portal-content max-w-[1600px] w-full mx-auto admin-container px-1 sm:px-2 lg:px-4 pt-1 pb-2">
+          <main className="portal-content w-full mx-auto admin-container">
             {user.isDemo && user.role !== 'admin' && (
               <Alert variant="warning">
                 Demo session active ({ROLE_LABELS[user.role]}) — showing shared workspace preview.
@@ -694,7 +735,20 @@ export const WorkspaceShell: React.FC = () => {
                   <Suspense
                     fallback={
                       <SuspenseProgressBridge
-                        fallback={<WorkspaceInitFallback label="Loading admin module..." />}
+                        fallback={
+                          <CubeLoader
+                            variant="section"
+                            message={
+                              adminTab === 'certificates'
+                                ? 'Loading certificates...'
+                                : adminTab === 'judges'
+                                  ? 'Preparing evaluations...'
+                                  : adminTab === 'teams'
+                                    ? 'Fetching team details...'
+                                    : 'Loading dashboard...'
+                            }
+                          />
+                        }
                       />
                     }
                   >
@@ -713,7 +767,18 @@ export const WorkspaceShell: React.FC = () => {
                 <Suspense
                   fallback={
                     <SuspenseProgressBridge
-                      fallback={<WorkspaceInitFallback label="Loading your workspace..." />}
+                      fallback={
+                        <CubeLoader
+                          variant="section"
+                          message={
+                            user.role === 'student'
+                              ? 'Fetching team details...'
+                              : user.role === 'judge'
+                                ? 'Loading assigned projects...'
+                                : 'Loading dashboard...'
+                          }
+                        />
+                      }
                     />
                   }
                 >

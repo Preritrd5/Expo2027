@@ -23,6 +23,13 @@ export const SPRING_SOFT: Transition = {
   mass: 0.9,
 };
 
+export const SPRING_LIQUID: Transition = {
+  type: 'spring',
+  stiffness: 280,
+  damping: 25,
+  mass: 0.8,
+};
+
 /* ==========================================================================
    DURATION & STAGGER HIERARCHY
    ========================================================================== */

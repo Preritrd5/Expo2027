@@ -127,10 +127,15 @@ function InnovnexusApp() {
   }, [user, loading, pathname]);
 
   if (loading && (DASHBOARD_ROUTES.has(pathname) || AUTH_ROUTES.has(pathname))) {
+    const initLabel = AUTH_ROUTES.has(pathname)
+      ? pathname.includes('/signup')
+        ? 'Creating your account...'
+        : 'Preparing sign-in...'
+      : 'Loading dashboard...';
     return (
       <>
         <TopProgressBar />
-        <WorkspaceInitFallback label="Verifying session..." />
+        <WorkspaceInitFallback label={initLabel} />
       </>
     );
   }
@@ -145,7 +150,7 @@ function InnovnexusApp() {
         <Suspense
           fallback={
             <SuspenseProgressBridge
-              fallback={<WorkspaceInitFallback label="Initializing workspace..." />}
+              fallback={<WorkspaceInitFallback label="Loading dashboard..." />}
             />
           }
         >
@@ -189,14 +194,14 @@ function InnovnexusApp() {
                 <button
                   type="button"
                   onClick={() => window.location.reload()}
-                  className="px-5 py-2.5 rounded-xl bg-[#003080] hover:bg-[#0044B3] text-white text-sm font-medium cursor-pointer transition-colors"
+                  className="btn-primary px-5 py-2.5 rounded-xl text-sm font-semibold cursor-pointer shadow-sm"
                 >
                   Try Again
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate(user ? getLoginPath(user.role) : '/', { replace: true })}
-                  className="px-5 py-2.5 rounded-xl border border-[rgba(0,48,128,0.22)] bg-white hover:bg-[#EEF2F8] text-[#001D4D] text-sm font-medium cursor-pointer transition-colors"
+                  className="solid-button px-5 py-2.5 rounded-xl text-sm font-medium cursor-pointer"
                 >
                   Return to Home
                 </button>
@@ -208,7 +213,15 @@ function InnovnexusApp() {
         <Suspense
           fallback={
             <SuspenseProgressBridge
-              fallback={<WorkspaceInitFallback label="Preparing sign in..." />}
+              fallback={
+                <WorkspaceInitFallback
+                  label={
+                    pathname.includes('/signup')
+                      ? 'Creating your account...'
+                      : 'Preparing sign-in...'
+                  }
+                />
+              }
             />
           }
         >

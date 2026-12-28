@@ -1,4 +1,4 @@
-import { Router, type Request } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   clearSessionCookie,
@@ -828,8 +828,83 @@ router.post('/auth/demo-session', (_req, res) => {
 // ---------------------------------------------------------------------------
 // STUDENT PORTAL (Team-leader-only — sees ONLY own team)
 // ---------------------------------------------------------------------------
+function getCertificateAccessPayload(db: ReturnType<typeof getDb>) {
+  return {
+    enabled: db.meta.certificateAccessEnabled !== false,
+    updatedAt: db.meta.certificateAccessUpdatedAt,
+    updatedBy: db.meta.certificateAccessUpdatedBy,
+  };
+}
+
+function resolveAuthorizedStudentCertificateContext(
+  db: ReturnType<typeof getDb>,
+  auth: NonNullable<AuthedRequest['auth']>,
+) {
+  if (db.meta.certificateAccessEnabled === false) {
+    return {
+      ok: false as const,
+      status: 403,
+      code: 'CERTIFICATE_ACCESS_DISABLED',
+      error: 'Certificate downloads are temporarily disabled by the administrator.',
+    };
+  }
+  const user = db.users.find((u) => u.id === auth.sub);
+  if (!user || user.accountStatus === 'disabled' || user.disabledRoles?.includes('student')) {
+    return {
+      ok: false as const,
+      status: 403,
+      code: 'STUDENT_NOT_AUTHORIZED',
+      error: 'You are not authorized to download certificates.',
+    };
+  }
+  const member =
+    db.members.find((m) => m.isLeader && m.userId === auth.sub) ??
+    db.members.find(
+      (m) => m.isLeader && m.email.toLowerCase() === auth.email.toLowerCase(),
+    );
+  if (!member) {
+    return {
+      ok: false as const,
+      status: 403,
+      code: 'STUDENT_NOT_AUTHORIZED',
+      error: 'Only designated team leaders can download team certificates.',
+    };
+  }
+  const team = db.teams.find((t) => t.id === member.teamId);
+  if (!team || team.isActive === false || team.studentAccessDisabled) {
+    return {
+      ok: false as const,
+      status: 403,
+      code: 'STUDENT_NOT_AUTHORIZED',
+      error: 'Team portal certificate access is unavailable.',
+    };
+  }
+  if (!team.certificateApproved) {
+    return {
+      ok: false as const,
+      status: 403,
+      code: 'CERTIFICATE_NOT_RELEASED',
+      error: 'Certificates have not been released for your team yet.',
+    };
+  }
+  const members = db.members.filter((m) => m.teamId === team.id);
+  const leader = members.find((m) => m.isLeader) ?? members[0];
+  const room = db.rooms.find((r) => r.roomNo === team.roomNo) ?? null;
+  return {
+    ok: true as const,
+    team: {
+      ...team,
+      leaderName: leader?.fullName ?? '',
+      room,
+    },
+    members,
+    settings: db.certificateSettings,
+  };
+}
+
 router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (req: AuthedRequest, res) => {
   const db = getDb();
+  const certificateAccessEnabled = db.meta.certificateAccessEnabled !== false;
   const user = db.users.find((u) => u.id === req.auth!.sub);
   if (user?.accountStatus === 'disabled') {
     res.json({
@@ -837,6 +912,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
@@ -856,6 +932,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
@@ -866,6 +943,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
@@ -886,6 +964,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
@@ -896,6 +975,7 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
@@ -913,10 +993,80 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       room,
     },
     members,
-    // Strictly empty until Admin ticks this team for certificate release
-    certificateSettings: team.certificateApproved ? db.certificateSettings : null,
+    certificateAccessEnabled,
+    // Strictly empty unless global Student Certificate Access is ON AND Admin released this team
+    certificateSettings:
+      certificateAccessEnabled && team.certificateApproved ? db.certificateSettings : null,
   });
 });
+
+// Enforced Student Certificate Download & Archive Endpoints (Certificate Access ON + Released + Authorized)
+const handleStudentCertificateArchive = (req: AuthedRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const db = getDb();
+  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
+    return;
+  }
+  res.json({
+    team: resolved.team,
+    members: resolved.members,
+    settings: resolved.settings,
+  });
+};
+
+router.get(
+  '/student/certificates/archive/bundle',
+  requireAuth,
+  requireRole('student'),
+  handleStudentCertificateArchive,
+);
+
+router.get(
+  '/student/certificates/download-all',
+  requireAuth,
+  requireRole('student'),
+  handleStudentCertificateArchive,
+);
+
+const handleStudentSingleCertificate = (req: AuthedRequest, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  const db = getDb();
+  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
+    return;
+  }
+  const memberId = String(req.params.memberId ?? '');
+  const targetMember = resolved.members.find((m) => m.id === memberId);
+  if (!targetMember) {
+    res.status(403).json({
+      error: 'Certificate access is restricted to registered members of your team.',
+      code: 'STUDENT_NOT_AUTHORIZED',
+    });
+    return;
+  }
+  res.json({
+    team: resolved.team,
+    member: targetMember,
+    settings: resolved.settings,
+  });
+};
+
+router.get(
+  '/student/certificates/:memberId/download',
+  requireAuth,
+  requireRole('student'),
+  handleStudentSingleCertificate,
+);
+
+router.get(
+  '/student/certificates/:memberId',
+  requireAuth,
+  requireRole('student'),
+  handleStudentSingleCertificate,
+);
 
 router.patch('/student/team', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
   const schema = z.object({
@@ -2460,11 +2610,28 @@ router.patch('/admin/evaluation-config', requireAuth, requireRole('admin'), asyn
 
 router.get('/admin/volunteers', requireAuth, requireRole('admin'), (_req, res) => {
   const db = ensureDatabaseShape(getDb());
-  const volunteers = (db.volunteers ?? []).map((v) => ({
-    ...v,
-    accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
-  }));
-  res.json({ volunteers });
+  const actorCounts = new Map<string, number>();
+  let totalCheckIns = 0;
+  for (const m of db.members ?? []) {
+    if (!m.present) continue;
+    totalCheckIns += 1;
+    const actor = (m.markedBy ?? '').trim().toLowerCase();
+    if (!actor) continue;
+    actorCounts.set(actor, (actorCounts.get(actor) ?? 0) + 1);
+  }
+  const volunteers = (db.volunteers ?? []).map((v) => {
+    const nameKey = v.fullName.trim().toLowerCase();
+    const emailKey = v.email.trim().toLowerCase();
+    const checkInCount =
+      (actorCounts.get(nameKey) ?? 0) +
+      (nameKey !== emailKey ? (actorCounts.get(emailKey) ?? 0) : 0);
+    return {
+      ...v,
+      checkInCount,
+      accountStatus: computeRoleAccountStatus(db, 'volunteer', v.email, !v.isActive),
+    };
+  });
+  res.json({ volunteers, totalCheckIns });
 });
 
 router.post('/admin/volunteers', requireAuth, requireRole('admin'), async (req, res) => {
@@ -2732,9 +2899,46 @@ router.delete('/admin/volunteers/:id', requireAuth, requireRole('admin'), async 
   }
 });
 
+// Admin Certificate Access Toggle (controls global student PDF/ZIP download availability)
+router.get('/admin/certificate-access', requireAuth, requireRole('admin'), (_req, res) => {
+  res.json({ certificateAccess: getCertificateAccessPayload(getDb()) });
+});
+
+const handleUpdateCertificateAccess = async (req: AuthedRequest, res: Response) => {
+  const schema = z.object({
+    enabled: z.boolean(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide a valid boolean certificate access state.' });
+    return;
+  }
+  try {
+    const certificateAccess = await runDbMutation(async (db) => {
+      db.meta.certificateAccessEnabled = parsed.data.enabled;
+      db.meta.certificateAccessUpdatedAt = new Date().toISOString();
+      db.meta.certificateAccessUpdatedBy = req.auth!.email;
+      await saveDb();
+      return getCertificateAccessPayload(db);
+    });
+    res.json({ certificateAccess });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Could not update certificate access setting.';
+    res.status(500).json({ error: msg });
+  }
+};
+
+router.post('/admin/certificate-access', requireAuth, requireRole('admin'), handleUpdateCertificateAccess);
+router.put('/admin/certificate-access', requireAuth, requireRole('admin'), handleUpdateCertificateAccess);
+router.patch('/admin/certificate-access', requireAuth, requireRole('admin'), handleUpdateCertificateAccess);
+
 // Admin Certificate Settings
 router.get('/admin/certificate-settings', requireAuth, requireRole('admin'), (_req, res) => {
-  res.json({ settings: getDb().certificateSettings });
+  const db = getDb();
+  res.json({
+    settings: db.certificateSettings,
+    certificateAccess: getCertificateAccessPayload(db),
+  });
 });
 
 router.post('/admin/certificate-settings', requireAuth, requireRole('admin'), async (req, res) => {
