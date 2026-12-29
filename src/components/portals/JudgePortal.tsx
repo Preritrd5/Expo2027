@@ -77,6 +77,30 @@ export const JudgePortal: React.FC<{
     roundName: 'Main Project Evaluation',
   });
   const [teams, setTeams] = useState<AllocatedTeam[]>([]);
+  const [roomSummary, setRoomSummary] = useState<
+    Array<{
+      roomNo: string;
+      building?: string;
+      floor?: string;
+      department?: string;
+      semester?: number;
+      subjectCode?: string;
+      subject?: string;
+      totalTeams: number;
+      evaluatedTeams: number;
+      pendingTeams: number;
+      draftTeams: number;
+    }>
+  >([]);
+  const [assignedSubjects, setAssignedSubjects] = useState<
+    Array<{
+      subjectCode: string;
+      subject: string;
+      department: string;
+      semester?: number;
+      count: number;
+    }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -112,12 +136,16 @@ export const JudgePortal: React.FC<{
         judge: Judge | null;
         evaluationConfig?: EvaluationConfig;
         criteria: EvaluationCriterion[];
+        roomSummary?: typeof roomSummary;
+        assignedSubjects?: typeof assignedSubjects;
         teams: AllocatedTeam[];
       }>('/api/judge/teams', { signal: controller.signal });
       if (controller.signal.aborted) return;
       setJudge(res.judge);
       if (res.evaluationConfig) setEvaluationConfig(res.evaluationConfig);
       setCriteria(res.criteria ?? []);
+      setRoomSummary(res.roomSummary ?? []);
+      setAssignedSubjects(res.assignedSubjects ?? []);
       setTeams(res.teams ?? []);
       setLoadError(null);
     } catch (err) {
@@ -364,6 +392,11 @@ export const JudgePortal: React.FC<{
                 <div className="flex flex-wrap items-center gap-2.5 mt-1">
                   <h1 className="type-heading-lg">{judge.fullName}</h1>
                   <Badge variant="accent">{judge.expertise || judge.specialization}</Badge>
+                  {(judge.subjectExpertise ?? []).slice(0, 6).map((sc) => (
+                    <Badge key={sc} variant="info" className="font-mono">
+                      {sc}
+                    </Badge>
+                  ))}
                 </div>
                 <p className="type-body-sm mt-1">
                   {[judge.designation, judge.organization, judge.department]
@@ -406,7 +439,7 @@ export const JudgePortal: React.FC<{
               </div>
             </div>
 
-            {/* Assigned Rooms Display (Room numbers only, never internal rm_ IDs) */}
+            {/* Assigned Rooms Display (Room numbers & academic cohorts) */}
             <div className="flex flex-wrap items-center gap-2 mt-4 pt-4 border-t border-[var(--border-default)]">
               <span className="text-xs font-semibold text-[var(--text-secondary)]">
                 Assigned Rooms:
@@ -414,12 +447,35 @@ export const JudgePortal: React.FC<{
               {roomOptions.length === 0 ? (
                 <Badge variant="neutral">No room assigned</Badge>
               ) : (
-                roomOptions.map((r) => (
-                  <Badge key={r} variant="accent">
-                    <MapPin className="w-3 h-3" aria-hidden="true" />
-                    Room {r}
-                  </Badge>
-                ))
+                roomOptions.map((r) => {
+                  const rmMeta = roomSummary.find((x) => x.roomNo === r);
+                  const cohortHint = [
+                    rmMeta?.department,
+                    rmMeta?.semester ? `Sem ${rmMeta.semester}` : '',
+                    rmMeta?.subjectCode,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ');
+                  return (
+                    <Badge key={r} variant="accent">
+                      <MapPin className="w-3 h-3" aria-hidden="true" />
+                      Room {r}
+                      {cohortHint ? ` (${cohortHint})` : ''}
+                    </Badge>
+                  );
+                })
+              )}
+              {assignedSubjects.length > 0 && (
+                <>
+                  <span className="text-xs font-semibold text-[var(--text-secondary)] ml-2">
+                    Subjects:
+                  </span>
+                  {assignedSubjects.map((s) => (
+                    <Badge key={s.subjectCode} variant="neutral">
+                      {s.subjectCode} ({s.count})
+                    </Badge>
+                  ))}
+                </>
               )}
             </div>
           </Card>
@@ -519,12 +575,14 @@ export const JudgePortal: React.FC<{
                         className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs font-semibold theme-accent-text">
                               {t.teamCode}
                             </span>
                             <span className="text-xs text-[var(--text-muted)]">
                               · Room {t.roomNo || 'Unassigned'}
+                              {t.semester ? ` · Sem ${t.semester}` : ''}
+                              {t.subjectCode || t.subject ? ` · ${t.subjectCode || t.subject}` : ''}
                             </span>
                             <Badge
                               variant={
@@ -956,6 +1014,15 @@ export const JudgePortal: React.FC<{
                 <p className="font-medium text-[var(--text-heading)] mt-1">
                   {judge.expertise || judge.specialization}
                 </p>
+                {(judge.subjectExpertise?.length ?? 0) > 0 && (
+                  <div className="flex flex-wrap gap-1 mt-2">
+                    {judge.subjectExpertise?.map((sc) => (
+                      <Badge key={sc} variant="info" className="font-mono">
+                        {sc}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

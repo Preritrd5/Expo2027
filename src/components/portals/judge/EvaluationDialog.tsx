@@ -28,6 +28,7 @@ export interface AllocatedTeam extends Team {
   memberCount: number;
   presentCount: number;
   membersSummary?: TeamMemberSummary[];
+  criteria?: EvaluationCriterion[];
   evaluationStatus?: 'pending' | 'draft' | 'submitted';
   evaluation: Evaluation | null;
 }

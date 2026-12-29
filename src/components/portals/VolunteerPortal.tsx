@@ -38,6 +38,16 @@ import { AttendanceRecordsSection } from './volunteer/AttendanceRecordsSection.t
 interface LoadedTeam {
   matchedBy?: 'team' | 'student';
   matchedStudentId?: string | null;
+  matchingTeams?: Array<{
+    teamId: string;
+    teamCode: string;
+    teamName: string;
+    department: string;
+    semester?: number;
+    subjectCode?: string;
+    subject: string;
+    roomNo: string;
+  }>;
   team: Team & { leaderName: string; room?: Room | null };
   members: TeamMember[];
 }
@@ -648,9 +658,35 @@ export const VolunteerPortal: React.FC<{
                     {loaded.team.projectTitle}
                   </p>
                   <p className="type-caption">
-                    Leader: {loaded.team.leaderName || '—'} · {loaded.team.department} · Sec{' '}
-                    {loaded.team.section} · {loaded.team.subject} · {loaded.team.className}
+                    Leader: {loaded.team.leaderName || '—'} · {loaded.team.department}
+                    {loaded.team.semester ? ` · Sem ${loaded.team.semester}` : ''} · Sec{' '}
+                    {loaded.team.section} ·{' '}
+                    {loaded.team.subjectCode
+                      ? `${loaded.team.subjectCode} (${loaded.team.subject})`
+                      : loaded.team.subject}{' '}
+                    · {loaded.team.className}
                   </p>
+                  {loaded.matchingTeams && loaded.matchingTeams.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        Student enrolled in {loaded.matchingTeams.length} subjects:
+                      </span>
+                      {loaded.matchingTeams.map((mt) => (
+                        <button
+                          key={mt.teamId}
+                          type="button"
+                          onClick={() => void lookupTeam(mt.teamCode)}
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                            mt.teamId === loaded.team.id
+                              ? 'bg-[#2563EB] text-[#FFFFFF] border-[#60A5FA]'
+                              : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)]'
+                          }`}
+                        >
+                          {mt.subjectCode || mt.subject} ({mt.teamCode})
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <Button

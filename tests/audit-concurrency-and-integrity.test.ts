@@ -85,10 +85,11 @@ test('Audit Concurrency, Capacity Overflow, Role Restoration, Bounds Alignment, 
           teamName: `Concurrency Team ${idx}`,
           projectTitle: `Concurrent System ${idx}`,
           department: 'CSE',
-          semester: 6,
+          semester: 3,
           section: 'A',
-          subject: 'Expo',
-          className: '6th Sem CSE-A',
+          subjectCode: 'DBMS',
+          subject: 'Database Management Systems',
+          className: '3rd Sem CSE-A',
           roomNo: assignRoom,
           members: [
             {
@@ -153,7 +154,7 @@ test('Audit Concurrency, Capacity Overflow, Role Restoration, Bounds Alignment, 
     assert.equal(overflowPreview.availableSlots, 2);
     assert.equal(overflowPreview.canAllocateCount, 2);
     assert.equal(overflowPreview.remainingUnassignedCount, 3);
-    assert.match(overflowPreview.insufficientCapacityWarning || '', /3 teams will remain unassigned/);
+    assert.match(overflowPreview.insufficientCapacityWarning || '', /3 team\(s\) will remain unassigned/);
 
     const overflowCommit = await (
       await fetch(`${base}/admin/rooms/auto-allocate`, {

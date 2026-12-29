@@ -16,6 +16,17 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
+import {
+  buildAcademicGroupKey,
+  createDefaultAcademicConfig,
+  diagnoseTeamAcademicStatus,
+  getActiveDepartments,
+  getActiveSemestersForDepartmentYear,
+  getActiveSubjectsForDepartmentSemester,
+  resolveAcademicSelection,
+  semesterToAcademicYear,
+  type AcademicConfigState,
+} from '../../../shared/academicConfig.ts';
 import { apiFetch } from '../../../lib/api.ts';
 import {
   downloadRoomImportTemplate,
@@ -46,6 +57,12 @@ import {
   SkeletonStatGrid,
 } from '../../ui/loaders/index.ts';
 import { AdminFilterBar, AdminPageHeader, AdminStatCard } from './AdminShared.tsx';
+import {
+  AcademicSelectorFields,
+  computeAutoClassName,
+  EMPTY_ACADEMIC_FORM_VALUES,
+  type AcademicFormValues,
+} from './AcademicFields.tsx';
 import { RoomImportModal } from './RoomImportModal.tsx';
 import type {
   AdminJudge,
@@ -56,27 +73,42 @@ import type {
 } from './adminUtils.ts';
 
 type RoomFilter = 'ALL' | 'AVAILABLE' | 'FULL' | 'EMPTY';
+type RoomCoverageFilter = 'ALL' | 'FULLY_COVERED' | 'PARTIAL_COVERAGE' | 'UNASSIGNED' | 'EMPTY_ROOM' | 'CONFLICT';
 
 interface AutoAllocationPreviewResponse {
   mode: 'department_wise';
+  totalTeamsCount: number;
+  previouslyAssignedCount: number;
   eligibleCount: number;
   availableRoomsCount: number;
   availableSlots: number;
+  academicGroupsCount: number;
   canAllocateCount: number;
   remainingUnassignedCount: number;
   roomsRequiredCount: number;
+  proposedRoomsCount: number;
+  unusedSegregationCapacity: number;
+  conflictsCount: number;
+  previewFingerprint: string;
   insufficientCapacityWarning: string | null;
   departmentSummary: Array<{
     department: string;
+    semester?: number | null;
+    subjectCode?: string;
+    subjectName?: string;
+    groupKey?: string;
     teamCount: number;
     allocatedCount: number;
     unallocatedCount: number;
+    roomsUsed?: number;
   }>;
   unallocatedTeams: Array<{
     teamId: string;
     teamCode: string;
     teamName: string;
     department: string;
+    semester?: number | null;
+    subject?: string;
     reason: string;
   }>;
   plan: Array<{
@@ -87,11 +119,22 @@ interface AutoAllocationPreviewResponse {
     capacity: number;
     currentAssigned: number;
     assignedDepartment: string | null;
+    assignedSemester: number | null;
+    assignedSubjectCode: string | null;
+    assignedSubjectName: string | null;
     addingTeams: number;
     projectedAssigned: number;
     remainingAfter: number;
     isMixedExisting: boolean;
+    statusLabel: string;
     teamCodes: string[];
+    teamDetails: Array<{
+      id: string;
+      teamCode: string;
+      teamName: string;
+      section: string;
+      projectTitle: string;
+    }>;
   }>;
 }
 
@@ -112,22 +155,50 @@ function normalizeAutoPreviewResponse(raw: unknown): AutoAllocationPreviewRespon
       currentAssigned: Number(p.currentAssigned ?? 0),
       assignedDepartment:
         typeof p.assignedDepartment === 'string' ? p.assignedDepartment : null,
+      assignedSemester:
+        typeof p.assignedSemester === 'number' ? p.assignedSemester : null,
+      assignedSubjectCode:
+        typeof p.assignedSubjectCode === 'string' ? p.assignedSubjectCode : null,
+      assignedSubjectName:
+        typeof p.assignedSubjectName === 'string' ? p.assignedSubjectName : null,
       addingTeams: Number(p.addingTeams ?? 0),
       projectedAssigned: Number(p.projectedAssigned ?? 0),
       remainingAfter: Number(p.remainingAfter ?? 0),
       isMixedExisting: Boolean(p.isMixedExisting),
+      statusLabel: String(p.statusLabel ?? 'Allocated'),
       teamCodes: Array.isArray(p.teamCodes) ? p.teamCodes.map((c) => String(c)) : [],
+      teamDetails: Array.isArray(p.teamDetails)
+        ? p.teamDetails.map((td) => {
+            const d = (td && typeof td === 'object' ? td : {}) as Record<string, unknown>;
+            return {
+              id: String(d.id ?? ''),
+              teamCode: String(d.teamCode ?? ''),
+              teamName: String(d.teamName ?? ''),
+              section: String(d.section ?? ''),
+              projectTitle: String(d.projectTitle ?? ''),
+            };
+          })
+        : [],
     };
   });
 
-  const rawDeptSummary = Array.isArray(obj.departmentSummary) ? obj.departmentSummary : [];
+  const rawDeptSummary = Array.isArray(obj.groupSummary)
+    ? obj.groupSummary
+    : Array.isArray(obj.departmentSummary)
+      ? obj.departmentSummary
+      : [];
   const departmentSummary = rawDeptSummary.map((d) => {
     const item = (d && typeof d === 'object' ? d : {}) as Record<string, unknown>;
     return {
       department: String(item.department ?? 'Unspecified'),
+      semester: typeof item.semester === 'number' ? item.semester : null,
+      subjectCode: typeof item.subjectCode === 'string' ? item.subjectCode : undefined,
+      subjectName: typeof item.subjectName === 'string' ? item.subjectName : undefined,
+      groupKey: typeof item.groupKey === 'string' ? item.groupKey : undefined,
       teamCount: Number(item.teamCount ?? 0),
       allocatedCount: Number(item.allocatedCount ?? 0),
       unallocatedCount: Number(item.unallocatedCount ?? 0),
+      roomsUsed: typeof item.roomsUsed === 'number' ? item.roomsUsed : undefined,
     };
   });
 
@@ -139,6 +210,8 @@ function normalizeAutoPreviewResponse(raw: unknown): AutoAllocationPreviewRespon
       teamCode: String(item.teamCode ?? ''),
       teamName: String(item.teamName ?? ''),
       department: String(item.department ?? 'Unspecified'),
+      semester: typeof item.semester === 'number' ? item.semester : null,
+      subject: typeof item.subject === 'string' ? item.subject : undefined,
       reason: String(item.reason ?? 'Could not allocate.'),
     };
   });
@@ -152,12 +225,19 @@ function normalizeAutoPreviewResponse(raw: unknown): AutoAllocationPreviewRespon
 
   return {
     mode: 'department_wise',
+    totalTeamsCount: Number(obj.totalTeamsCount ?? 0),
+    previouslyAssignedCount: Number(obj.previouslyAssignedCount ?? 0),
     eligibleCount: Number(obj.eligibleCount ?? 0),
     availableRoomsCount: Number(obj.availableRoomsCount ?? 0),
     availableSlots: Number(obj.availableSlots ?? 0),
+    academicGroupsCount: Number(obj.academicGroupsCount ?? departmentSummary.length),
     canAllocateCount,
     remainingUnassignedCount: Number(obj.remainingUnassignedCount ?? 0),
     roomsRequiredCount,
+    proposedRoomsCount: Number(obj.proposedRoomsCount ?? roomsRequiredCount),
+    unusedSegregationCapacity: Number(obj.unusedSegregationCapacity ?? 0),
+    conflictsCount: Number(obj.conflictsCount ?? 0),
+    previewFingerprint: String(obj.previewFingerprint ?? ''),
     insufficientCapacityWarning:
       typeof obj.insufficientCapacityWarning === 'string'
         ? obj.insufficientCapacityWarning
@@ -176,14 +256,38 @@ export const AdminRooms: React.FC<{
   const [rooms, setRooms] = useState<AdminRoom[]>([]);
   const [unassigned, setUnassigned] = useState<Team[]>([]);
   const [judges, setJudges] = useState<AdminJudge[]>([]);
+  const [academicConfig, setAcademicConfig] = useState<AcademicConfigState>(() =>
+    createDefaultAcademicConfig(),
+  );
   const [backendSummary, setBackendSummary] = useState<AdminRoomsSummary | null>(null);
   const [autoAllocationStatus, setAutoAllocationStatus] =
     useState<AutoAllocationStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  // Legacy unassigned academic correction modal state
+  const [academicEditTeam, setAcademicEditTeam] = useState<Team | null>(null);
+  const [academicEditForm, setAcademicEditForm] = useState<AcademicFormValues>(() => ({
+    ...EMPTY_ACADEMIC_FORM_VALUES,
+  }));
+  const [academicEditError, setAcademicEditError] = useState<string | null>(null);
+  const [academicEditBusy, setAcademicEditBusy] = useState(false);
+
   const [query, setQuery] = useState('');
   const [roomFilter, setRoomFilter] = useState<RoomFilter>('ALL');
+  const [blockFilter, setBlockFilter] = useState('ALL');
+  const [floorFilter, setFloorFilter] = useState('ALL');
+  const [deptFilter, setDeptFilter] = useState('ALL');
+  const [semFilter, setSemFilter] = useState('ALL');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [coverageFilter, setCoverageFilter] = useState<RoomCoverageFilter>('ALL');
+
+  // Preview modal filters & expandable rows
+  const [previewDeptFilter, setPreviewDeptFilter] = useState('ALL');
+  const [previewSemFilter, setPreviewSemFilter] = useState('ALL');
+  const [previewSubjFilter, setPreviewSubjFilter] = useState('ALL');
+  const [previewSearch, setPreviewSearch] = useState('');
+  const [expandedPreviewRooms, setExpandedPreviewRooms] = useState<Set<string>>(() => new Set());
 
   // Create / Edit Room modal state
   const [addOpen, setAddOpen] = useState(false);
@@ -225,7 +329,7 @@ export const AdminRooms: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const [rRes, jRes] = await Promise.all([
+      const [rRes, jRes, aRes] = await Promise.all([
         apiFetch<{
           rooms: AdminRoom[];
           unassigned: Team[];
@@ -235,6 +339,9 @@ export const AdminRooms: React.FC<{
         apiFetch<{ judges: AdminJudge[] }>('/api/admin/judges', {
           signal: controller.signal,
         }),
+        apiFetch<AcademicConfigState>('/api/academic-config', {
+          signal: controller.signal,
+        }).catch(() => null),
       ]);
       if (!controller.signal.aborted && mountedRef.current) {
         setRooms(Array.isArray(rRes.rooms) ? rRes.rooms : []);
@@ -242,6 +349,7 @@ export const AdminRooms: React.FC<{
         setBackendSummary(rRes.summary ?? null);
         setAutoAllocationStatus(rRes.autoAllocationStatus ?? null);
         setJudges(Array.isArray(jRes.judges) ? jRes.judges : []);
+        if (aRes?.departments) setAcademicConfig(aRes);
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -267,7 +375,7 @@ export const AdminRooms: React.FC<{
 
   useEffect(() => {
     return subscribePortalSync((ev) => {
-      if (ev.type === 'judges_updated' && mountedRef.current) {
+      if ((ev.type === 'judges_updated' || ev.type === 'academic_config_updated') && mountedRef.current) {
         void load();
       }
     });
@@ -304,18 +412,79 @@ export const AdminRooms: React.FC<{
     return { assignedTeams, totalCapacity, remainingSlots, occupancyPct };
   }, [rooms, backendSummary]);
 
+  const blockOptions = useMemo(
+    () => Array.from(new Set(rooms.map((r) => r.building).filter(Boolean))).sort(),
+    [rooms],
+  );
+  const floorOptions = useMemo(
+    () => Array.from(new Set(rooms.map((r) => r.floor).filter(Boolean))).sort(),
+    [rooms],
+  );
+  const roomDeptOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of rooms) for (const t of r.teams ?? []) if (t.department) s.add(t.department);
+    return Array.from(s).sort();
+  }, [rooms]);
+  const roomSemOptions = useMemo(() => {
+    const s = new Set<number>();
+    for (const r of rooms) for (const t of r.teams ?? []) if (typeof t.semester === 'number') s.add(t.semester);
+    return Array.from(s).sort((a, b) => a - b);
+  }, [rooms]);
+  const roomSubjOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const r of rooms) {
+      for (const t of r.teams ?? []) {
+        const sc = (t.subjectCode || t.subject || '').trim();
+        if (sc) s.add(sc);
+      }
+    }
+    return Array.from(s).sort();
+  }, [rooms]);
+
   const filteredRooms = useMemo(() => {
     const q = query.trim().toLowerCase();
     return rooms.filter((r) => {
       if (roomFilter === 'AVAILABLE' && r.assignedCount >= r.capacity) return false;
       if (roomFilter === 'FULL' && r.assignedCount < r.capacity) return false;
       if (roomFilter === 'EMPTY' && r.assignedCount > 0) return false;
+      if (blockFilter !== 'ALL' && r.building !== blockFilter) return false;
+      if (floorFilter !== 'ALL' && r.floor !== floorFilter) return false;
+      if (deptFilter !== 'ALL' && !(r.teams ?? []).some((t) => t.department === deptFilter)) return false;
+      if (semFilter !== 'ALL' && !(r.teams ?? []).some((t) => String(t.semester ?? '') === semFilter)) return false;
+      if (
+        subjectFilter !== 'ALL' &&
+        !(r.teams ?? []).some(
+          (t) =>
+            (t.subjectCode || '').toUpperCase() === subjectFilter.toUpperCase() ||
+            t.subject === subjectFilter,
+        )
+      ) {
+        return false;
+      }
+      if (coverageFilter !== 'ALL') {
+        const rJudges = judgesByRoom.get((r.roomNo ?? '').toUpperCase()) ?? [];
+        const derivedStatus =
+          r.coverageStatus ??
+          (r.assignedCount === 0
+            ? 'EMPTY_ROOM'
+            : rJudges.length > 2 || r.isMixedExisting
+              ? 'CONFLICT'
+              : rJudges.length === 2
+                ? 'FULLY_COVERED'
+                : rJudges.length === 1
+                  ? 'PARTIAL_COVERAGE'
+                  : 'UNASSIGNED');
+        if (derivedStatus !== coverageFilter) return false;
+      }
       if (!q) return true;
       const roomJudges = judgesByRoom.get((r.roomNo ?? '').toUpperCase()) ?? [];
       return (
         (r.roomNo ?? '').toLowerCase().includes(q) ||
         (r.building ?? '').toLowerCase().includes(q) ||
         (r.floor ?? '').toLowerCase().includes(q) ||
+        (r.department ?? '').toLowerCase().includes(q) ||
+        (r.subjectCode ?? '').toLowerCase().includes(q) ||
+        (r.subject ?? '').toLowerCase().includes(q) ||
         (r.teams ?? []).some(
           (t) =>
             (t.teamName ?? '').toLowerCase().includes(q) ||
@@ -325,7 +494,18 @@ export const AdminRooms: React.FC<{
         roomJudges.some((j) => (j.fullName ?? '').toLowerCase().includes(q))
       );
     });
-  }, [rooms, query, roomFilter, judgesByRoom]);
+  }, [
+    rooms,
+    query,
+    roomFilter,
+    blockFilter,
+    floorFilter,
+    deptFilter,
+    semFilter,
+    subjectFilter,
+    coverageFilter,
+    judgesByRoom,
+  ]);
 
   const filteredUnassigned = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -335,11 +515,20 @@ export const AdminRooms: React.FC<{
         (t.teamName ?? '').toLowerCase().includes(q) ||
         (t.teamCode ?? '').toLowerCase().includes(q) ||
         (t.department ?? '').toLowerCase().includes(q) ||
+        (t.subjectCode ?? t.subject ?? '').toLowerCase().includes(q) ||
         (t.projectTitle ?? '').toLowerCase().includes(q),
     );
   }, [unassigned, query]);
 
-  const hasActiveFilters = query.trim() !== '' || roomFilter !== 'ALL';
+  const hasActiveFilters =
+    query.trim() !== '' ||
+    roomFilter !== 'ALL' ||
+    blockFilter !== 'ALL' ||
+    floorFilter !== 'ALL' ||
+    deptFilter !== 'ALL' ||
+    semFilter !== 'ALL' ||
+    subjectFilter !== 'ALL' ||
+    coverageFilter !== 'ALL';
 
   const openAddRoom = () => {
     setEditTarget(null);
@@ -489,6 +678,123 @@ export const AdminRooms: React.FC<{
     }
   };
 
+  const openAcademicCorrection = (t: Team) => {
+    const activeDepts = getActiveDepartments(academicConfig);
+    const matchedDept = activeDepts.find(
+      (d) => d.code.toUpperCase() === (t.department || '').trim().toUpperCase(),
+    );
+    const dept = matchedDept?.code ?? '';
+    const validSems = dept ? getActiveSemestersForDepartmentYear(academicConfig, dept) : [];
+    const sem =
+      dept && typeof t.semester === 'number' && validSems.includes(t.semester)
+        ? t.semester
+        : 0;
+    const yr = sem > 0 ? (semesterToAcademicYear(sem) ?? t.academicYear ?? 0) : 0;
+    const validSubjs =
+      dept && sem > 0 ? getActiveSubjectsForDepartmentSemester(academicConfig, dept, sem) : [];
+    const matchedSubj = validSubjs.find(
+      (s) =>
+        s.code.toUpperCase() === (t.subjectCode || t.subject || '').toUpperCase() ||
+        s.name.toLowerCase() === (t.subject || '').toLowerCase(),
+    );
+    const cleanSec = (t.section || '').trim().toUpperCase();
+    setAcademicEditError(null);
+    setAcademicEditTeam(t);
+    setAcademicEditForm({
+      department: dept,
+      academicYear: yr,
+      semester: sem,
+      subjectCode: matchedSubj?.code ?? '',
+      subject: matchedSubj?.name ?? '',
+      section: cleanSec || 'A',
+      className:
+        dept && sem > 0 && cleanSec ? computeAutoClassName(dept, sem, cleanSec) : '',
+      roomNo: '',
+    });
+  };
+
+  const handleSaveAcademicCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!academicEditTeam || academicEditBusy) return;
+    setAcademicEditError(null);
+
+    const check = resolveAcademicSelection(academicConfig, {
+      department: academicEditForm.department,
+      academicYear: academicEditForm.academicYear,
+      semester: academicEditForm.semester,
+      subjectCode: academicEditForm.subjectCode,
+      subject: academicEditForm.subject,
+      requireActive: true,
+    });
+    if (!check.valid) {
+      setAcademicEditError(
+        check.error || 'Select a valid Department, Academic Year, Semester, and Subject.',
+      );
+      return;
+    }
+    if (!academicEditForm.section.trim()) {
+      setAcademicEditError('Select or enter a valid Section.');
+      return;
+    }
+
+    setAcademicEditBusy(true);
+    try {
+      await apiFetch(`/api/admin/teams/${academicEditTeam.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          department: academicEditForm.department,
+          academicYear: academicEditForm.academicYear,
+          semester: academicEditForm.semester,
+          subjectCode: academicEditForm.subjectCode,
+          subject: academicEditForm.subject,
+          section: academicEditForm.section.trim().toUpperCase(),
+          className: computeAutoClassName(
+            academicEditForm.department,
+            academicEditForm.semester,
+            academicEditForm.section,
+          ),
+          clearIncompatibleRoom: true,
+          confirmEvaluationRevalidation: true,
+        }),
+      });
+      const updatedName = academicEditTeam.teamName;
+      setAcademicEditTeam(null);
+      onToastRef.current(
+        'success',
+        `Academic details updated for ${updatedName}. Ready for room allocation.`,
+      );
+      broadcastPortalSync({ type: 'academic_config_updated', at: Date.now() });
+      broadcastPortalSync({ type: 'rooms_updated', at: Date.now() });
+      await load();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Failed to update academic details.';
+      setAcademicEditError(msg);
+      onToastRef.current('error', msg);
+    } finally {
+      setAcademicEditBusy(false);
+    }
+  };
+
+  const partitionedUnassigned = useMemo(() => {
+    const ready: Team[] = [];
+    const configRequired: Array<{ team: Team; issues: string[] }> = [];
+    for (const t of filteredUnassigned) {
+      const diag = diagnoseTeamAcademicStatus(academicConfig, t);
+      const isEligible = t.academicEligible !== false && diag.valid;
+      if (isEligible) {
+        ready.push(t);
+      } else {
+        const issues =
+          Array.isArray(t.academicIssues) && t.academicIssues.length > 0
+            ? t.academicIssues
+            : diag.issues;
+        configRequired.push({ team: t, issues });
+      }
+    }
+    return { ready, configRequired };
+  }, [filteredUnassigned, academicConfig]);
+
   const autoUnavailableReason = useMemo(() => {
     if (rooms.length === 0) return 'No rooms available';
     if (unassigned.length === 0) return 'No unassigned teams';
@@ -541,7 +847,10 @@ export const AdminRooms: React.FC<{
         {
           method: 'POST',
           timeoutMs: 30_000,
-          body: JSON.stringify({ mode: 'department_wise' }),
+          body: JSON.stringify({
+            mode: 'department_wise',
+            previewFingerprint: allocPreview.previewFingerprint,
+          }),
         },
       );
       if (!mountedRef.current) return;
@@ -549,7 +858,7 @@ export const AdminRooms: React.FC<{
       setBusyAutoCommit(false);
       onToastRef.current(
         'success',
-        `Auto-allocated ${res.assigned} team(s) department-wise${
+        `Auto-allocated ${res.assigned} team(s) by Department + Semester + Subject${
           res.remaining ? `, ${res.remaining} left unassigned` : ''
         }.`,
       );
@@ -686,16 +995,16 @@ export const AdminRooms: React.FC<{
               disabled={Boolean(autoUnavailableReason) || previewLoading || busyAutoCommit}
               title={
                 previewLoading
-                  ? 'Calculating department-wise room allocation preview...'
+                  ? 'Calculating segregated room allocation preview...'
                   : busyAutoCommit
                     ? 'Applying confirmed room allocation...'
                     : (autoUnavailableReason ??
-                      'Preview strict department-wise automatic room allocation')
+                      'Preview Department + Semester + Subject automatic room allocation')
               }
               onClick={() => void handleOpenAutoPreview()}
             >
               <Shuffle className="w-3.5 h-3.5" aria-hidden="true" />
-              {previewLoading ? 'Loading Preview...' : 'Auto (Dept-wise)'}
+              {previewLoading ? 'Loading Preview...' : 'Auto Allocate Rooms'}
             </Button>
             <Button
               size="sm"
@@ -764,7 +1073,7 @@ export const AdminRooms: React.FC<{
       {/* Unassigned Teams Queue */}
       {unassigned.length > 0 && (
         <div
-          className="rounded-[var(--radius-card)] navy-card p-5 sm:p-6 border border-dashed space-y-3"
+          className="rounded-[var(--radius-card)] navy-card p-5 sm:p-6 border border-dashed space-y-4"
           style={{ borderColor: 'var(--status-warning-border)' }}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -773,7 +1082,7 @@ export const AdminRooms: React.FC<{
                 Unassigned Teams Queue ({filteredUnassigned.length})
               </h3>
               <p className="type-caption">
-                Select a room with open capacity manually or use Auto (Dept-wise) above.
+                Select a room with open capacity manually or use Auto Allocate Rooms above.
               </p>
             </div>
             {autoUnavailableReason && (
@@ -786,39 +1095,137 @@ export const AdminRooms: React.FC<{
           {filteredUnassigned.length === 0 ? (
             <p className="type-caption py-2">No unassigned teams match the search query.</p>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {filteredUnassigned.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)]"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-[var(--text-primary)] truncate">
-                      {t.teamName}
-                    </p>
-                    <p className="type-mono-id text-[var(--text-muted)] truncate">
-                      {t.teamCode} · {t.department}-{t.section}
+            <div className="space-y-4">
+              {partitionedUnassigned.ready.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--status-success-text)]">
+                      Ready for Allocation ({partitionedUnassigned.ready.length})
                     </p>
                   </div>
-                  <select
-                    value=""
-                    disabled={assigningTeamId === t.id}
-                    aria-label={`Assign room for ${t.teamName}`}
-                    onChange={(e) => e.target.value && void handleAssign(t.id, e.target.value)}
-                    className={`${selectCompactClass} w-full sm:w-auto sm:max-w-[180px] shrink-0`}
-                  >
-                    <option value="">Assign...</option>
-                    {rooms.map((r) => {
-                      const full = r.assignedCount >= r.capacity;
-                      return (
-                        <option key={r.id} value={r.roomNo} disabled={full}>
-                          {r.roomNo} ({r.assignedCount}/{r.capacity}){full ? ' · Full' : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {partitionedUnassigned.ready.map((t) => (
+                      <div
+                        key={t.id}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-[var(--text-primary)] break-words">
+                            {t.teamName}
+                          </p>
+                          <p className="type-mono-id text-[var(--text-muted)] break-words">
+                            {t.teamCode} · {t.department}
+                            {t.semester ? ` · Sem ${t.semester}` : ''}
+                            {t.subjectCode || t.subject ? ` · ${t.subjectCode || t.subject}` : ''} · Sec {t.section}
+                          </p>
+                        </div>
+                        <select
+                          value=""
+                          disabled={assigningTeamId === t.id}
+                          aria-label={`Assign room for ${t.teamName}`}
+                          onChange={(e) => e.target.value && void handleAssign(t.id, e.target.value)}
+                          className={`${selectCompactClass} w-full sm:w-auto sm:max-w-[230px] shrink-0`}
+                        >
+                          <option value="">Assign...</option>
+                          {rooms
+                            .map((r) => {
+                              const teamGroup = buildAcademicGroupKey(
+                                t.department,
+                                t.semester,
+                                t.subjectCode || t.subject,
+                              );
+                              const rGroups = new Set(
+                                (r.teams ?? [])
+                                  .map((rt) =>
+                                    buildAcademicGroupKey(
+                                      rt.department,
+                                      rt.semester,
+                                      rt.subjectCode || rt.subject,
+                                    ),
+                                  )
+                                  .filter(Boolean),
+                              );
+                              const compat =
+                                r.assignedCount < r.capacity &&
+                                (rGroups.size === 0 || (rGroups.size === 1 && rGroups.has(teamGroup)));
+                              const cohortLabel =
+                                r.assignedCount === 0
+                                  ? 'Empty'
+                                  : r.department
+                                    ? `${r.department}${r.semester ? ` Sem ${r.semester}` : ''}${r.subjectCode ? ` ${r.subjectCode}` : ''}`
+                                    : 'Mixed';
+                              return { r, compat, cohortLabel };
+                            })
+                            .sort((a, b) => Number(b.compat) - Number(a.compat) || a.r.roomNo.localeCompare(b.r.roomNo, undefined, { numeric: true }))
+                            .map(({ r, compat, cohortLabel }) => {
+                              const full = r.assignedCount >= r.capacity;
+                              return (
+                                <option key={r.id} value={r.roomNo} disabled={!compat || full}>
+                                  {r.roomNo} · {cohortLabel} ({r.assignedCount}/{r.capacity})
+                                  {full ? ' · Full' : ''}
+                                </option>
+                              );
+                            })}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
                 </div>
-              ))}
+              )}
+
+              {partitionedUnassigned.configRequired.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-[var(--status-warning-text)]">
+                      Academic Configuration Required ({partitionedUnassigned.configRequired.length})
+                    </p>
+                    <span className="text-xs text-[var(--text-muted)]">
+                      Valid teams allocate normally while legacy teams await configuration updates.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    {partitionedUnassigned.configRequired.map(({ team: t, issues }) => (
+                      <div
+                        key={t.id}
+                        className="p-3.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--status-warning-border)] space-y-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold text-[var(--text-heading)]">
+                                {t.teamName}
+                              </span>
+                              <Badge variant="neutral" className="font-mono">
+                                {t.teamCode}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              Current: {t.department || 'No Dept'} ·{' '}
+                              {t.semester ? `Sem ${t.semester}` : 'No Sem'} ·{' '}
+                              {t.subjectCode || t.subject || 'No Subject'} · Sec {t.section || '—'}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            onClick={() => openAcademicCorrection(t)}
+                          >
+                            <Edit2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Update Academic Details
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {issues.map((issue) => (
+                            <Badge key={issue} variant="warning">
+                              {issue}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -837,19 +1244,95 @@ export const AdminRooms: React.FC<{
         onResetFilters={() => {
           setQuery('');
           setRoomFilter('ALL');
+          setBlockFilter('ALL');
+          setFloorFilter('ALL');
+          setDeptFilter('ALL');
+          setSemFilter('ALL');
+          setSubjectFilter('ALL');
+          setCoverageFilter('ALL');
         }}
         filters={
-          <select
-            aria-label="Filter rooms by availability"
-            value={roomFilter}
-            onChange={(e) => setRoomFilter(e.target.value as RoomFilter)}
-            className={selectClass}
-          >
-            <option value="ALL">All Rooms</option>
-            <option value="AVAILABLE">Has Open Capacity</option>
-            <option value="FULL">At Full Capacity</option>
-            <option value="EMPTY">Empty Rooms</option>
-          </select>
+          <>
+            <select
+              aria-label="Filter rooms by block"
+              value={blockFilter}
+              onChange={(e) => setBlockFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Blocks</option>
+              {blockOptions.map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter rooms by floor"
+              value={floorFilter}
+              onChange={(e) => setFloorFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Floors</option>
+              {floorOptions.map((f) => (
+                <option key={f} value={f}>{f}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter rooms by department"
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Depts</option>
+              {roomDeptOptions.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter rooms by semester"
+              value={semFilter}
+              onChange={(e) => setSemFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Semesters</option>
+              {roomSemOptions.map((s) => (
+                <option key={s} value={String(s)}>Sem {s}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter rooms by subject"
+              value={subjectFilter}
+              onChange={(e) => setSubjectFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Subjects</option>
+              {roomSubjOptions.map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter rooms by availability"
+              value={roomFilter}
+              onChange={(e) => setRoomFilter(e.target.value as RoomFilter)}
+              className={selectClass}
+            >
+              <option value="ALL">All Occupancy</option>
+              <option value="AVAILABLE">Has Open Capacity</option>
+              <option value="FULL">At Full Capacity</option>
+              <option value="EMPTY">Empty Rooms</option>
+            </select>
+            <select
+              aria-label="Filter rooms by judge coverage"
+              value={coverageFilter}
+              onChange={(e) => setCoverageFilter(e.target.value as RoomCoverageFilter)}
+              className={selectClass}
+            >
+              <option value="ALL">All Judge Coverage</option>
+              <option value="FULLY_COVERED">Fully Covered (2/2)</option>
+              <option value="PARTIAL_COVERAGE">Partially Covered (1/2)</option>
+              <option value="UNASSIGNED">Unassigned (0/2)</option>
+              <option value="EMPTY_ROOM">Empty Room</option>
+              <option value="CONFLICT">Conflict Review</option>
+            </select>
+          </>
         }
       />
 
@@ -897,9 +1380,18 @@ export const AdminRooms: React.FC<{
                       <Badge variant="neutral" className="font-mono">
                         {remaining} open
                       </Badge>
+                      {r.isMixedExisting && (
+                        <Badge variant="danger">Assignment Conflict — Mixed Cohort</Badge>
+                      )}
+                      {r.department && !r.isMixedExisting && (
+                        <Badge variant="info">
+                          {r.department}{r.semester ? ` · Sem ${r.semester}` : ''}{r.subjectCode ? ` · ${r.subjectCode}` : ''}
+                        </Badge>
+                      )}
                     </div>
                     <p className="type-caption">
                       {r.building} · {r.floor}
+                      {r.expectedEvaluations ? ` · Eval ${r.submittedEvaluations ?? 0}/${r.expectedEvaluations} (${r.evalProgressPct ?? 0}%)` : ''}
                     </p>
                   </div>
 
@@ -947,21 +1439,24 @@ export const AdminRooms: React.FC<{
                     Judges ({roomJudges.length}/2):
                   </span>
                   {roomJudges.length === 0 ? (
-                    <Badge variant={roomTeams.length > 0 ? 'warning' : 'neutral'}>
-                      {roomTeams.length > 0 ? '0/2 · Unassigned' : 'Empty Room'}
+                    <Badge variant={roomTeams.length > 0 ? 'danger' : 'neutral'}>
+                      {roomTeams.length > 0 ? 'Unassigned — 0/2' : 'Empty Room — Not Required'}
                     </Badge>
                   ) : (
                     <>
-                      {roomJudges.map((j) => (
+                      {roomJudges.slice(0, 2).map((j, jIdx) => (
                         <Badge key={j.id} variant="info">
-                          {j.fullName}
+                          J{jIdx + 1}: {j.fullName}
                         </Badge>
                       ))}
-                      {roomJudges.length === 1 && roomTeams.length > 0 && (
-                        <Badge variant="warning">Needs 2nd Judge</Badge>
+                      {roomJudges.length === 2 && roomTeams.length > 0 && !r.isMixedExisting && (
+                        <Badge variant="success">Fully Covered — 2/2</Badge>
                       )}
-                      {roomJudges.length > 2 && (
-                        <Badge variant="danger">Conflict (&gt;2)</Badge>
+                      {roomJudges.length === 1 && roomTeams.length > 0 && (
+                        <Badge variant="warning">Partially Covered — 1/2</Badge>
+                      )}
+                      {(roomJudges.length > 2 || r.isMixedExisting) && (
+                        <Badge variant="danger">Assignment Conflict — Review Required</Badge>
                       )}
                     </>
                   )}
@@ -1196,42 +1691,64 @@ export const AdminRooms: React.FC<{
             setAllocPreview(null);
           }
         }}
-        title="Preview Auto-Allocation (Department-Wise)"
-        subtitle="Teams are strictly grouped by department and filled in natural room order without mixing departments."
-        maxWidth="max-w-3xl"
+        title="Automatic Room Allocation"
+        subtitle="Teams are strictly segregated by Department → Semester → Subject in natural room order. Compatible sections may share a room."
+        maxWidth="max-w-5xl"
       >
         {allocPreview && (() => {
           const deptSummary = allocPreview.departmentSummary ?? [];
           const fullPlan = allocPreview.plan ?? [];
           const proposedRooms = fullPlan.filter((p) => p.addingTeams > 0);
+          const filteredProposed = proposedRooms.filter((p) => {
+            if (previewDeptFilter !== 'ALL' && p.assignedDepartment !== previewDeptFilter) return false;
+            if (previewSemFilter !== 'ALL' && String(p.assignedSemester ?? '') !== previewSemFilter) return false;
+            if (previewSubjFilter !== 'ALL' && p.assignedSubjectCode !== previewSubjFilter) return false;
+            const q = previewSearch.trim().toLowerCase();
+            if (!q) return true;
+            return (
+              p.roomNo.toLowerCase().includes(q) ||
+              (p.assignedSubjectName ?? '').toLowerCase().includes(q) ||
+              p.teamCodes.some((tc) => tc.toLowerCase().includes(q))
+            );
+          });
+          const previewDepts = Array.from(new Set(proposedRooms.map((p) => p.assignedDepartment).filter(Boolean) as string[])).sort();
+          const previewSems = Array.from(new Set(proposedRooms.map((p) => p.assignedSemester).filter((s): s is number => s !== null))).sort((a, b) => a - b);
+          const previewSubjs = Array.from(new Set(proposedRooms.map((p) => p.assignedSubjectCode).filter(Boolean) as string[])).sort();
           const unallocated = allocPreview.unallocatedTeams ?? [];
           return (
             <div className="space-y-4">
               {autoCommitError && <Alert variant="error">{autoCommitError}</Alert>}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 text-xs">
                 <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                  <p className="text-[var(--text-muted)]">Total Unassigned</p>
+                  <p className="text-[var(--text-muted)]">Total / Assigned</p>
                   <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
-                    {allocPreview.eligibleCount}
+                    {allocPreview.totalTeamsCount} / {allocPreview.previouslyAssignedCount}
                   </p>
                 </div>
                 <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                  <p className="text-[var(--text-muted)]">Will Allocate</p>
+                  <p className="text-[var(--text-muted)]">Unassigned / Groups</p>
+                  <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                    {allocPreview.eligibleCount} / {allocPreview.academicGroupsCount}
+                  </p>
+                </div>
+                <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                  <p className="text-[var(--text-muted)]">Proposed / Rooms</p>
                   <p className="font-mono font-bold text-base text-[var(--status-success-text)] mt-0.5">
-                    {allocPreview.canAllocateCount}
+                    +{allocPreview.canAllocateCount} ({allocPreview.proposedRoomsCount})
                   </p>
                 </div>
                 <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                  <p className="text-[var(--text-muted)]">Rooms Required</p>
-                  <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
-                    {allocPreview.roomsRequiredCount}
-                  </p>
-                </div>
-                <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
-                  <p className="text-[var(--text-muted)]">Cannot Allocate</p>
+                  <p className="text-[var(--text-muted)]">Remaining Unassigned</p>
                   <p className="font-mono font-bold text-base text-[var(--status-warning-text)] mt-0.5">
                     {allocPreview.remainingUnassignedCount}
+                  </p>
+                </div>
+                <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)]">
+                  <p className="text-[var(--text-muted)]">Unused Segregation Slots</p>
+                  <p className="font-mono font-bold text-base text-[var(--text-heading)] mt-0.5">
+                    {allocPreview.unusedSegregationCapacity}
+                    {allocPreview.conflictsCount > 0 ? ` · ${allocPreview.conflictsCount} conflict(s)` : ''}
                   </p>
                 </div>
               </div>
@@ -1239,16 +1756,18 @@ export const AdminRooms: React.FC<{
               {deptSummary.length > 0 && (
                 <div className="space-y-1.5">
                   <p className="text-xs font-semibold text-[var(--text-heading)]">
-                    Department-wise Team Counts
+                    Academic Cohort Breakdown (Department → Semester → Subject)
                   </p>
                   <div className="flex flex-wrap gap-2">
-                    {deptSummary.map((d) => (
+                    {deptSummary.map((d, idx) => (
                       <div
-                        key={d.department}
+                        key={d.groupKey || `${d.department}-${idx}`}
                         className="px-2.5 py-1.5 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] text-xs flex items-center gap-2"
                       >
                         <span className="font-semibold text-[var(--text-heading)]">
                           {d.department}
+                          {d.semester ? ` · Sem ${d.semester}` : ''}
+                          {d.subjectCode ? ` · ${d.subjectCode}` : ''}
                         </span>
                         <span className="font-mono text-[var(--text-secondary)]">
                           {d.allocatedCount}/{d.teamCount}
@@ -1273,67 +1792,130 @@ export const AdminRooms: React.FC<{
                 </Alert>
               )}
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <p className="font-semibold text-[var(--text-heading)]">
-                    Proposed Room Assignments
+                    Proposed Room Assignments ({filteredProposed.length})
                   </p>
                   <span className="text-[var(--text-muted)]">
-                    {allocPreview.availableSlots} open slot(s) across {allocPreview.availableRoomsCount}{' '}
-                    room(s)
+                    {allocPreview.availableSlots} total open slot(s) across {allocPreview.availableRoomsCount} room(s)
                   </span>
                 </div>
-                {proposedRooms.length === 0 ? (
+
+                {proposedRooms.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <input
+                      type="text"
+                      value={previewSearch}
+                      onChange={(e) => setPreviewSearch(e.target.value)}
+                      placeholder="Filter room or team..."
+                      className={inputClass}
+                    />
+                    <select
+                      value={previewDeptFilter}
+                      onChange={(e) => setPreviewDeptFilter(e.target.value)}
+                      className={selectClass}
+                    >
+                      <option value="ALL">All Departments</option>
+                      {previewDepts.map((d) => <option key={d} value={d}>{d}</option>)}
+                    </select>
+                    <select
+                      value={previewSemFilter}
+                      onChange={(e) => setPreviewSemFilter(e.target.value)}
+                      className={selectClass}
+                    >
+                      <option value="ALL">All Semesters</option>
+                      {previewSems.map((s) => <option key={s} value={String(s)}>Sem {s}</option>)}
+                    </select>
+                    <select
+                      value={previewSubjFilter}
+                      onChange={(e) => setPreviewSubjFilter(e.target.value)}
+                      className={selectClass}
+                    >
+                      <option value="ALL">All Subjects</option>
+                      {previewSubjs.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
+                  </div>
+                )}
+
+                {filteredProposed.length === 0 ? (
                   <div className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] text-xs text-[var(--text-muted)]">
-                    No rooms can accept additional teams under strict department isolation rules.
+                    No proposed room assignments match the current filters under strict academic segregation rules.
                   </div>
                 ) : (
-                  <div className="max-h-56 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-default)]">
+                  <div className="max-h-64 overflow-y-auto rounded-[var(--radius-sm)] border border-[var(--border-default)]">
                     <table className="w-full text-xs text-left">
                       <thead className="sticky top-0 border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-[var(--text-muted)]">
                         <tr>
                           <th className="py-2 px-3">Room</th>
                           <th className="py-2 px-3">Department</th>
-                          <th className="py-2 px-3 text-right">Current</th>
-                          <th className="py-2 px-3 text-right">Adding</th>
-                          <th className="py-2 px-3 text-right">Capacity</th>
-                          <th className="py-2 px-3 text-right">Remaining</th>
+                          <th className="py-2 px-3">Semester</th>
+                          <th className="py-2 px-3">Subject</th>
                           <th className="py-2 px-3">Teams</th>
+                          <th className="py-2 px-3 text-right">Capacity</th>
+                          <th className="py-2 px-3">Status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--border-default)]">
-                        {proposedRooms.map((p) => {
+                        {filteredProposed.map((p) => {
                           const teamCodes = p.teamCodes ?? [];
+                          const expanded = expandedPreviewRooms.has(p.roomId);
                           return (
-                            <tr key={p.roomId}>
-                              <td className="py-2 px-3 font-mono font-semibold text-[var(--text-heading)] whitespace-nowrap">
-                                {p.roomNo}{' '}
-                                <span className="font-sans font-normal text-[var(--text-muted)]">
-                                  ({p.building})
-                                </span>
-                              </td>
-                              <td className="py-2 px-3">
-                                {p.assignedDepartment ? (
-                                  <Badge variant="info">{p.assignedDepartment}</Badge>
-                                ) : (
-                                  <span className="text-[var(--text-muted)]">—</span>
-                                )}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono">{p.currentAssigned}</td>
-                              <td className="py-2 px-3 text-right font-mono text-[var(--status-success-text)] font-semibold">
-                                +{p.addingTeams}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono font-semibold">
-                                {p.projectedAssigned} / {p.capacity}
-                              </td>
-                              <td className="py-2 px-3 text-right font-mono text-[var(--text-muted)]">
-                                {p.remainingAfter}
-                              </td>
-                              <td className="py-2 px-3 font-mono text-[11px] text-[var(--text-secondary)]">
-                                {teamCodes.slice(0, 4).join(', ')}
-                                {teamCodes.length > 4 ? ` +${teamCodes.length - 4} more` : ''}
-                              </td>
-                            </tr>
+                            <React.Fragment key={p.roomId}>
+                              <tr>
+                                <td className="py-2 px-3 font-mono font-semibold text-[var(--text-heading)] whitespace-nowrap">
+                                  {p.roomNo}{' '}
+                                  <span className="font-sans font-normal text-[var(--text-muted)]">
+                                    ({p.building})
+                                  </span>
+                                </td>
+                                <td className="py-2 px-3">
+                                  <Badge variant="info">{p.assignedDepartment || '—'}</Badge>
+                                </td>
+                                <td className="py-2 px-3 font-mono">
+                                  {p.assignedSemester ? `Sem ${p.assignedSemester}` : '—'}
+                                </td>
+                                <td className="py-2 px-3 font-medium">
+                                  {p.assignedSubjectCode || '—'}
+                                </td>
+                                <td className="py-2 px-3">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPreviewRooms((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(p.roomId)) next.delete(p.roomId);
+                                        else next.add(p.roomId);
+                                        return next;
+                                      })
+                                    }
+                                    className="font-mono text-[11px] text-[var(--accent)] hover:underline cursor-pointer text-left"
+                                  >
+                                    +{p.addingTeams} ({teamCodes.slice(0, 3).join(', ')}
+                                    {teamCodes.length > 3 ? ` +${teamCodes.length - 3}` : ''})
+                                  </button>
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-semibold">
+                                  {p.projectedAssigned} / {p.capacity}
+                                </td>
+                                <td className="py-2 px-3">
+                                  <Badge variant={p.isMixedExisting ? 'danger' : 'success'}>
+                                    {p.statusLabel}
+                                  </Badge>
+                                </td>
+                              </tr>
+                              {expanded && (p.teamDetails ?? []).length > 0 && (
+                                <tr className="bg-[var(--bg-canvas-subtle)]/60">
+                                  <td colSpan={7} className="px-4 py-2 text-[11px] text-[var(--text-secondary)]">
+                                    {(p.teamDetails ?? []).map((td) => (
+                                      <span key={td.id} className="inline-block mr-3">
+                                        <strong className="font-mono text-[var(--text-heading)]">{td.teamCode}</strong> {td.teamName} (Sec {td.section})
+                                      </span>
+                                    ))}
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
                           );
                         })}
                       </tbody>
@@ -1354,8 +1936,8 @@ export const AdminRooms: React.FC<{
                         className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
                       >
                         <span className="font-medium text-[var(--text-heading)]">
-                          <span className="font-mono">{t.teamCode}</span> · {t.teamName} (
-                          {t.department})
+                          <span className="font-mono">{t.teamCode}</span> · {t.teamName} ({t.department}
+                          {t.semester ? ` Sem ${t.semester}` : ''}{t.subject ? ` · ${t.subject}` : ''})
                         </span>
                         <span className="text-[var(--status-warning-text)]">{t.reason}</span>
                       </div>
@@ -1364,25 +1946,35 @@ export const AdminRooms: React.FC<{
                 </div>
               )}
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                 <Button
                   variant="secondary"
-                  disabled={busyAutoCommit}
-                  onClick={() => {
-                    setAutoCommitError(null);
-                    setAllocPreview(null);
-                  }}
+                  disabled={busyAutoCommit || previewLoading}
+                  onClick={() => void handleOpenAutoPreview()}
                 >
-                  Cancel
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Regenerate Preview
                 </Button>
-                <Button
-                  variant="primary"
-                  loading={busyAutoCommit}
-                  disabled={allocPreview.canAllocateCount === 0}
-                  onClick={() => void handleConfirmAutoAllocate()}
-                >
-                  Confirm Allocation ({allocPreview.canAllocateCount})
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    disabled={busyAutoCommit}
+                    onClick={() => {
+                      setAutoCommitError(null);
+                      setAllocPreview(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    variant="primary"
+                    loading={busyAutoCommit}
+                    disabled={allocPreview.canAllocateCount === 0}
+                    onClick={() => void handleConfirmAutoAllocate()}
+                  >
+                    Confirm Allocation ({allocPreview.canAllocateCount})
+                  </Button>
+                </div>
               </div>
             </div>
           );
@@ -1411,6 +2003,59 @@ export const AdminRooms: React.FC<{
         }
         confirmLabel="Delete Room"
       />
+
+      {/* Update Academic Details Modal (Legacy Queue Correction) */}
+      <Modal
+        open={Boolean(academicEditTeam)}
+        onClose={() => !academicEditBusy && setAcademicEditTeam(null)}
+        title={
+          academicEditTeam
+            ? `Update Academic Details — ${academicEditTeam.teamCode}`
+            : 'Update Academic Details'
+        }
+        subtitle={
+          academicEditTeam
+            ? `${academicEditTeam.teamName} · ${academicEditTeam.projectTitle}`
+            : undefined
+        }
+        maxWidth="max-w-2xl"
+      >
+        {academicEditTeam && (
+          <form onSubmit={handleSaveAcademicCorrection} className="space-y-4">
+            <Alert variant="warning">
+              Stored legacy values: <strong>{academicEditTeam.department || 'Unset'}</strong> ·{' '}
+              <strong>
+                {academicEditTeam.semester ? `Sem ${academicEditTeam.semester}` : 'Unset'}
+              </strong>{' '}
+              · <strong>{academicEditTeam.subjectCode || academicEditTeam.subject || 'Unset'}</strong>.
+              Select a valid Department, Academic Year, Semester, Subject, and Section to move this team into Ready for Allocation.
+            </Alert>
+
+            {academicEditError && <Alert variant="error">{academicEditError}</Alert>}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <AcademicSelectorFields
+                config={academicConfig}
+                value={academicEditForm}
+                onChange={setAcademicEditForm}
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <Button
+                variant="secondary"
+                disabled={academicEditBusy}
+                onClick={() => setAcademicEditTeam(null)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" loading={academicEditBusy}>
+                {academicEditBusy ? 'Saving...' : 'Save Academic Details'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 };

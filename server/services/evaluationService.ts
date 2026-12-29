@@ -9,6 +9,11 @@ import type {
   Team,
 } from '../../src/shared/types.ts';
 import {
+  buildAcademicGroupKey,
+  normalizeSubjectCode,
+  semesterToAcademicYear,
+} from '../../src/shared/academicConfig.ts';
+import {
   calculateEvaluation,
   normalizeAssignedRooms,
   normalizeDepartmentName,
@@ -42,6 +47,34 @@ export function getAllCriteria(db: ExpoDatabase): EvaluationCriterion[] {
   return [...db.criteria].sort((a, b) => a.sortOrder - b.sortOrder);
 }
 
+export function getSubjectCriteria(
+  db: ExpoDatabase,
+  subjectCode?: string,
+): EvaluationCriterion[] {
+  const code = normalizeSubjectCode(subjectCode);
+  if (!code || !db.subjectCriteria?.[code]) return [];
+  return [...db.subjectCriteria[code]].sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export function getActiveSubjectCriteria(
+  db: ExpoDatabase,
+  subjectCode?: string,
+): EvaluationCriterion[] {
+  return getSubjectCriteria(db, subjectCode).filter((c) => c.isActive !== false);
+}
+
+export function getCriteriaForTeam(
+  db: ExpoDatabase,
+  team?: Pick<Team, 'subjectCode' | 'subject'> | null,
+): EvaluationCriterion[] {
+  const code = normalizeSubjectCode(team?.subjectCode);
+  if (code) {
+    const subActive = getActiveSubjectCriteria(db, code);
+    if (subActive.length > 0) return subActive;
+  }
+  return getActiveCriteria(db);
+}
+
 function findAuthorizedJudge(db: ExpoDatabase, userId: string, email: string): Judge | null {
   const emailLower = email.trim().toLowerCase();
   const judge = db.judges.find(
@@ -72,17 +105,31 @@ export function getJudgeWorkspace(
   const judge = findAuthorizedJudge(db, auth.sub, auth.email);
   const evalConfig = getEvaluationConfig(db);
   const publishedCriteria = evalConfig.published ? getActiveCriteria(db) : [];
+  const publishedSubjectCriteria: Record<string, EvaluationCriterion[]> = {};
+  if (evalConfig.published && db.subjectCriteria) {
+    for (const [code, list] of Object.entries(db.subjectCriteria)) {
+      const active = [...(list ?? [])]
+        .filter((c) => c.isActive !== false)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+      if (active.length > 0) publishedSubjectCriteria[code] = active;
+    }
+  }
 
   if (!judge) {
     return {
       judge: null,
       evaluationConfig: evalConfig,
       criteria: publishedCriteria,
+      subjectCriteria: publishedSubjectCriteria,
+      roomSummary: [],
+      assignedSubjects: [],
       teams: [],
       stats: {
         assignedRooms: 0,
         assignedTeams: 0,
+        totalAssignedTeams: 0,
         completedEvaluations: 0,
+        evaluatedTeams: 0,
         pendingEvaluations: 0,
         savedDrafts: 0,
         reopenedCount: 0,
@@ -94,6 +141,9 @@ export function getJudgeWorkspace(
   const normalizedRooms = normalizeAssignedRooms(judge.assignedRooms, db.rooms);
   const roomSet = new Set(normalizedRooms);
   const teamIdSet = new Set(judge.assignedTeamIds);
+  const roomMetaByNo = new Map(
+    db.rooms.map((r) => [r.roomNo.trim().toUpperCase(), r]),
+  );
 
   const seenTeamIds = new Set<string>();
   const allocatedTeams = db.teams
@@ -111,13 +161,17 @@ export function getJudgeWorkspace(
       const leader = teamMembers.find((m) => m.isLeader) ?? teamMembers[0];
       const ev =
         db.evaluations.find((e) => e.teamId === t.id && e.judgeId === judge.id) ?? null;
+      const teamCriteria = evalConfig.published ? getCriteriaForTeam(db, t) : [];
 
       return {
         ...t,
+        academicYear:
+          t.academicYear ?? (t.semester ? semesterToAcademicYear(t.semester) : undefined),
         roomNo: canonicalRoom,
         leaderName: leader?.fullName ?? '',
         memberCount: teamMembers.length,
         presentCount: teamMembers.filter((m) => m.present).length,
+        criteria: teamCriteria,
         // Expose only safe non-PII participant information (omit email & phone)
         members: teamMembers.map((m) => ({
           id: m.id,
@@ -135,12 +189,71 @@ export function getJudgeWorkspace(
   let savedDrafts = 0;
   let reopenedCount = 0;
 
+  const subjectMap = new Map<
+    string,
+    { subjectCode: string; subject: string; department: string; semester?: number; count: number }
+  >();
+  const roomBucketMap = new Map<string, typeof allocatedTeams>();
+  for (const rm of normalizedRooms) {
+    roomBucketMap.set(rm, []);
+  }
+
   for (const t of allocatedTeams) {
     const st = t.evaluation?.status ?? (t.evaluation ? 'submitted' : null);
     if (st === 'submitted') completedEvaluations += 1;
     else if (st === 'draft') savedDrafts += 1;
     else if (st === 'reopened') reopenedCount += 1;
+
+    if (t.roomNo) {
+      const list = roomBucketMap.get(t.roomNo) ?? [];
+      list.push(t);
+      roomBucketMap.set(t.roomNo, list);
+    }
+
+    const subjKey = normalizeSubjectCode(t.subjectCode) || t.subject.trim().toUpperCase();
+    if (subjKey) {
+      const cur = subjectMap.get(subjKey);
+      if (cur) {
+        cur.count += 1;
+      } else {
+        subjectMap.set(subjKey, {
+          subjectCode: t.subjectCode || subjKey,
+          subject: t.subject || subjKey,
+          department: t.department,
+          semester: t.semester,
+          count: 1,
+        });
+      }
+    }
   }
+
+  const roomSummary = Array.from(roomBucketMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+    .map(([roomNo, rTeams]) => {
+      const meta = roomMetaByNo.get(roomNo);
+      const depts = Array.from(new Set(rTeams.map((t) => t.department).filter(Boolean)));
+      const sems = Array.from(new Set(rTeams.map((t) => t.semester).filter((s): s is number => Boolean(s))));
+      const subjs = Array.from(new Set(rTeams.map((t) => t.subjectCode || t.subject).filter(Boolean)));
+      const subjNames = Array.from(new Set(rTeams.map((t) => t.subject).filter(Boolean)));
+      const done = rTeams.filter(
+        (t) => t.evaluation !== null && (t.evaluation.status === 'submitted' || !t.evaluation.status),
+      ).length;
+      const drafts = rTeams.filter((t) => t.evaluation?.status === 'draft').length;
+      return {
+        roomNo,
+        building: meta?.building ?? '',
+        floor: meta?.floor ?? '',
+        department: depts.join(' / '),
+        semester: sems.length === 1 ? sems[0] : undefined,
+        semesters: sems,
+        subjectCode: subjs.join(' / '),
+        subject: subjNames.join(' / '),
+        totalTeams: rTeams.length,
+        evaluatedTeams: done,
+        pendingTeams: Math.max(0, rTeams.length - done),
+        draftTeams: drafts,
+      };
+    });
 
   const assignedTeams = allocatedTeams.length;
   const pendingEvaluations = Math.max(0, assignedTeams - completedEvaluations);
@@ -154,11 +267,16 @@ export function getJudgeWorkspace(
     },
     evaluationConfig: evalConfig,
     criteria: publishedCriteria,
+    subjectCriteria: publishedSubjectCriteria,
+    roomSummary,
+    assignedSubjects: Array.from(subjectMap.values()),
     teams: allocatedTeams,
     stats: {
       assignedRooms: normalizedRooms.length,
       assignedTeams,
+      totalAssignedTeams: assignedTeams,
       completedEvaluations,
+      evaluatedTeams: completedEvaluations,
       pendingEvaluations,
       savedDrafts,
       reopenedCount,
@@ -173,6 +291,8 @@ function buildCriteriaSnapshot(criteria: EvaluationCriterion[]): EvaluationCrite
     name: c.name,
     description: c.description,
     maxMarks: c.maxMarks,
+    weightage: c.weightage,
+    subjectCode: c.subjectCode,
     sortOrder: c.sortOrder,
   }));
 }
@@ -209,7 +329,7 @@ export async function saveEvaluationDraft(
         400,
       );
     }
-    const activeCriteria = getActiveCriteria(db);
+    const activeCriteria = getCriteriaForTeam(db, team);
     if (activeCriteria.length === 0) {
       throw new AuthWorkflowError('Evaluation criteria are not configured.', 400);
     }
@@ -245,6 +365,8 @@ export async function saveEvaluationDraft(
       existing.totalScore = calc.totalAwarded;
       existing.maxTotal = calc.totalMaximum;
       existing.percentage = calc.percentage;
+      existing.subjectCode = team.subjectCode || existing.subjectCode;
+      existing.weightedUsed = calc.weightedUsed;
       existing.comments = cleanComments;
       existing.suggestions = cleanSuggestions;
       existing.updatedAt = now;
@@ -254,6 +376,8 @@ export async function saveEvaluationDraft(
         id: generateId('ev'),
         teamId: team.id,
         judgeId: judge.id,
+        subjectCode: team.subjectCode || undefined,
+        weightedUsed: calc.weightedUsed,
         evaluationRound: evalConfig.roundName,
         criteriaVersion: evalConfig.version,
         criteriaSnapshot: buildCriteriaSnapshot(activeCriteria),
@@ -346,7 +470,7 @@ export async function submitJudgeEvaluation(
           400,
         );
       }
-      const activeCriteria = getActiveCriteria(db);
+      const activeCriteria = getCriteriaForTeam(db, team);
       if (activeCriteria.length === 0) {
         throw new AuthWorkflowError('Evaluation criteria are not configured.', 400);
       }
@@ -411,6 +535,8 @@ export async function submitJudgeEvaluation(
           existing.criteriaSnapshot = buildCriteriaSnapshot(applicableCriteria);
         }
         existing.evaluationRound = existing.evaluationRound ?? evalConfig.roundName;
+        existing.subjectCode = team.subjectCode || existing.subjectCode;
+        existing.weightedUsed = calc.weightedUsed;
         existing.status = 'submitted';
         existing.scores = calc.cleanScores;
         existing.totalScore = calc.totalAwarded;
@@ -440,6 +566,8 @@ export async function submitJudgeEvaluation(
           id: generateId('ev'),
           teamId: team.id,
           judgeId: judge.id,
+          subjectCode: team.subjectCode || undefined,
+          weightedUsed: calc.weightedUsed,
           evaluationRound: evalConfig.roundName,
           criteriaVersion: evalConfig.version,
           criteriaSnapshot: buildCriteriaSnapshot(applicableCriteria),
@@ -795,9 +923,24 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       teamName: t.teamName,
       projectTitle: t.projectTitle,
       department: t.department,
+      academicYear:
+        t.academicYear ?? (t.semester ? semesterToAcademicYear(t.semester) : undefined),
       semester: t.semester,
       section: t.section,
+      subjectCode: t.subjectCode,
       subject: t.subject,
+      rankingGroupKey: buildAcademicGroupKey(
+        normalizeDepartmentName(t.department, t.section) || t.department,
+        t.semester,
+        t.subjectCode || t.subject,
+      ),
+      rankingGroupLabel: [
+        normalizeDepartmentName(t.department, t.section) || t.department,
+        t.semester ? `Sem ${t.semester}` : '',
+        t.subjectCode || t.subject,
+      ]
+        .filter(Boolean)
+        .join(' · '),
       roomNo: canonicalRoom || 'Unassigned',
       expectedJudges: expectedJudges.length,
       completedJudges: completedAssignedJudges.length,
@@ -821,27 +964,43 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
     };
   });
 
-  // Official Competition Rankings: strictly fully evaluated teams qualify (never publish partial scores into rankings)
+  // Official Competition Rankings: strictly fully evaluated teams qualify, ranked INDEPENDENTLY within each Department + Semester + Subject cohort
   const rankEligible = teamRowsRaw
-    .filter((r) => r.status === 'COMPLETED' && r.submittedCount > 0 && r.expectedJudges > 0)
-    .sort((a, b) => {
+    .filter((r) => r.status === 'COMPLETED' && r.submittedCount > 0 && r.expectedJudges > 0);
+
+  const cohorts = new Map<string, typeof rankEligible>();
+  for (const row of rankEligible) {
+    const list = cohorts.get(row.rankingGroupKey) ?? [];
+    list.push(row);
+    cohorts.set(row.rankingGroupKey, list);
+  }
+
+  const rankByTeamId = new Map<string, number>();
+  for (const groupRows of cohorts.values()) {
+    groupRows.sort((a, b) => {
       const scoreA = a.finalScore ?? a.avgScore;
       const scoreB = b.finalScore ?? b.avgScore;
       if (b.avgPercentage !== a.avgPercentage) return b.avgPercentage - a.avgPercentage;
       if (scoreB !== scoreA) return scoreB - scoreA;
       return a.teamCode.localeCompare(b.teamCode);
     });
-
-  const rankByTeamId = new Map<string, number>();
-  let currentRank = 0;
-  let prevPct: number | null = null;
-  rankEligible.forEach((row, idx) => {
-    if (prevPct === null || row.avgPercentage < prevPct) {
-      currentRank = idx + 1;
-      prevPct = row.avgPercentage;
-    }
-    rankByTeamId.set(row.teamId, currentRank);
-  });
+    let currentRank = 0;
+    let prevPct: number | null = null;
+    let prevScore: number | null = null;
+    groupRows.forEach((row, idx) => {
+      const scoreVal = row.finalScore ?? row.avgScore;
+      if (
+        prevPct === null ||
+        row.avgPercentage < prevPct ||
+        (row.avgPercentage === prevPct && prevScore !== null && scoreVal < prevScore)
+      ) {
+        currentRank = idx + 1;
+        prevPct = row.avgPercentage;
+        prevScore = scoreVal;
+      }
+      rankByTeamId.set(row.teamId, currentRank);
+    });
+  }
 
   const rows = [...teamRowsRaw]
     .map((r) => ({
@@ -851,6 +1010,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
     .sort((a, b) => {
       if (a.officialRank !== null && b.officialRank !== null) {
         if (a.officialRank !== b.officialRank) return a.officialRank - b.officialRank;
+        if (b.avgPercentage !== a.avgPercentage) return b.avgPercentage - a.avgPercentage;
         return a.teamCode.localeCompare(b.teamCode);
       }
       if (a.officialRank !== null) return -1;
@@ -878,9 +1038,12 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         teamName: t?.teamName ?? 'Removed Team',
         projectTitle: t?.projectTitle ?? '',
         department: t?.department ?? '',
+        academicYear: t?.academicYear,
         semester: t?.semester,
         section: t?.section ?? '',
+        subjectCode: e.subjectCode || t?.subjectCode,
         subject: t?.subject ?? '',
+        weightedUsed: e.weightedUsed,
         roomNo: t ? resolveCanonicalRoomNo(t.roomNo, db.rooms) || 'Unassigned' : 'Unassigned',
         judgeId: e.judgeId,
         judgeName: j?.fullName ?? 'Judge',
@@ -931,6 +1094,15 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         : deptSet.length === 0
           ? 'Unspecified'
           : deptSet.join(' / ');
+    const semSet = Array.from(
+      new Set(roomTeams.map((t) => t.semester).filter((s): s is number => Boolean(s))),
+    ).sort((a, b) => a - b);
+    const subjSet = Array.from(
+      new Set(roomTeams.map((t) => t.subjectCode || t.subject).filter(Boolean)),
+    );
+    const subjNameSet = Array.from(
+      new Set(roomTeams.map((t) => t.subject).filter(Boolean)),
+    );
 
     const expected = roomTeams.length * roomJudges.length;
     let submitted = 0;
@@ -978,6 +1150,9 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
       floor: r.floor,
       capacity: r.capacity,
       department,
+      semester: semSet.length === 1 ? semSet[0] : undefined,
+      subjectCode: subjSet.join(' / '),
+      subject: subjNameSet.join(' / '),
       teamsCount: roomTeams.length,
       judgesCount: roomJudges.length,
       coverageStatus,
@@ -994,6 +1169,10 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
         teamCode: t.teamCode,
         teamName: t.teamName,
         projectTitle: t.projectTitle,
+        department: t.department,
+        semester: t.semester,
+        subjectCode: t.subjectCode,
+        subject: t.subject,
       })),
       expectedEvaluations: expected,
       submittedEvaluations: submitted,
@@ -1058,6 +1237,7 @@ export function buildAdminEvaluationsPayload(db: ExpoDatabase) {
   return {
     criteria: allCriteria,
     activeCriteria,
+    subjectCriteria: db.subjectCriteria ?? {},
     evaluationConfig: evalConfig,
     summary: {
       totalJudges: db.judges.length,
@@ -1105,15 +1285,26 @@ export async function upsertCriterion(
     name: string;
     description: string;
     maxMarks: number;
+    weightage?: number;
+    subjectCode?: string;
     sortOrder?: number;
     isActive?: boolean;
   },
-): Promise<{ criteria: EvaluationCriterion[]; evaluationConfig: EvaluationConfig }> {
+): Promise<{
+  criteria: EvaluationCriterion[];
+  subjectCriteria: Record<string, EvaluationCriterion[]>;
+  evaluationConfig: EvaluationConfig;
+}> {
   return runDbMutation(async (db) => {
     ensureDbShape(db);
     const name = input.name.trim();
     const description = input.description.trim();
     const maxMarks = Math.round(Number(input.maxMarks));
+    const cleanSubj = input.subjectCode ? normalizeSubjectCode(input.subjectCode) : '';
+    const weightageVal =
+      typeof input.weightage === 'number' && Number.isFinite(input.weightage)
+        ? Math.round(input.weightage * 100) / 100
+        : undefined;
 
     if (name.length < 2 || name.length > 120) {
       throw new AuthWorkflowError('Criterion name must be 2–120 characters.', 400);
@@ -1124,28 +1315,60 @@ export async function upsertCriterion(
     if (!Number.isInteger(maxMarks) || maxMarks < 1 || maxMarks > 500) {
       throw new AuthWorkflowError('Maximum marks must be a whole number from 1 to 500.', 400);
     }
+    if (weightageVal !== undefined && (weightageVal <= 0 || weightageVal > 100)) {
+      throw new AuthWorkflowError('Weightage must be greater than 0 and at most 100.', 400);
+    }
 
     bumpVersionIfLocked(db);
     const cfg = getEvaluationConfig(db);
+    if (!db.subjectCriteria) db.subjectCriteria = {};
+
+    const locateExistingList = (): { list: EvaluationCriterion[]; existing?: EvaluationCriterion } => {
+      if (input.id) {
+        const globalHit = db.criteria.find((c) => c.id === input.id);
+        if (globalHit) return { list: db.criteria, existing: globalHit };
+        for (const list of Object.values(db.subjectCriteria ?? {})) {
+          const hit = list.find((c) => c.id === input.id);
+          if (hit) return { list, existing: hit };
+        }
+      }
+      if (cleanSubj) {
+        if (!db.subjectCriteria![cleanSubj]) db.subjectCriteria![cleanSubj] = [];
+        return { list: db.subjectCriteria![cleanSubj] };
+      }
+      return { list: db.criteria };
+    };
 
     if (input.id) {
-      const existing = db.criteria.find((c) => c.id === input.id);
-      if (!existing) {
+      const found = locateExistingList();
+      if (!found.existing) {
         throw new AuthWorkflowError('Criterion not found.', 404);
       }
+      const existing = found.existing;
       existing.name = name;
       existing.description = description;
       existing.maxMarks = maxMarks;
+      if (weightageVal !== undefined) existing.weightage = weightageVal;
+      else if (input.weightage === undefined) {
+        // leave existing weightage unchanged unless explicitly provided
+      } else {
+        delete existing.weightage;
+      }
       if (typeof input.sortOrder === 'number') existing.sortOrder = input.sortOrder;
       if (typeof input.isActive === 'boolean') existing.isActive = input.isActive;
       existing.configVersion = cfg.version;
     } else {
-      const maxSort = db.criteria.reduce((m, c) => Math.max(m, c.sortOrder), 0);
-      db.criteria.push({
+      const targetList = cleanSubj
+        ? (db.subjectCriteria[cleanSubj] ??= [])
+        : db.criteria;
+      const maxSort = targetList.reduce((m, c) => Math.max(m, c.sortOrder), 0);
+      targetList.push({
         id: generateId('cr'),
         name,
         description,
         maxMarks,
+        ...(weightageVal !== undefined ? { weightage: weightageVal } : {}),
+        ...(cleanSubj ? { subjectCode: cleanSubj } : {}),
         sortOrder: typeof input.sortOrder === 'number' ? input.sortOrder : maxSort + 1,
         isActive: input.isActive ?? true,
         configVersion: cfg.version,
@@ -1153,20 +1376,45 @@ export async function upsertCriterion(
     }
 
     await saveDb();
-    return { criteria: getAllCriteria(db), evaluationConfig: cfg };
+    return {
+      criteria: getAllCriteria(db),
+      subjectCriteria: db.subjectCriteria ?? {},
+      evaluationConfig: cfg,
+    };
   });
 }
 
 export async function removeCriterion(
   _db: ExpoDatabase,
   criterionId: string,
-): Promise<{ criteria: EvaluationCriterion[]; evaluationConfig: EvaluationConfig }> {
+): Promise<{
+  criteria: EvaluationCriterion[];
+  subjectCriteria: Record<string, EvaluationCriterion[]>;
+  evaluationConfig: EvaluationConfig;
+}> {
   return runDbMutation(async (db) => {
     ensureDbShape(db);
-    const idx = db.criteria.findIndex((c) => c.id === criterionId);
-    if (idx === -1) {
+    if (!db.subjectCriteria) db.subjectCriteria = {};
+
+    let targetList: EvaluationCriterion[] | null = null;
+    let idx = db.criteria.findIndex((c) => c.id === criterionId);
+    if (idx !== -1) {
+      targetList = db.criteria;
+    } else {
+      for (const list of Object.values(db.subjectCriteria)) {
+        const subIdx = list.findIndex((c) => c.id === criterionId);
+        if (subIdx !== -1) {
+          targetList = list;
+          idx = subIdx;
+          break;
+        }
+      }
+    }
+
+    if (!targetList || idx === -1) {
       throw new AuthWorkflowError('Criterion not found.', 404);
     }
+
     const usedInHistory = db.evaluations.some(
       (e) =>
         (e.status ?? 'submitted') !== 'draft' &&
@@ -1180,23 +1428,37 @@ export async function removeCriterion(
       );
     }
     bumpVersionIfLocked(db);
-    db.criteria.splice(idx, 1);
-    // Re-sequence sortOrder cleanly
-    getAllCriteria(db).forEach((c, i) => {
-      c.sortOrder = i + 1;
-    });
+    targetList.splice(idx, 1);
+    [...targetList]
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .forEach((c, i) => {
+        c.sortOrder = i + 1;
+      });
     await saveDb();
-    return { criteria: getAllCriteria(db), evaluationConfig: getEvaluationConfig(db) };
+    return {
+      criteria: getAllCriteria(db),
+      subjectCriteria: db.subjectCriteria ?? {},
+      evaluationConfig: getEvaluationConfig(db),
+    };
   });
 }
 
 export async function reorderCriteria(
   _db: ExpoDatabase,
   orderedIds: string[],
-): Promise<{ criteria: EvaluationCriterion[] }> {
+  subjectCode?: string,
+): Promise<{
+  criteria: EvaluationCriterion[];
+  subjectCriteria: Record<string, EvaluationCriterion[]>;
+}> {
   return runDbMutation(async (db) => {
     ensureDbShape(db);
-    const byId = new Map(db.criteria.map((c) => [c.id, c]));
+    const cleanSubj = subjectCode ? normalizeSubjectCode(subjectCode) : '';
+    const targetList =
+      cleanSubj && db.subjectCriteria?.[cleanSubj]
+        ? db.subjectCriteria[cleanSubj]
+        : db.criteria;
+    const byId = new Map(targetList.map((c) => [c.id, c]));
     let order = 1;
     for (const id of orderedIds) {
       const c = byId.get(id);
@@ -1209,7 +1471,10 @@ export async function reorderCriteria(
       remaining.sortOrder = order++;
     }
     await saveDb();
-    return { criteria: getAllCriteria(db) };
+    return {
+      criteria: getAllCriteria(db),
+      subjectCriteria: db.subjectCriteria ?? {},
+    };
   });
 }
 

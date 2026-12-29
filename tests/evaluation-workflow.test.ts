@@ -562,10 +562,11 @@ test('End-to-end Room-Based Evaluation Integration: A-412 (10 teams × 3 judges 
           projectTitle: `Smart Project ${i}`,
           projectDescription: `Engineering prototype #${i} in A-412`,
           department: 'CSE',
-          semester: 6,
+          semester: 3,
           section: 'A',
-          subject: 'Project Expo',
-          className: '6th Sem CSE-A',
+          subjectCode: 'DBMS',
+          subject: 'Database Management Systems',
+          className: '3rd Sem CSE-A',
           roomNo: 'A-412',
           members: [
             {
@@ -597,11 +598,12 @@ test('End-to-end Room-Based Evaluation Integration: A-412 (10 teams × 3 judges 
       body: JSON.stringify({
         teamName: 'Team Beta B210',
         projectTitle: 'Edge Vision B210',
-        department: 'ECE',
-        semester: 6,
+        department: 'EC',
+        semester: 3,
         section: 'A',
-        subject: 'Project Expo',
-        className: '6th Sem ECE-A',
+        subjectCode: 'AEC',
+        subject: 'Analog Electronic Circuit',
+        className: '3rd Sem EC-A',
         roomNo: 'B-210',
         members: [
           {
@@ -930,7 +932,7 @@ test('End-to-end Room-Based Evaluation Integration: A-412 (10 teams × 3 judges 
         await fetch(`${base}/admin/rooms/assign`, {
           method: 'POST',
           headers: authHeaders(adminToken),
-          body: JSON.stringify({ teamId: b210Team.id, roomNo: 'A-412' }),
+          body: JSON.stringify({ teamId: b210Team.id, roomNo: 'A-412', allowOverride: true }),
         })
       ).status,
       200,

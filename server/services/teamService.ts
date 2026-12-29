@@ -1,4 +1,9 @@
 import crypto from 'crypto';
+import {
+  buildAcademicGroupKey,
+  normalizeAcademicConfig,
+  resolveAcademicSelection,
+} from '../../src/shared/academicConfig.ts';
 import type {
   ActivationToken,
   ExpoDatabase,
@@ -18,6 +23,7 @@ import {
   normalizeText,
   type ImportedTeam,
 } from '../../src/shared/teamImportSchema.ts';
+import { resolveCanonicalRoomNo } from '../../src/shared/evaluationUtils.ts';
 import { generateId, generateOpaqueToken, hashPassword } from '../auth.ts';
 import { ensureDbShape, runDbMutation, saveDb, userHasRole } from '../store.ts';
 
@@ -53,9 +59,11 @@ export interface UnifiedTeamDraft {
   projectTitle: string;
   projectDescription: string;
   department: string;
+  academicYear?: number;
   semester?: number;
   section: string;
   subject: string;
+  subjectCode?: string;
   className: string;
   roomNo: string;
   members: Array<{
@@ -228,17 +236,56 @@ export async function createTeamsWithParticipants(
       throw new TeamCreationError('No teams provided for registration.', 400);
     }
 
+    const academicConfig = normalizeAcademicConfig(db.academicConfig);
+    const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+    const teamById = new Map(db.teams.map((t) => [t.id, t]));
+    const existingMemberQrs = new Set(db.members.map((m) => m.qrToken.toUpperCase()));
+
     const existingExternalIds = new Set(
       db.teams
         .flatMap((t) => [t.teamCode, t.externalTeamId].filter(Boolean) as string[])
         .map((s) => s.trim().toUpperCase()),
     );
-    const existingEmails = new Set(db.members.map((m) => normalizeEmail(m.email)));
-    const existingSrns = new Set(db.members.map((m) => normalizeSrn(m.studentCode)));
+
+    const existingParticipations = new Set<string>();
+    const existingEmailToSrn = new Map<string, string>();
+    const existingSrnToEmail = new Map<string, string>();
+    for (const m of db.members) {
+      const parent = teamById.get(m.teamId);
+      if (parent && parent.isActive === false) continue;
+      const emailKey = normalizeEmail(m.email);
+      const srnKey = normalizeSrn(m.studentCode);
+      const dept = (parent?.department ?? m.department).trim().toUpperCase();
+      const sem = parent?.semester ?? m.semester ?? 0;
+      const subj = (parent?.subjectCode || m.subjectCode || parent?.subject || m.subject || '').trim().toUpperCase();
+      const groupKey = buildAcademicGroupKey(dept, sem, subj) || `${dept}::${sem}::${subj}`;
+      existingParticipations.add(`email:${emailKey}::${groupKey}`);
+      existingParticipations.add(`srn:${srnKey}::${groupKey}`);
+      if (emailKey && srnKey) {
+        if (!existingEmailToSrn.has(emailKey)) existingEmailToSrn.set(emailKey, srnKey);
+        if (!existingSrnToEmail.has(srnKey)) existingSrnToEmail.set(srnKey, emailKey);
+      }
+    }
 
     const batchExternalIds = new Set<string>();
-    const batchEmails = new Set<string>();
-    const batchSrns = new Set<string>();
+    const batchParticipations = new Set<string>();
+    const batchEmailToSrn = new Map<string, string>();
+    const batchSrnToEmail = new Map<string, string>();
+    const batchRoomOccupied = new Map<string, number>();
+    const batchRoomGroup = new Map<string, string>();
+
+    interface ResolvedDraftMeta {
+      dept: string;
+      academicYear: number;
+      semester: number;
+      subjectCode: string;
+      subjectName: string;
+      offeringId: string;
+      section: string;
+      className: string;
+      roomNo: string;
+    }
+    const resolvedDrafts: ResolvedDraftMeta[] = [];
 
     for (const draft of drafts) {
       const extId = draft.externalTeamId?.trim().toUpperCase();
@@ -247,6 +294,76 @@ export async function createTeamsWithParticipants(
           throw new TeamCreationError(`Team ID "${extId}" is already registered.`, 409);
         }
         batchExternalIds.add(extId);
+      }
+
+      const acad = resolveAcademicSelection(academicConfig, {
+        department: draft.department,
+        academicYear: draft.academicYear,
+        semester: draft.semester,
+        subject: draft.subject,
+        subjectCode: draft.subjectCode,
+        requireActive: true,
+      });
+      if (!acad.valid || !acad.semester || !acad.subjectCode || !acad.academicYear || !acad.offering) {
+        throw new TeamCreationError(
+          acad.error || 'Select a valid Department, Academic Year, Semester, and Subject combination.',
+          400,
+        );
+      }
+
+      const section = normalizeText(draft.section).toUpperCase();
+      if (!section) {
+        throw new TeamCreationError(`Team "${draft.teamName}" requires a section.`, 400);
+      }
+      const dept = acad.departmentCode;
+      const sem = acad.semester;
+      const subjCode = acad.subjectCode;
+      const subjName = acad.subjectName ?? subjCode;
+      const groupKey = buildAcademicGroupKey(dept, sem, subjCode);
+      const canonicalRoom = draft.roomNo ? resolveCanonicalRoomNo(draft.roomNo, activeRooms) : '';
+
+      if (canonicalRoom) {
+        const roomObj = activeRooms.find((r) => r.roomNo.trim().toUpperCase() === canonicalRoom);
+        if (!roomObj) {
+          throw new TeamCreationError(`Room ${canonicalRoom} does not exist or is inactive.`, 404);
+        }
+        const roomTeams = db.teams.filter(
+          (t) =>
+            t.isActive !== false &&
+            resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === canonicalRoom,
+        );
+        const totalAfter = roomTeams.length + (batchRoomOccupied.get(canonicalRoom) ?? 0) + 1;
+        if (totalAfter > roomObj.capacity) {
+          throw new TeamCreationError(
+            `Room ${canonicalRoom} is at full capacity (${roomObj.capacity}).`,
+            409,
+          );
+        }
+        const existingGroup =
+          batchRoomGroup.get(canonicalRoom) ??
+          (() => {
+            const keys = new Set(
+              roomTeams
+                .map((rt) =>
+                  buildAcademicGroupKey(
+                    rt.department,
+                    rt.semester,
+                    rt.subjectCode || rt.subject,
+                  ),
+                )
+                .filter(Boolean),
+            );
+            return keys.size === 1 ? Array.from(keys)[0] : keys.size > 1 ? '__MIXED__' : null;
+          })();
+
+        if (existingGroup && existingGroup !== groupKey) {
+          throw new TeamCreationError(
+            `Room ${canonicalRoom} already hosts a different academic cohort and cannot mix ${dept} Sem ${sem} ${subjCode}.`,
+            409,
+          );
+        }
+        batchRoomOccupied.set(canonicalRoom, (batchRoomOccupied.get(canonicalRoom) ?? 0) + 1);
+        batchRoomGroup.set(canonicalRoom, groupKey);
       }
 
       if (draft.members.length < 1 || draft.members.length > MAX_TEAM_SIZE) {
@@ -268,11 +385,37 @@ export async function createTeamsWithParticipants(
         const emailKey = normalizeEmail(m.email);
         const srnKey = normalizeSrn(m.studentCode);
 
-        if (existingEmails.has(emailKey) || batchEmails.has(emailKey)) {
-          throw new TeamCreationError(`Duplicate participant email: ${m.email}`, 409);
+        const knownSrn = existingEmailToSrn.get(emailKey) ?? batchEmailToSrn.get(emailKey);
+        if (knownSrn && knownSrn !== srnKey) {
+          throw new TeamCreationError(
+            `Email "${m.email}" is already linked to student ID "${knownSrn}".`,
+            409,
+          );
         }
-        if (existingSrns.has(srnKey) || batchSrns.has(srnKey)) {
-          throw new TeamCreationError(`Duplicate participant SRN: ${m.studentCode}`, 409);
+        const knownEmail = existingSrnToEmail.get(srnKey) ?? batchSrnToEmail.get(srnKey);
+        if (knownEmail && knownEmail !== emailKey) {
+          throw new TeamCreationError(
+            `Student ID "${m.studentCode}" is already linked to email "${knownEmail}".`,
+            409,
+          );
+        }
+        batchEmailToSrn.set(emailKey, srnKey);
+        batchSrnToEmail.set(srnKey, emailKey);
+
+        const emailPart = `email:${emailKey}::${groupKey}`;
+        const srnPart = `srn:${srnKey}::${groupKey}`;
+
+        if (existingParticipations.has(emailPart) || batchParticipations.has(emailPart)) {
+          throw new TeamCreationError(
+            `Duplicate participant email "${m.email}" in ${dept} Sem ${sem} (${subjCode}).`,
+            409,
+          );
+        }
+        if (existingParticipations.has(srnPart) || batchParticipations.has(srnPart)) {
+          throw new TeamCreationError(
+            `Duplicate participant SRN "${m.studentCode}" in ${dept} Sem ${sem} (${subjCode}).`,
+            409,
+          );
         }
 
         if (m.isLeader) {
@@ -287,9 +430,21 @@ export async function createTeamsWithParticipants(
           }
         }
 
-        batchEmails.add(emailKey);
-        batchSrns.add(srnKey);
+        batchParticipations.add(emailPart);
+        batchParticipations.add(srnPart);
       }
+
+      resolvedDrafts.push({
+        dept,
+        academicYear: acad.academicYear,
+        semester: sem,
+        subjectCode: subjCode,
+        subjectName: subjName,
+        offeringId: acad.offering.id,
+        section,
+        className: generateClassName(sem, dept, section),
+        roomNo: canonicalRoom,
+      });
     }
 
     const snapshotTeams = [...db.teams];
@@ -305,15 +460,11 @@ export async function createTeamsWithParticipants(
     const nowIso = new Date().toISOString();
 
     try {
-      for (const draft of [...drafts].reverse()) {
+      for (let i = drafts.length - 1; i >= 0; i -= 1) {
+        const draft = drafts[i];
+        const meta = resolvedDrafts[i];
         const teamId = generateId('tm');
         const teamCode = generateUniqueTeamCode(db, draft.externalTeamId);
-        const dept = normalizeText(draft.department).toUpperCase();
-        const section = normalizeText(draft.section).toUpperCase();
-        const subject = normalizeText(draft.subject) || 'Project Expo';
-        const className =
-          normalizeText(draft.className) ||
-          (draft.semester ? generateClassName(draft.semester, dept, section) : 'Final Year');
 
         const newMembers: TeamMember[] = draft.members.map((m) => {
           const srnKey = normalizeSrn(m.studentCode);
@@ -330,6 +481,15 @@ export async function createTeamsWithParticipants(
           if (existingUser) {
             restoreUserRoleAuthorization(db, existingUser.id, 'student');
           }
+          let qrToken = `INX-STU-${srnKey}`;
+          if (existingMemberQrs.has(qrToken.toUpperCase())) {
+            qrToken = `INX-STU-${srnKey}-${meta.subjectCode}`;
+            if (existingMemberQrs.has(qrToken.toUpperCase())) {
+              qrToken = generateOpaqueToken(`INX-STU-${srnKey}`);
+            }
+          }
+          existingMemberQrs.add(qrToken.toUpperCase());
+
           return {
             id: generateId('st'),
             teamId,
@@ -338,12 +498,15 @@ export async function createTeamsWithParticipants(
             fullName: normalizeText(m.fullName),
             email: emailKey,
             phone: normalizePhone(m.phone),
-            department: dept,
-            section,
-            subject,
-            className,
+            department: meta.dept,
+            academicYear: meta.academicYear,
+            semester: meta.semester,
+            section: meta.section,
+            subject: meta.subjectName,
+            subjectCode: meta.subjectCode,
+            className: meta.className,
             isLeader: Boolean(m.isLeader),
-            qrToken: `INX-STU-${srnKey}`,
+            qrToken,
             present: false,
           };
         });
@@ -358,12 +521,16 @@ export async function createTeamsWithParticipants(
           teamName: normalizeText(draft.teamName),
           projectTitle: normalizeText(draft.projectTitle),
           projectDescription: normalizeText(draft.projectDescription),
-          department: dept,
-          ...(typeof draft.semester === 'number' ? { semester: draft.semester } : {}),
-          section,
-          subject,
-          className,
-          roomNo: normalizeText(draft.roomNo).toUpperCase(),
+          department: meta.dept,
+          academicYear: meta.academicYear,
+          semester: meta.semester,
+          section: meta.section,
+          subject: meta.subjectName,
+          subjectCode: meta.subjectCode,
+          academicOfferingId: meta.offeringId,
+          academicConfigRequired: false,
+          className: meta.className,
+          roomNo: meta.roomNo,
           leaderId: leader.id,
           qrToken: generateOpaqueToken(`INX-TEAM-${teamCode}`),
           certificateApproved: false,
@@ -408,11 +575,13 @@ export function importedTeamsToDrafts(teams: ImportedTeam[]): UnifiedTeamDraft[]
     projectTitle: t.projectTitle,
     projectDescription: t.projectSummary ?? '',
     department: t.department,
+    academicYear: t.academicYear,
     semester: t.semester,
     section: t.section,
     subject: t.subject,
+    subjectCode: t.subjectCode,
     className: t.className,
-    roomNo: '',
+    roomNo: t.roomNo ?? '',
     members: t.members.map((m) => ({
       studentCode: m.srn,
       fullName: m.fullName,
@@ -582,11 +751,48 @@ export async function addTeamMemberAtomic(
       throw new TeamCreationError('Provide a valid participant email address.', 400);
     }
 
-    if (db.members.some((m) => normalizeSrn(m.studentCode) === srnKey)) {
-      throw new TeamCreationError(`Duplicate participant SRN: ${draft.studentCode}`, 409);
+    const groupKey =
+      buildAcademicGroupKey(
+        team.department,
+        team.semester,
+        team.subjectCode || team.subject,
+      ) || `${team.department}::${team.semester ?? 0}::${team.subject}`;
+
+    const teamMap = new Map(db.teams.map((t) => [t.id, t]));
+    const sameSubjectMembers = db.members.filter((m) => {
+      const pt = teamMap.get(m.teamId);
+      if (pt && pt.isActive === false) return false;
+      const k =
+        buildAcademicGroupKey(
+          pt?.department ?? m.department,
+          pt?.semester ?? m.semester,
+          pt?.subjectCode || m.subjectCode || pt?.subject || m.subject,
+        ) || `${pt?.department ?? m.department}::${pt?.semester ?? m.semester ?? 0}::${pt?.subject ?? m.subject}`;
+      return k === groupKey;
+    });
+
+    if (sameSubjectMembers.some((m) => normalizeSrn(m.studentCode) === srnKey)) {
+      throw new TeamCreationError(`Duplicate participant SRN in this subject: ${draft.studentCode}`, 409);
     }
-    if (db.members.some((m) => normalizeEmail(m.email) === emailKey)) {
-      throw new TeamCreationError(`Duplicate participant email: ${draft.email}`, 409);
+    if (sameSubjectMembers.some((m) => normalizeEmail(m.email) === emailKey)) {
+      throw new TeamCreationError(`Duplicate participant email in this subject: ${draft.email}`, 409);
+    }
+
+    const conflictSrn = db.members.find((m) => normalizeEmail(m.email) === emailKey && normalizeSrn(m.studentCode) !== srnKey);
+    if (conflictSrn) {
+      throw new TeamCreationError(`Email "${draft.email}" is linked to SRN "${conflictSrn.studentCode}".`, 409);
+    }
+    const conflictEmail = db.members.find((m) => normalizeSrn(m.studentCode) === srnKey && normalizeEmail(m.email) !== emailKey);
+    if (conflictEmail) {
+      throw new TeamCreationError(`SRN "${draft.studentCode}" is linked to email "${conflictEmail.email}".`, 409);
+    }
+
+    let qrToken = `INX-STU-${srnKey}`;
+    if (db.members.some((m) => m.qrToken.toUpperCase() === qrToken.toUpperCase())) {
+      qrToken = `INX-STU-${srnKey}-${team.subjectCode || team.teamCode}`;
+      if (db.members.some((m) => m.qrToken.toUpperCase() === qrToken.toUpperCase())) {
+        qrToken = generateOpaqueToken(`INX-STU-${srnKey}`);
+      }
     }
 
     const member: TeamMember = {
@@ -597,11 +803,14 @@ export async function addTeamMemberAtomic(
       email: emailKey,
       phone: normalizePhone(draft.phone ?? ''),
       department: team.department,
+      academicYear: team.academicYear,
+      semester: team.semester,
       section: team.section,
       subject: team.subject,
+      subjectCode: team.subjectCode,
       className: team.className,
       isLeader: false,
-      qrToken: `INX-STU-${srnKey}`,
+      qrToken,
       present: false,
     };
 
@@ -652,15 +861,43 @@ export async function updateTeamMemberAtomic(
       throw new TeamCreationError('Provide a valid email address.', 400);
     }
 
+    const teamMap = new Map(db.teams.map((t) => [t.id, t]));
+    const groupKey =
+      buildAcademicGroupKey(
+        team.department,
+        team.semester,
+        team.subjectCode || team.subject,
+      ) || `${team.department}::${team.semester ?? 0}::${team.subject}`;
+
     if (
-      db.members.some((m) => m.id !== member.id && normalizeSrn(m.studentCode) === nextSrn)
+      db.members.some((m) => {
+        if (m.id === member.id || normalizeSrn(m.studentCode) !== nextSrn) return false;
+        const pt = teamMap.get(m.teamId);
+        const k =
+          buildAcademicGroupKey(
+            pt?.department ?? m.department,
+            pt?.semester ?? m.semester,
+            pt?.subjectCode || m.subjectCode || pt?.subject || m.subject,
+          ) || `${pt?.department ?? m.department}::${pt?.semester ?? m.semester ?? 0}::${pt?.subject ?? m.subject}`;
+        return k === groupKey;
+      })
     ) {
-      throw new TeamCreationError(`SRN "${nextSrn}" is already registered to another participant.`, 409);
+      throw new TeamCreationError(`SRN "${nextSrn}" is already registered in this subject.`, 409);
     }
     if (
-      db.members.some((m) => m.id !== member.id && normalizeEmail(m.email) === nextEmail)
+      db.members.some((m) => {
+        if (m.id === member.id || normalizeEmail(m.email) !== nextEmail) return false;
+        const pt = teamMap.get(m.teamId);
+        const k =
+          buildAcademicGroupKey(
+            pt?.department ?? m.department,
+            pt?.semester ?? m.semester,
+            pt?.subjectCode || m.subjectCode || pt?.subject || m.subject,
+          ) || `${pt?.department ?? m.department}::${pt?.semester ?? m.semester ?? 0}::${pt?.subject ?? m.subject}`;
+        return k === groupKey;
+      })
     ) {
-      throw new TeamCreationError(`Email "${nextEmail}" is already registered to another participant.`, 409);
+      throw new TeamCreationError(`Email "${nextEmail}" is already registered in this subject.`, 409);
     }
 
     let previousLeaderUserId: string | undefined;
@@ -702,7 +939,21 @@ export async function updateTeamMemberAtomic(
     }
 
     member.studentCode = nextSrn;
-    member.qrToken = `INX-STU-${nextSrn}`;
+    if (
+      !db.members.some(
+        (m) => m.id !== member.id && m.qrToken.toUpperCase() === `INX-STU-${nextSrn}`,
+      )
+    ) {
+      member.qrToken = `INX-STU-${nextSrn}`;
+    } else if (
+      !db.members.some(
+        (m) =>
+          m.id !== member.id &&
+          m.qrToken.toUpperCase() === `INX-STU-${nextSrn}-${team.subjectCode || team.teamCode}`.toUpperCase(),
+      )
+    ) {
+      member.qrToken = `INX-STU-${nextSrn}-${team.subjectCode || team.teamCode}`;
+    }
     member.fullName = nextName;
     member.email = nextEmail;
     member.phone = nextPhone;

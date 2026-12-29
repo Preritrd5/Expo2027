@@ -221,10 +221,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: `CSE Project ${i}`,
         projectDescription: '',
         department: i % 2 === 0 ? 'cse' : 'CSE',
-        semester: 6,
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem CSE-A',
+        subjectCode: 'DBMS',
+        subject: 'Database Management Systems',
+        className: '3rd Sem CSE-A',
         roomNo: '',
         leaderId,
         qrToken: `QR-DA-CSE-${i}`,
@@ -259,10 +260,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: `ECE Project ${i}`,
         projectDescription: '',
         department: 'ECE',
-        semester: 6,
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem ECE-A',
+        subjectCode: 'AEC',
+        subject: 'Analog Electronic Circuit',
+        className: '3rd Sem EC-A',
         roomNo: '',
         leaderId: `mem_da_ece_${i}`,
         qrToken: `QR-DA-ECE-${i}`,
@@ -399,9 +401,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: 'Mix 1',
         projectDescription: '',
         department: 'CSE',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem CSE-A',
+        subjectCode: 'DBMS',
+        subject: 'Database Management Systems',
+        className: '3rd Sem CSE-A',
         roomNo: 'A-1001',
         leaderId: '',
         qrToken: 'QR-MIX-1',
@@ -416,9 +420,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: 'Mix 2',
         projectDescription: '',
         department: 'ECE',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem ECE-A',
+        subjectCode: 'AEC',
+        subject: 'Analog Electronic Circuit',
+        className: '3rd Sem ECE-A',
         roomNo: 'A-1001',
         leaderId: '',
         qrToken: 'QR-MIX-2',
@@ -433,9 +439,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: 'CSE Extra',
         projectDescription: '',
         department: 'CSE',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem CSE-A',
+        subjectCode: 'DBMS',
+        subject: 'Database Management Systems',
+        className: '3rd Sem CSE-A',
         roomNo: '',
         leaderId: '',
         qrToken: 'QR-CSE-26',
@@ -467,9 +475,11 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
         projectTitle: 'ME Project',
         projectDescription: '',
         department: 'ME',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem ME-A',
+        subjectCode: 'THERMO',
+        subject: 'Thermodynamics',
+        className: '3rd Sem ME-A',
         roomNo: '',
         leaderId: '',
         qrToken: 'QR-ME-1',
@@ -504,7 +514,7 @@ test('Strict Dept-Wise Auto-Allocation E2E (Natural Order, Non-Mixing, Partial P
       (u: { teamCode: string }) => u.teamCode === 'ME001',
     )?.reason;
     assert.equal(nodReason, 'Missing department information.');
-    assert.match(meReason || '', /No compatible empty or ME-only room slots remaining/);
+    assert.match(meReason || '', /No (compatible )?empty or ME.*room slots remaining/);
 
     await fetch(`${base}/admin/rooms/auto-allocate`, {
       method: 'POST',
@@ -659,10 +669,11 @@ test('172 Rooms (2,064 Slots) + 1 Team Alpha (INX-101, CSE-A) + AdminRooms React
     projectTitle: 'Alpha System',
     projectDescription: '',
     department: 'CSE',
-    semester: 6,
+    semester: 3,
     section: 'A',
-    subject: 'Expo',
-    className: '6th Sem CSE-A',
+    subjectCode: 'DBMS',
+    subject: 'Database Management Systems',
+    className: '3rd Sem CSE-A',
     roomNo: '',
     leaderId: 'mem_alpha_101',
     qrToken: 'QR-INX-101',
@@ -679,9 +690,11 @@ test('172 Rooms (2,064 Slots) + 1 Team Alpha (INX-101, CSE-A) + AdminRooms React
     email: 'alpha101@expo.edu',
     phone: '9000010101',
     department: 'CSE',
+    semester: 3,
     section: 'A',
-    subject: 'Expo',
-    className: '6th Sem CSE-A',
+    subjectCode: 'DBMS',
+    subject: 'Database Management Systems',
+    className: '3rd Sem CSE-A',
     isLeader: true,
     qrToken: 'QR-MEM-ALPHA-1',
     present: false,
@@ -1101,9 +1114,9 @@ test('172 Rooms (2,064 Slots) + 1 Team Alpha (INX-101, CSE-A) + AdminRooms React
         .querySelectorAll('button')
         .find((b) => b.textContent.includes(labelPart));
 
-    const autoBtn = findBtn('Auto (Dept-wise)');
-    assert.ok(autoBtn, 'Auto (Dept-wise) button should render');
-    assert.equal(autoBtn.disabled, false, 'Auto (Dept-wise) button must be enabled with 172 rooms & Alpha');
+    const autoBtn = findBtn('Auto Allocate Rooms');
+    assert.ok(autoBtn, 'Auto Allocate Rooms button should render');
+    assert.equal(autoBtn.disabled, false, 'Auto Allocate Rooms button must be enabled with 172 rooms & Alpha');
 
     const waitForText = async (needle: string, present = true) => {
       for (let tick = 0; tick < 30; tick += 1) {
@@ -1122,40 +1135,40 @@ test('172 Rooms (2,064 Slots) + 1 Team Alpha (INX-101, CSE-A) + AdminRooms React
     await waitForText('Auto-allocate unavailable', false);
     assert.equal(doc.body.textContent.includes('Unable to load this view'), false);
     assert.equal(doc.body.textContent.includes('Allocation already in progress'), false);
-    assert.equal(findBtn('Auto (Dept-wise)')?.disabled, false);
+    assert.equal(findBtn('Auto Allocate Rooms')?.disabled, false);
     assert.ok(toasts.some((t) => t.type === 'error' && t.message.includes('Temporary server preview failure')));
 
     // 2. Simulate partial/legacy preview payload -> normalizer prevents crash!
     simulatePreviewError = false;
     simulateMalformedPreview = true;
     await act(async () => {
-      findBtn('Auto (Dept-wise)')?.dispatchEvent({ type: 'click' });
+      findBtn('Auto Allocate Rooms')?.dispatchEvent({ type: 'click' });
     });
-    await waitForText('Preview Auto-Allocation (Department-Wise)', true);
+    await waitForText('Automatic Room Allocation', true);
     assert.equal(doc.body.textContent.includes('Unable to load this view'), false);
-    assert.equal(doc.body.textContent.includes('Preview Auto-Allocation (Department-Wise)'), true);
+    assert.equal(doc.body.textContent.includes('Automatic Room Allocation'), true);
 
     // Click Cancel -> closes modal without mutating DB
     await act(async () => {
       findBtn('Cancel')?.dispatchEvent({ type: 'click' });
     });
-    await waitForText('Preview Auto-Allocation (Department-Wise)', false);
+    await waitForText('Automatic Room Allocation', false);
     assert.equal(db.teams[0]?.roomNo, '');
 
     // 3. Real backend preview + confirm allocation -> assigns Alpha (INX-101) to A-202 (1/12)
     simulateMalformedPreview = false;
     await act(async () => {
-      findBtn('Auto (Dept-wise)')?.dispatchEvent({ type: 'click' });
+      findBtn('Auto Allocate Rooms')?.dispatchEvent({ type: 'click' });
     });
-    await waitForText('Preview Auto-Allocation (Department-Wise)', true);
+    await waitForText('Automatic Room Allocation', true);
     assert.equal(doc.body.textContent.includes('Unable to load this view'), false);
-    assert.equal(doc.body.textContent.includes('Preview Auto-Allocation (Department-Wise)'), true);
+    assert.equal(doc.body.textContent.includes('Automatic Room Allocation'), true);
     assert.equal(doc.body.textContent.includes('A-202'), true);
 
     await act(async () => {
       findBtn('Confirm Allocation')?.dispatchEvent({ type: 'click' });
     });
-    await waitForText('Preview Auto-Allocation (Department-Wise)', false);
+    await waitForText('Automatic Room Allocation', false);
     for (let tick = 0; tick < 30 && String(db.teams[0]?.roomNo ?? '') !== 'A-202'; tick += 1) {
       await act(async () => {
         await new Promise((r) => setTimeout(r, 30));

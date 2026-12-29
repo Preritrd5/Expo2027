@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { createDefaultAcademicConfig } from '../src/shared/academicConfig.ts';
 import type { ExpoDatabase } from '../src/shared/types.ts';
 import { hashPassword } from './auth.ts';
 
@@ -356,6 +357,7 @@ export function createSeedDatabase(): ExpoDatabase {
       description:
         'Official web portal for Project Expo 2027, organized by Innovedge Club, bringing together students, volunteers, judges, and administrators from registration to evaluation and certification.',
     },
+    academicConfig: createDefaultAcademicConfig(),
     users: [],
     volunteers: [],
     teams: [],
@@ -363,6 +365,7 @@ export function createSeedDatabase(): ExpoDatabase {
     rooms: [],
     judges: [],
     criteria,
+    subjectCriteria: {},
     evaluations: [],
     certificateSettings: {
       eventName: 'Project Expo 2027',

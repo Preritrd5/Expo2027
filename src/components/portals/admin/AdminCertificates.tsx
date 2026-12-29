@@ -78,6 +78,8 @@ export const AdminCertificates: React.FC<{
   const [subTab, setSubTab] = useState<CertSubTab>('distribution');
   const [query, setQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
+  const [semFilter, setSemFilter] = useState('ALL');
+  const [subjFilter, setSubjFilter] = useState('ALL');
   const [roomFilter, setRoomFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<CertStatusFilter>('ALL');
   const [page, setPage] = useState(1);
@@ -163,6 +165,20 @@ export const AdminCertificates: React.FC<{
     () => Array.from(new Set(teams.map((t) => t.department).filter(Boolean))).sort(),
     [teams],
   );
+  const semestersList = useMemo(
+    () =>
+      Array.from(
+        new Set(teams.map((t) => t.semester).filter((s): s is number => typeof s === 'number')),
+      ).sort((a, b) => a - b),
+    [teams],
+  );
+  const subjectsList = useMemo(
+    () =>
+      Array.from(
+        new Set(teams.map((t) => (t.subjectCode || t.subject || '').trim()).filter(Boolean)),
+      ).sort(),
+    [teams],
+  );
   const roomsList = useMemo(
     () => Array.from(new Set(teams.map((t) => t.roomNo || 'Unassigned'))).sort(),
     [teams],
@@ -172,6 +188,14 @@ export const AdminCertificates: React.FC<{
     const q = query.trim().toLowerCase();
     return teams.filter((t) => {
       if (deptFilter !== 'ALL' && t.department !== deptFilter) return false;
+      if (semFilter !== 'ALL' && String(t.semester ?? '') !== semFilter) return false;
+      if (
+        subjFilter !== 'ALL' &&
+        (t.subjectCode || '').toUpperCase() !== subjFilter.toUpperCase() &&
+        t.subject !== subjFilter
+      ) {
+        return false;
+      }
       const room = t.roomNo || 'Unassigned';
       if (roomFilter !== 'ALL' && room !== roomFilter) return false;
       if (statusFilter === 'RELEASED' && !t.certificateApproved) return false;
@@ -182,14 +206,16 @@ export const AdminCertificates: React.FC<{
         t.teamCode.toLowerCase().includes(q) ||
         t.projectTitle.toLowerCase().includes(q) ||
         t.department.toLowerCase().includes(q) ||
+        (t.subjectCode ?? '').toLowerCase().includes(q) ||
+        t.subject.toLowerCase().includes(q) ||
         room.toLowerCase().includes(q)
       );
     });
-  }, [teams, query, deptFilter, roomFilter, statusFilter]);
+  }, [teams, query, deptFilter, semFilter, subjFilter, roomFilter, statusFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [query, deptFilter, roomFilter, statusFilter, pageSize]);
+  }, [query, deptFilter, semFilter, subjFilter, roomFilter, statusFilter, pageSize]);
 
   const pagedTeams = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -199,12 +225,16 @@ export const AdminCertificates: React.FC<{
   const hasActiveFilters =
     query.trim() !== '' ||
     deptFilter !== 'ALL' ||
+    semFilter !== 'ALL' ||
+    subjFilter !== 'ALL' ||
     roomFilter !== 'ALL' ||
     statusFilter !== 'ALL';
 
   const resetFilters = () => {
     setQuery('');
     setDeptFilter('ALL');
+    setSemFilter('ALL');
+    setSubjFilter('ALL');
     setRoomFilter('ALL');
     setStatusFilter('ALL');
   };
@@ -711,6 +741,32 @@ export const AdminCertificates: React.FC<{
                   ))}
                 </select>
                 <select
+                  aria-label="Filter certificates by semester"
+                  value={semFilter}
+                  onChange={(e) => setSemFilter(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">All Semesters</option>
+                  {semestersList.map((s) => (
+                    <option key={s} value={String(s)}>
+                      Sem {s}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter certificates by subject"
+                  value={subjFilter}
+                  onChange={(e) => setSubjFilter(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">All Subjects</option>
+                  {subjectsList.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                </select>
+                <select
                   aria-label="Filter certificates by room"
                   value={roomFilter}
                   onChange={(e) => setRoomFilter(e.target.value)}
@@ -837,7 +893,9 @@ export const AdminCertificates: React.FC<{
                             </p>
                             <p className="type-caption truncate">{t.projectTitle}</p>
                             <p className="text-[11px] font-mono text-[var(--text-subtle)] mt-1 tabular-nums">
-                              {t.teamCode} · {t.department}-{t.section} ·{' '}
+                              {t.teamCode} · {t.department}-{t.section}
+                              {t.semester ? ` · Sem ${t.semester}` : ''}
+                              {t.subjectCode ? ` · ${t.subjectCode}` : ''} ·{' '}
                               {t.roomNo || 'No Room'} · {t.members.length} members
                             </p>
                           </div>

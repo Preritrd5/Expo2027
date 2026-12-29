@@ -29,6 +29,10 @@ import {
 } from '../../../lib/excelUtils.ts';
 import { downloadEvaluationResultsPdf } from '../../../lib/pdfUtils.ts';
 import { broadcastPortalSync, subscribePortalSync } from '../../../lib/portalSync.ts';
+import {
+  createDefaultAcademicConfig,
+  type AcademicConfigState,
+} from '../../../shared/academicConfig.ts';
 import type { JudgeImportHeader, RawGenericSheetRow } from '../../../shared/excelSchemas.ts';
 import type { EvaluationConfig, EvaluationCriterion } from '../../../shared/types.ts';
 import {
@@ -132,6 +136,10 @@ export const AdminJudges: React.FC<{
   const [judgeProgress, setJudgeProgress] = useState<AdminJudgeProgressItem[]>([]);
   const [rooms, setRooms] = useState<AdminRoom[]>([]);
   const [teams, setTeams] = useState<AdminTeam[]>([]);
+  const [academicConfig, setAcademicConfig] = useState<AcademicConfigState>(() =>
+    createDefaultAcademicConfig(),
+  );
+  const [subjectCriteriaMap, setSubjectCriteriaMap] = useState<Record<string, EvaluationCriterion[]>>({});
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -142,6 +150,9 @@ export const AdminJudges: React.FC<{
   // Marks & Rankings filters + pagination
   const [marksQuery, setMarksQuery] = useState('');
   const [marksDept, setMarksDept] = useState('ALL');
+  const [marksSem, setMarksSem] = useState('ALL');
+  const [marksSubject, setMarksSubject] = useState('ALL');
+  const [marksSection, setMarksSection] = useState('ALL');
   const [marksRoom, setMarksRoom] = useState('ALL');
   const [marksStatus, setMarksStatus] = useState<EvalStatusFilter>('ALL');
   const [marksPage, setMarksPage] = useState(1);
@@ -200,8 +211,11 @@ export const AdminJudges: React.FC<{
     organization: '',
     department: '',
     expertise: 'Project Evaluation',
+    subjectExpertise: [] as string[],
+    eligibleSemesters: [] as number[],
     assignedRooms: '',
   });
+  const [subjectSearchQuery, setSubjectSearchQuery] = useState('');
 
   const controllerRef = useRef<AbortController | null>(null);
   const autoPreviewControllerRef = useRef<AbortController | null>(null);
@@ -226,10 +240,11 @@ export const AdminJudges: React.FC<{
       setCriteria(jRes.criteria);
       if (jRes.evaluationConfig) setEvaluationConfig(jRes.evaluationConfig);
 
-      const [eSettled, rSettled, tSettled] = await Promise.allSettled([
+      const [eSettled, rSettled, tSettled, aSettled] = await Promise.allSettled([
         apiFetch<{
           rows: EvalRow[];
           criteria: EvaluationCriterion[];
+          subjectCriteria?: Record<string, EvaluationCriterion[]>;
           evaluationConfig?: EvaluationConfig;
           summary?: AdminEvaluationsSummary;
           submissions?: AdminEvaluationSubmission[];
@@ -238,11 +253,13 @@ export const AdminJudges: React.FC<{
         }>('/api/admin/evaluations', { signal: controller.signal }),
         apiFetch<{ rooms: AdminRoom[] }>('/api/admin/rooms', { signal: controller.signal }),
         apiFetch<{ teams: AdminTeam[] }>('/api/admin/teams', { signal: controller.signal }),
+        apiFetch<AcademicConfigState>('/api/academic-config', { signal: controller.signal }),
       ]);
       if (!controller.signal.aborted) {
         if (eSettled.status === 'fulfilled') {
           setEvalRows(eSettled.value.rows);
           if (eSettled.value.criteria) setCriteria(eSettled.value.criteria);
+          if (eSettled.value.subjectCriteria) setSubjectCriteriaMap(eSettled.value.subjectCriteria);
           if (eSettled.value.evaluationConfig) setEvaluationConfig(eSettled.value.evaluationConfig);
           if (eSettled.value.summary) setEvalSummary(eSettled.value.summary);
           setSubmissions(eSettled.value.submissions ?? []);
@@ -251,6 +268,9 @@ export const AdminJudges: React.FC<{
         }
         if (rSettled.status === 'fulfilled') setRooms(rSettled.value.rooms);
         if (tSettled.status === 'fulfilled') setTeams(tSettled.value.teams);
+        if (aSettled.status === 'fulfilled' && aSettled.value?.departments) {
+          setAcademicConfig(aSettled.value);
+        }
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
@@ -350,6 +370,24 @@ export const AdminJudges: React.FC<{
     () => Array.from(new Set(rankedRows.map((r) => r.department).filter(Boolean))).sort(),
     [rankedRows],
   );
+  const marksSemesters = useMemo(
+    () =>
+      Array.from(
+        new Set(rankedRows.map((r) => r.semester).filter((s): s is number => typeof s === 'number')),
+      ).sort((a, b) => a - b),
+    [rankedRows],
+  );
+  const marksSubjects = useMemo(
+    () =>
+      Array.from(
+        new Set(rankedRows.map((r) => (r.subjectCode || r.subject || '').trim()).filter(Boolean)),
+      ).sort(),
+    [rankedRows],
+  );
+  const marksSections = useMemo(
+    () => Array.from(new Set(rankedRows.map((r) => r.section).filter(Boolean))).sort(),
+    [rankedRows],
+  );
   const marksRooms = useMemo(
     () => Array.from(new Set(rankedRows.map((r) => r.roomNo).filter(Boolean))).sort(),
     [rankedRows],
@@ -359,6 +397,17 @@ export const AdminJudges: React.FC<{
     const q = marksQuery.trim().toLowerCase();
     return rankedRows.filter((r) => {
       if (marksDept !== 'ALL' && r.department !== marksDept) return false;
+      if (marksSem !== 'ALL' && String(r.semester ?? '') !== marksSem) return false;
+      if (
+        marksSubject !== 'ALL' &&
+        (r.subjectCode || '').toUpperCase() !== marksSubject.toUpperCase() &&
+        r.subject !== marksSubject
+      ) {
+        return false;
+      }
+      if (marksSection !== 'ALL' && r.section.toUpperCase() !== marksSection.toUpperCase()) {
+        return false;
+      }
       if (marksRoom !== 'ALL' && r.roomNo !== marksRoom) return false;
       if (marksStatus !== 'ALL' && r.status !== marksStatus) return false;
       if (!q) return true;
@@ -367,14 +416,25 @@ export const AdminJudges: React.FC<{
         r.teamCode.toLowerCase().includes(q) ||
         r.projectTitle.toLowerCase().includes(q) ||
         r.department.toLowerCase().includes(q) ||
+        (r.subjectCode ?? '').toLowerCase().includes(q) ||
+        (r.subject ?? '').toLowerCase().includes(q) ||
         r.roomNo.toLowerCase().includes(q)
       );
     });
-  }, [rankedRows, marksQuery, marksDept, marksRoom, marksStatus]);
+  }, [
+    rankedRows,
+    marksQuery,
+    marksDept,
+    marksSem,
+    marksSubject,
+    marksSection,
+    marksRoom,
+    marksStatus,
+  ]);
 
   useEffect(() => {
     setMarksPage(1);
-  }, [marksQuery, marksDept, marksRoom, marksStatus, marksPageSize]);
+  }, [marksQuery, marksDept, marksSem, marksSubject, marksSection, marksRoom, marksStatus, marksPageSize]);
 
   const pagedMarks = useMemo(() => {
     const start = (marksPage - 1) * marksPageSize;
@@ -384,12 +444,16 @@ export const AdminJudges: React.FC<{
   const hasMarksFilters =
     marksQuery.trim() !== '' ||
     marksDept !== 'ALL' ||
+    marksSem !== 'ALL' ||
+    marksSubject !== 'ALL' ||
+    marksSection !== 'ALL' ||
     marksRoom !== 'ALL' ||
     marksStatus !== 'ALL';
 
   const openAddJudge = () => {
     setEditJudgeTarget(null);
     setAddError(null);
+    setSubjectSearchQuery('');
     setJForm({
       fullName: '',
       email: '',
@@ -398,6 +462,8 @@ export const AdminJudges: React.FC<{
       organization: '',
       department: '',
       expertise: 'Project Evaluation',
+      subjectExpertise: [],
+      eligibleSemesters: [],
       assignedRooms: '',
     });
     setAddOpen(true);
@@ -406,6 +472,7 @@ export const AdminJudges: React.FC<{
   const openEditJudge = (j: AdminJudge) => {
     setEditJudgeTarget(j);
     setAddError(null);
+    setSubjectSearchQuery('');
     setJForm({
       fullName: j.fullName,
       email: j.email,
@@ -414,6 +481,8 @@ export const AdminJudges: React.FC<{
       organization: j.organization,
       department: j.department ?? '',
       expertise: j.expertise ?? j.specialization,
+      subjectExpertise: Array.isArray(j.subjectExpertise) ? j.subjectExpertise : [],
+      eligibleSemesters: Array.isArray(j.eligibleSemesters) ? j.eligibleSemesters : [],
       assignedRooms: j.assignedRooms.join(', '),
     });
     setAddOpen(true);
@@ -455,6 +524,8 @@ export const AdminJudges: React.FC<{
         organization: jForm.organization.trim(),
         department: jForm.department.trim(),
         expertise: jForm.expertise.trim() || 'Project Evaluation',
+        subjectExpertise: jForm.subjectExpertise,
+        eligibleSemesters: jForm.eligibleSemesters,
         assignedRooms: roomList,
       };
       if (editJudgeTarget) {
@@ -554,6 +625,8 @@ export const AdminJudges: React.FC<{
           Organization: j.organization,
           Department: j.department ?? '',
           Expertise: j.expertise ?? j.specialization,
+          SubjectExpertise: (j.subjectExpertise ?? []).join(', '),
+          EligibleSemesters: (j.eligibleSemesters ?? []).join(', '),
           AssignedRooms: j.assignedRooms.join(', '),
           Evaluations: j.evalCount,
           AccountStatus: getAccountStatusDisplay(j.accountStatus, j.isActive === false).label,
@@ -794,6 +867,7 @@ export const AdminJudges: React.FC<{
           submissions,
           judgeProgress,
           criteria,
+          subjectCriteria: subjectCriteriaMap,
           roundName: evaluationConfig.roundName,
         },
         hasMarksFilters
@@ -1041,6 +1115,20 @@ export const AdminJudges: React.FC<{
                       </div>
 
                       <div className="flex flex-wrap gap-1.5">
+                        {(!j.subjectExpertise || j.subjectExpertise.length === 0) ? (
+                          <Badge variant="warning">Missing Subject Expertise</Badge>
+                        ) : (
+                          j.subjectExpertise.map((sc) => (
+                            <Badge key={sc} variant="info" className="font-mono">
+                              {sc}
+                            </Badge>
+                          ))
+                        )}
+                        {j.eligibleSemesters && j.eligibleSemesters.length > 0 && (
+                          <Badge variant="neutral" className="font-mono">
+                            Sems: {j.eligibleSemesters.join(', ')}
+                          </Badge>
+                        )}
                         {j.assignedRooms.length === 0 ? (
                           <Badge variant="warning">No rooms assigned</Badge>
                         ) : (
@@ -1246,11 +1334,14 @@ export const AdminJudges: React.FC<{
       {subTab === 'criteria' && (
         <AdminCriteriaPanel
           criteria={criteria}
+          subjectCriteria={subjectCriteriaMap}
+          academicConfig={academicConfig}
           evaluationConfig={evaluationConfig}
           submittedCount={totalSubmissions}
-          onUpdated={(nextCriteria, nextConfig) => {
+          onUpdated={(nextCriteria, nextConfig, nextSubjectCriteria) => {
             setCriteria(nextCriteria);
             if (nextConfig) setEvaluationConfig(nextConfig);
+            if (nextSubjectCriteria) setSubjectCriteriaMap(nextSubjectCriteria);
             void load();
           }}
           onToast={onToastRef.current}
@@ -1414,6 +1505,9 @@ export const AdminJudges: React.FC<{
             onResetFilters={() => {
               setMarksQuery('');
               setMarksDept('ALL');
+              setMarksSem('ALL');
+              setMarksSubject('ALL');
+              setMarksSection('ALL');
               setMarksRoom('ALL');
               setMarksStatus('ALL');
             }}
@@ -1429,6 +1523,45 @@ export const AdminJudges: React.FC<{
                   {marksDepartments.map((d) => (
                     <option key={d} value={d}>
                       {d}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter marks by semester"
+                  value={marksSem}
+                  onChange={(e) => setMarksSem(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">All Semesters</option>
+                  {marksSemesters.map((s) => (
+                    <option key={s} value={String(s)}>
+                      Sem {s}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter marks by subject"
+                  value={marksSubject}
+                  onChange={(e) => setMarksSubject(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">All Subjects</option>
+                  {marksSubjects.map((sub) => (
+                    <option key={sub} value={sub}>
+                      {sub}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filter marks by section"
+                  value={marksSection}
+                  onChange={(e) => setMarksSection(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">All Sections</option>
+                  {marksSections.map((sec) => (
+                    <option key={sec} value={sec}>
+                      Sec {sec}
                     </option>
                   ))}
                 </select>
@@ -1469,6 +1602,9 @@ export const AdminJudges: React.FC<{
               onAction={() => {
                 setMarksQuery('');
                 setMarksDept('ALL');
+                setMarksSem('ALL');
+                setMarksSubject('ALL');
+                setMarksSection('ALL');
                 setMarksRoom('ALL');
                 setMarksStatus('ALL');
               }}
@@ -1548,7 +1684,16 @@ export const AdminJudges: React.FC<{
                             <p className="type-mono-id text-[var(--text-muted)]">{r.teamCode}</p>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap text-[var(--text-secondary)]">
-                            {r.department}-{r.section}
+                            <p className="font-medium text-[var(--text-primary)]">
+                              {r.department}-{r.section}
+                              {r.semester ? ` · Sem ${r.semester}` : ''}
+                            </p>
+                            {(r.subjectCode || r.subject) && (
+                              <p className="text-xs text-[var(--text-muted)]">
+                                {r.subjectCode ? `${r.subjectCode} · ` : ''}
+                                {r.subject}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 font-mono theme-accent-text whitespace-nowrap">
                             {r.roomNo}
@@ -1632,7 +1777,9 @@ export const AdminJudges: React.FC<{
                             </p>
                           </div>
                           <p className="type-mono-id text-[var(--text-muted)] mt-0.5">
-                            {r.teamCode} · {r.department}-{r.section} · {r.roomNo}
+                            {r.teamCode} · {r.department}-{r.section}
+                            {r.semester ? ` · Sem ${r.semester}` : ''}
+                            {r.subjectCode ? ` · ${r.subjectCode}` : ''} · {r.roomNo}
                           </p>
                         </div>
                         <div className="text-right shrink-0 font-mono text-sm font-semibold tabular-nums">
@@ -1763,17 +1910,28 @@ export const AdminJudges: React.FC<{
                 placeholder="Company or Institution"
               />
             </Field>
-            <Field label="Department" hint="Optional">
-              <input
-                type="text"
+            <Field label="Department" hint="Academic department matching">
+              <select
                 value={jForm.department}
                 onChange={(e) => setJForm({ ...jForm, department: e.target.value })}
-                className={inputClass}
-                placeholder="CSE / Research Lab"
-              />
+                className={selectClass}
+              >
+                <option value="">External / Any Panel</option>
+                {jForm.department &&
+                  !academicConfig.departments.some((d) => d.code === jForm.department) && (
+                    <option value={jForm.department}>{jForm.department}</option>
+                  )}
+                {academicConfig.departments
+                  .filter((d) => d.isActive)
+                  .map((d) => (
+                    <option key={d.code} value={d.code}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+              </select>
             </Field>
           </div>
-          <Field label="Expertise">
+          <Field label="Expertise Summary">
             <input
               type="text"
               value={jForm.expertise}
@@ -1781,6 +1939,81 @@ export const AdminJudges: React.FC<{
               className={inputClass}
               placeholder="AI & Embedded Systems"
             />
+          </Field>
+          <Field label="Academic Subject Expertise" hint="Searchable multi-select for room matching">
+            <div className="space-y-2 rounded-[var(--radius-sm)] border border-[var(--border-default)] p-3 theme-canvas-subtle">
+              <input
+                type="search"
+                value={subjectSearchQuery}
+                onChange={(e) => setSubjectSearchQuery(e.target.value)}
+                placeholder="Search subjects (e.g. DBMS, ML, VLSI)..."
+                className={inputClass}
+              />
+              <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-1">
+                {academicConfig.subjects
+                  .filter((s) => s.isActive)
+                  .filter(
+                    (s) =>
+                      !subjectSearchQuery.trim() ||
+                      s.code.toLowerCase().includes(subjectSearchQuery.toLowerCase()) ||
+                      s.name.toLowerCase().includes(subjectSearchQuery.toLowerCase()),
+                  )
+                  .map((s) => {
+                    const selected = jForm.subjectExpertise.includes(s.code);
+                    return (
+                      <button
+                        key={s.code}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() =>
+                          setJForm((prev) => ({
+                            ...prev,
+                            subjectExpertise: selected
+                              ? prev.subjectExpertise.filter((c) => c !== s.code)
+                              : [...prev.subjectExpertise, s.code],
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-[var(--radius-xs)] text-xs font-medium border cursor-pointer transition-colors ${
+                          selected
+                            ? 'theme-accent-soft border'
+                            : 'border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="font-mono font-bold">{s.code}</span> · {s.name}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          </Field>
+          <Field label="Eligible Semesters" hint="Leave empty for all semesters">
+            <div className="flex flex-wrap gap-1.5">
+              {[1, 2, 3, 4, 5, 6].map((sem) => {
+                const active = jForm.eligibleSemesters.includes(sem);
+                return (
+                  <button
+                    key={sem}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setJForm((prev) => ({
+                        ...prev,
+                        eligibleSemesters: active
+                          ? prev.eligibleSemesters.filter((x) => x !== sem)
+                          : [...prev.eligibleSemesters, sem].sort((a, b) => a - b),
+                      }))
+                    }
+                    className={`px-2.5 py-1 rounded-[var(--radius-xs)] text-xs font-mono border cursor-pointer ${
+                      active
+                        ? 'theme-accent-soft border'
+                        : 'border-[var(--border-default)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    Sem {sem}
+                  </button>
+                );
+              })}
+            </div>
           </Field>
           <Field label="Assigned Room Numbers" hint="Comma-separated">
             <input

@@ -112,9 +112,11 @@ test('Unified Supabase Native Auth: eligibility gating, atomic rollback, legacy 
         teamName: 'Orbit Systems',
         projectTitle: 'Edge Telemetry',
         department: 'CSE',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem CSE-A',
+        subjectCode: 'DBMS',
+        subject: 'Database Management Systems',
+        className: '3rd Sem CSE-A',
         roomNo: 'A-101',
         members: [
           { studentCode: '1VX23CS001', fullName: 'Leader Alpha', email: 'leader.alpha@campus.edu', phone: '9845000001', isLeader: true },

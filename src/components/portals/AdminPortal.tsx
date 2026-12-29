@@ -56,6 +56,9 @@ function lazyWithRetry<T extends React.ComponentType<any>>(
 const AdminOverview = lazyWithRetry(() =>
   import('./admin/AdminOverview.tsx').then((m) => ({ default: m.AdminOverview })),
 );
+const AdminAcademicConfig = lazyWithRetry(() =>
+  import('./admin/AdminAcademicConfig.tsx').then((m) => ({ default: m.AdminAcademicConfig })),
+);
 const AdminTeams = lazyWithRetry(() =>
   import('./admin/AdminTeams.tsx').then((m) => ({ default: m.AdminTeams })),
 );
@@ -101,6 +104,13 @@ export const AdminPortal: React.FC<{
     >
       {activeTab === 'overview' && (
         <AdminOverview onNavigate={onNavigate} onToast={onToast} />
+      )}
+      {activeTab === 'academic' && (
+        <AdminAcademicConfig
+          navigationHint={navigationHint}
+          onClearHint={onClearHint}
+          onToast={onToast}
+        />
       )}
       {activeTab === 'teams' && (
         <AdminTeams

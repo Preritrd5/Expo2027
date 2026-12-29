@@ -1,3 +1,12 @@
+import type { AcademicConfigState } from './academicConfig.ts';
+
+export type {
+  AcademicConfigState,
+  AcademicDepartment,
+  AcademicOffering,
+  AcademicSubject,
+} from './academicConfig.ts';
+
 export type UserRole = 'admin' | 'student' | 'volunteer' | 'judge';
 
 export const ROLE_LABELS: Record<UserRole, string> = {
@@ -127,8 +136,11 @@ export interface TeamMember {
   email: string;
   phone: string;
   department: string;
+  academicYear?: number;
+  semester?: number;
   section: string;
   subject: string;
+  subjectCode?: string;
   className: string; // cls
   isLeader: boolean;
   qrToken: string;
@@ -145,9 +157,15 @@ export interface Team {
   projectTitle: string;
   projectDescription: string;
   department: string;
+  academicYear?: number;
   semester?: number;
   section: string;
   subject: string;
+  subjectCode?: string;
+  academicOfferingId?: string;
+  academicConfigRequired?: boolean;
+  academicEligible?: boolean;
+  academicIssues?: string[];
   className: string; // cls
   roomNo: string; // empty string if unassigned
   leaderId: string;
@@ -168,6 +186,7 @@ export interface Volunteer {
   email: string;
   phone: string;
   department: string;
+  academicYear?: number;
   semester?: number;
   section: string;
   className: string;
@@ -198,6 +217,8 @@ export interface Judge {
   department?: string;
   expertise?: string;
   specialization: string;
+  subjectExpertise?: string[];
+  eligibleSemesters?: number[];
   assignedRooms: string[]; // Room numbers under this judge
   assignedTeamIds: string[]; // Specific teams under this judge
   isActive?: boolean;
@@ -211,7 +232,9 @@ export interface EvaluationCriterion {
   name: string;
   description: string;
   maxMarks: number;
+  weightage?: number;
   sortOrder: number;
+  subjectCode?: string; // omitted/null = global default criterion
   isActive?: boolean;
   configVersion?: number;
 }
@@ -231,6 +254,8 @@ export interface EvaluationCriterionSnapshot {
   name: string;
   description: string;
   maxMarks: number;
+  weightage?: number;
+  subjectCode?: string;
   sortOrder: number;
 }
 
@@ -256,6 +281,7 @@ export interface Evaluation {
   id: string;
   teamId: string;
   judgeId: string;
+  subjectCode?: string;
   evaluationRound?: string;
   criteriaVersion?: number;
   criteriaSnapshot?: EvaluationCriterionSnapshot[];
@@ -264,6 +290,7 @@ export interface Evaluation {
   totalScore: number;
   maxTotal: number;
   percentage?: number;
+  weightedUsed?: boolean;
   comments: string;
   suggestions?: string;
   createdAt?: string;
@@ -304,6 +331,7 @@ export interface CertificateAccessState {
 
 export interface ExpoDatabase {
   config: ExpoConfig;
+  academicConfig?: AcademicConfigState;
   users: User[];
   volunteers?: Volunteer[];
   accountClaims?: AccountClaim[];
@@ -314,6 +342,7 @@ export interface ExpoDatabase {
   rooms: Room[];
   judges: Judge[];
   criteria: EvaluationCriterion[];
+  subjectCriteria?: Record<string, EvaluationCriterion[]>;
   evaluations: Evaluation[];
   certificateSettings: CertificateTemplateSettings;
   meta: {

@@ -78,8 +78,10 @@ export async function buildStudentCertificatePdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(11.5);
   doc.setTextColor(51, 65, 85);
-  const details = `${student.studentCode} · ${student.department} (${student.section}) · ${student.className}`;
-  doc.text(details, w / 2, 110, { align: 'center' });
+  const semTag = team.semester ? `Sem ${team.semester} · ` : '';
+  const subjTag = team.subjectCode ? `${team.subjectCode} (${team.subject})` : team.subject;
+  const details = `${student.studentCode} · ${student.department} (${student.section}) · ${semTag}${subjTag}`;
+  doc.text(doc.splitTextToSize(details, 220), w / 2, 110, { align: 'center' });
 
   const project = `Team "${team.teamName}" — Project: "${team.projectTitle}"`;
   doc.text(doc.splitTextToSize(project, 215), w / 2, 119, { align: 'center' });
@@ -248,7 +250,10 @@ export interface AttendancePdfRow {
   fullName: string;
   studentCode: string;
   department: string;
+  academicYear?: number;
+  semester?: number;
   section: string;
+  subjectCode?: string;
   subject: string;
   className: string;
   roomNo: string;
@@ -273,16 +278,17 @@ export async function downloadAttendancePdf(title: string, rows: AttendancePdfRo
 
   autoTable(doc, {
     startY: 28,
-    head: [['#', 'Team Name', 'Student Name', 'USN / ID', 'Dept', 'Sec', 'Subject', 'Class', 'Room No', 'Time']],
+    showHead: 'everyPage',
+    head: [['#', 'Team Name', 'Student Name', 'USN / ID', 'Dept', 'Sem', 'Sec', 'Subject', 'Room No', 'Time']],
     body: rows.map((r, i) => [
       String(i + 1),
       `${r.teamName} (${r.teamCode})`,
       r.fullName,
       r.studentCode,
       r.department,
+      r.semester ? String(r.semester) : '—',
       r.section,
-      r.subject,
-      r.className,
+      r.subjectCode || r.subject,
       r.roomNo,
       r.markedAt ? new Date(r.markedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—',
     ]),
@@ -355,7 +361,10 @@ export async function downloadEvaluationResultsPdf(
     teamCode: string;
     teamName: string;
     department: string;
+    semester?: number;
     section: string;
+    subjectCode?: string;
+    subject?: string;
     roomNo: string;
     judge1Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
     judge2Score?: { judgeName: string; totalScore: number | null; maxTotal: number } | null;
@@ -404,10 +413,17 @@ export async function downloadEvaluationResultsPdf(
     const finalDisplay = published
       ? `${r.finalScore ?? r.avgScore}/${r.maxTotal}`
       : 'Pending';
+    const academicCol = [
+      `${r.department}-${r.section}`,
+      r.semester ? `Sem ${r.semester}` : '',
+      r.subjectCode || r.subject || '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     return [
       published && r.officialRank !== null && r.officialRank !== undefined ? `#${r.officialRank}` : '—',
       `${r.teamCode} · ${r.teamName}`,
-      `${r.department}-${r.section}`,
+      academicCol,
       r.roomNo,
       r.judge1Score ? fmtSlot(r.judge1Score) : r.details?.[0] ? `${r.details[0].judgeName}: ${r.details[0].totalScore}/${r.details[0].maxTotal}` : '—',
       r.judge2Score ? fmtSlot(r.judge2Score) : r.details?.[1] ? `${r.details[1].judgeName}: ${r.details[1].totalScore}/${r.details[1].maxTotal}` : '—',
@@ -418,7 +434,8 @@ export async function downloadEvaluationResultsPdf(
 
   autoTable(doc, {
     startY: 30,
-    head: [['Rank', 'Team', 'Dept', 'Room', 'Judge 1', 'Judge 2', 'Final Avg', 'Status']],
+    showHead: 'everyPage',
+    head: [['Rank', 'Team', 'Cohort (Dept · Sem · Subj)', 'Room', 'Judge 1', 'Judge 2', 'Final Avg', 'Status']],
     body,
     theme: 'grid',
     headStyles: { fillColor: [20, 36, 66], textColor: 255, fontSize: 8.5 },

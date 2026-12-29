@@ -39,12 +39,15 @@ interface StudentAttendanceRow {
   id: string;
   studentCode: string;
   fullName: string;
+  email: string;
   isLeader: boolean;
   teamId: string;
   teamCode: string;
   teamName: string;
   department: string;
+  semester?: number;
   section: string;
+  subjectCode?: string;
   subject: string;
   className: string;
   roomNo: string;
@@ -67,6 +70,8 @@ export const AdminAttendance: React.FC<{
   const [viewMode, setViewMode] = useState<AttendanceView>('present');
   const [query, setQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
+  const [semFilter, setSemFilter] = useState('ALL');
+  const [subjFilter, setSubjFilter] = useState('ALL');
   const [roomFilter, setRoomFilter] = useState('ALL');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -136,12 +141,15 @@ export const AdminAttendance: React.FC<{
           id: m.id,
           studentCode: m.studentCode,
           fullName: m.fullName,
+          email: m.email,
           isLeader: m.isLeader,
           teamId: t.id,
           teamCode: t.teamCode,
           teamName: t.teamName,
           department: t.department,
+          semester: t.semester,
           section: t.section,
+          subjectCode: t.subjectCode,
           subject: t.subject,
           className: t.className,
           roomNo: t.roomNo || 'Unassigned',
@@ -155,6 +163,20 @@ export const AdminAttendance: React.FC<{
 
   const pendingStudents = useMemo(() => allStudents.filter((s) => !s.present), [allStudents]);
   const presentStudents = useMemo(() => allStudents.filter((s) => s.present), [allStudents]);
+  const uniqueEnrolledCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const s of allStudents) {
+      keys.add(s.email.trim().toLowerCase() || s.studentCode.trim().toUpperCase() || s.id);
+    }
+    return keys.size;
+  }, [allStudents]);
+  const uniquePresentCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const s of presentStudents) {
+      keys.add(s.email.trim().toLowerCase() || s.studentCode.trim().toUpperCase() || s.id);
+    }
+    return keys.size;
+  }, [presentStudents]);
   const fullyCheckedTeams = useMemo(
     () => teams.filter((t) => t.members.length > 0 && t.presentCount === t.members.length).length,
     [teams],
@@ -165,6 +187,20 @@ export const AdminAttendance: React.FC<{
     () => Array.from(new Set(allStudents.map((s) => s.department).filter(Boolean))).sort(),
     [allStudents],
   );
+  const semestersList = useMemo(
+    () =>
+      Array.from(
+        new Set(allStudents.map((s) => s.semester).filter((n): n is number => typeof n === 'number')),
+      ).sort((a, b) => a - b),
+    [allStudents],
+  );
+  const subjectsList = useMemo(
+    () =>
+      Array.from(
+        new Set(allStudents.map((s) => (s.subjectCode || s.subject || '').trim()).filter(Boolean)),
+      ).sort(),
+    [allStudents],
+  );
 
   const roomsList = useMemo(
     () => Array.from(new Set(allStudents.map((s) => s.roomNo).filter(Boolean))).sort(),
@@ -172,11 +208,17 @@ export const AdminAttendance: React.FC<{
   );
 
   const hasActiveFilters =
-    query.trim() !== '' || deptFilter !== 'ALL' || roomFilter !== 'ALL';
+    query.trim() !== '' ||
+    deptFilter !== 'ALL' ||
+    semFilter !== 'ALL' ||
+    subjFilter !== 'ALL' ||
+    roomFilter !== 'ALL';
 
   const resetFilters = () => {
     setQuery('');
     setDeptFilter('ALL');
+    setSemFilter('ALL');
+    setSubjFilter('ALL');
     setRoomFilter('ALL');
   };
 
@@ -190,6 +232,14 @@ export const AdminAttendance: React.FC<{
     const q = query.trim().toLowerCase();
     return source.filter((s) => {
       if (deptFilter !== 'ALL' && s.department !== deptFilter) return false;
+      if (semFilter !== 'ALL' && String(s.semester ?? '') !== semFilter) return false;
+      if (
+        subjFilter !== 'ALL' &&
+        (s.subjectCode || '').toUpperCase() !== subjFilter.toUpperCase() &&
+        s.subject !== subjFilter
+      ) {
+        return false;
+      }
       if (roomFilter !== 'ALL' && s.roomNo !== roomFilter) return false;
       if (!q) return true;
       return (
@@ -198,15 +248,25 @@ export const AdminAttendance: React.FC<{
         s.teamName.toLowerCase().includes(q) ||
         s.teamCode.toLowerCase().includes(q) ||
         s.department.toLowerCase().includes(q) ||
+        (s.subjectCode ?? '').toLowerCase().includes(q) ||
+        s.subject.toLowerCase().includes(q) ||
         s.roomNo.toLowerCase().includes(q)
       );
     });
-  }, [viewMode, presentStudents, pendingStudents, allStudents, query, deptFilter, roomFilter]);
+  }, [viewMode, presentStudents, pendingStudents, allStudents, query, deptFilter, semFilter, subjFilter, roomFilter]);
 
   const filteredTeams = useMemo(() => {
     const q = query.trim().toLowerCase();
     return teams.filter((t) => {
       if (deptFilter !== 'ALL' && t.department !== deptFilter) return false;
+      if (semFilter !== 'ALL' && String(t.semester ?? '') !== semFilter) return false;
+      if (
+        subjFilter !== 'ALL' &&
+        (t.subjectCode || '').toUpperCase() !== subjFilter.toUpperCase() &&
+        t.subject !== subjFilter
+      ) {
+        return false;
+      }
       const teamRoom = t.roomNo || 'Unassigned';
       if (roomFilter !== 'ALL' && teamRoom !== roomFilter) return false;
       if (!q) return true;
@@ -214,15 +274,25 @@ export const AdminAttendance: React.FC<{
         t.teamName.toLowerCase().includes(q) ||
         t.teamCode.toLowerCase().includes(q) ||
         t.projectTitle.toLowerCase().includes(q) ||
+        (t.subjectCode ?? '').toLowerCase().includes(q) ||
+        t.subject.toLowerCase().includes(q) ||
         teamRoom.toLowerCase().includes(q)
       );
     });
-  }, [teams, query, deptFilter, roomFilter]);
+  }, [teams, query, deptFilter, semFilter, subjFilter, roomFilter]);
 
   const filteredPresentForPdf = useMemo(() => {
     const q = query.trim().toLowerCase();
     return presentRows.filter((r) => {
       if (deptFilter !== 'ALL' && r.department !== deptFilter) return false;
+      if (semFilter !== 'ALL' && String(r.semester ?? '') !== semFilter) return false;
+      if (
+        subjFilter !== 'ALL' &&
+        (r.subjectCode || '').toUpperCase() !== subjFilter.toUpperCase() &&
+        r.subject !== subjFilter
+      ) {
+        return false;
+      }
       if (roomFilter !== 'ALL' && r.roomNo !== roomFilter) return false;
       if (!q) return true;
       return (
@@ -231,14 +301,16 @@ export const AdminAttendance: React.FC<{
         r.teamName.toLowerCase().includes(q) ||
         r.teamCode.toLowerCase().includes(q) ||
         r.department.toLowerCase().includes(q) ||
+        (r.subjectCode ?? '').toLowerCase().includes(q) ||
+        r.subject.toLowerCase().includes(q) ||
         r.roomNo.toLowerCase().includes(q)
       );
     });
-  }, [presentRows, query, deptFilter, roomFilter]);
+  }, [presentRows, query, deptFilter, semFilter, subjFilter, roomFilter]);
 
   useEffect(() => {
     setPage(1);
-  }, [viewMode, query, deptFilter, roomFilter, pageSize]);
+  }, [viewMode, query, deptFilter, semFilter, subjFilter, roomFilter, pageSize]);
 
   const activeItemsCount = viewMode === 'teams' ? filteredTeams.length : filteredStudents.length;
   const pagedStudents = useMemo(() => {
@@ -282,6 +354,9 @@ export const AdminAttendance: React.FC<{
             TeamCode: t.teamCode,
             TeamName: t.teamName,
             Department: t.department,
+            Semester: t.semester ?? '',
+            SubjectCode: t.subjectCode ?? '',
+            Subject: t.subject,
             Section: t.section,
             RoomNo: t.roomNo || 'Unassigned',
             PresentMembers: t.presentCount,
@@ -301,6 +376,9 @@ export const AdminAttendance: React.FC<{
           StudentCode: s.studentCode,
           StudentName: s.fullName,
           Department: s.department,
+          Semester: s.semester ?? '',
+          SubjectCode: s.subjectCode ?? '',
+          Subject: s.subject,
           Section: s.section,
           RoomNo: s.roomNo,
           Status: s.present ? 'Present' : 'Pending',
@@ -401,15 +479,15 @@ export const AdminAttendance: React.FC<{
       {/* Attendance Overview */}
       <div className="metrics-grid">
         <AdminStatCard
-          label="Enrolled Participants"
-          value={allStudents.length}
-          sub={`Across ${teams.length} registered teams`}
+          label="Enrolled (Unique / Seats)"
+          value={uniqueEnrolledCount}
+          sub={`${allStudents.length} subject seats · ${teams.length} teams`}
           icon={Users}
         />
         <AdminStatCard
           label="Marked Present"
           value={presentStudents.length}
-          sub={`${attendancePct}% checked in`}
+          sub={`${uniquePresentCount} unique students (${attendancePct}% seats)`}
           icon={CheckCircle2}
           onClick={() => setViewMode('present')}
         />
@@ -489,6 +567,32 @@ export const AdminAttendance: React.FC<{
                 {departments.map((d) => (
                   <option key={d} value={d}>
                     {d}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by semester"
+                value={semFilter}
+                onChange={(e) => setSemFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Semesters</option>
+                {semestersList.map((sem) => (
+                  <option key={sem} value={String(sem)}>
+                    Sem {sem}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by subject"
+                value={subjFilter}
+                onChange={(e) => setSubjFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Subjects</option>
+                {subjectsList.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
                   </option>
                 ))}
               </select>

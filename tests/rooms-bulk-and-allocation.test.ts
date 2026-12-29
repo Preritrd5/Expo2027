@@ -230,16 +230,17 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
     isActive: true,
   });
 
-  // Create 35 eligible unassigned teams across CSE (15), ECE (12), ISE (8)
-  const depts = [
-    ...Array.from({ length: 15 }, () => 'CSE'),
-    ...Array.from({ length: 12 }, () => 'ECE'),
-    ...Array.from({ length: 8 }, () => 'ISE'),
+  // Create 35 eligible unassigned teams across CSE (15, DBMS), EC (12, AEC), AML (8, ML)
+  const cohorts = [
+    ...Array.from({ length: 15 }, () => ({ dept: 'CSE', sem: 3, subjCode: 'DBMS', subj: 'Database Management Systems' })),
+    ...Array.from({ length: 12 }, () => ({ dept: 'EC', sem: 3, subjCode: 'AEC', subj: 'Analog Electronic Circuit' })),
+    ...Array.from({ length: 8 }, () => ({ dept: 'AML', sem: 5, subjCode: 'ML', subj: 'Machine Learning' })),
   ];
   for (let i = 0; i < 35; i += 1) {
     const teamId = `tm_alloc_${i + 1}`;
     const leaderId = `mem_alloc_${i + 1}`;
-    const dept = depts[i];
+    const co = cohorts[i];
+    const dept = co.dept;
     db.teams.push({
       id: teamId,
       teamCode: `T${String(i + 1).padStart(3, '0')}`,
@@ -247,10 +248,12 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
       projectTitle: `Expo Project ${i + 1}`,
       projectDescription: 'Hardware/Software project',
       department: dept,
-      semester: 6,
+      academicYear: co.sem === 5 ? 3 : 2,
+      semester: co.sem,
       section: 'A',
-      subject: 'Project Expo',
-      className: `6th Sem ${dept}-A`,
+      subjectCode: co.subjCode,
+      subject: co.subj,
+      className: `${co.sem === 5 ? '5th' : '3rd'} Sem ${dept}-A`,
       roomNo: '',
       leaderId,
       qrToken: `QR-TEAM-${i + 1}`,
@@ -268,8 +271,8 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
       phone: `98111100${String(i + 1).padStart(2, '0')}`,
       department: dept,
       section: 'A',
-      subject: 'Project Expo',
-      className: `6th Sem ${dept}-A`,
+      subject: co.subj,
+      className: `${co.sem === 5 ? '5th' : '3rd'} Sem ${dept}-A`,
       isLeader: true,
       qrToken: `QR-MEM-${i + 1}`,
       present: false,
@@ -472,9 +475,11 @@ test('Mandatory Room Integration: Template import 5 rooms (10,10,8,12,15 = 55), 
         projectTitle: `Extra ${k}`,
         projectDescription: '',
         department: 'ME',
+        semester: 3,
         section: 'A',
-        subject: 'Expo',
-        className: '6th Sem ME-A',
+        subjectCode: 'THERMO',
+        subject: 'Thermodynamics',
+        className: '3rd Sem ME-A',
         roomNo: '',
         leaderId: '',
         qrToken: `QR-EX-${k}`,

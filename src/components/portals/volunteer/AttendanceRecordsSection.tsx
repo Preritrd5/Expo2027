@@ -117,7 +117,7 @@ export const AttendanceRecordsSection: React.FC<{
             value={roomFilter}
             onChange={(e) => setRoomFilter(e.target.value)}
             aria-label="Filter by room"
-            className={selectClass}
+            className={`${selectClass} sm:w-auto`}
           >
             <option value="ALL">All Rooms</option>
             {roomOptions.map((rm) => (
@@ -131,7 +131,7 @@ export const AttendanceRecordsSection: React.FC<{
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
             aria-label="Filter by department"
-            className={selectClass}
+            className={`${selectClass} sm:w-auto`}
           >
             <option value="ALL">All Departments</option>
             {deptOptions.map((dept) => (

@@ -10,7 +10,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import { apiFetch } from '../../../lib/api.ts';
-import type { EvaluationConfig, EvaluationCriterion } from '../../../shared/types.ts';
+import type {
+  AcademicConfigState,
+  EvaluationConfig,
+  EvaluationCriterion,
+} from '../../../shared/types.ts';
 import {
   Alert,
   Badge,
@@ -21,19 +25,37 @@ import {
   Field,
   Modal,
   inputClass,
+  selectClass,
 } from '../../ui/Primitives.tsx';
 
 export const AdminCriteriaPanel: React.FC<{
   criteria: EvaluationCriterion[];
+  subjectCriteria?: Record<string, EvaluationCriterion[]>;
+  academicConfig?: AcademicConfigState;
   evaluationConfig: EvaluationConfig;
   submittedCount: number;
-  onUpdated: (criteria: EvaluationCriterion[], config?: EvaluationConfig) => void;
+  onUpdated: (
+    criteria: EvaluationCriterion[],
+    config?: EvaluationConfig,
+    subjectCriteria?: Record<string, EvaluationCriterion[]>,
+  ) => void;
   onToast: (type: 'success' | 'error', message: string) => void;
-}> = ({ criteria, evaluationConfig, submittedCount, onUpdated, onToast }) => {
+}> = ({
+  criteria,
+  subjectCriteria = {},
+  academicConfig,
+  evaluationConfig,
+  submittedCount,
+  onUpdated,
+  onToast,
+}) => {
   const [roundName, setRoundName] = useState(evaluationConfig.roundName);
   const [allowDecimals, setAllowDecimals] = useState(evaluationConfig.allowDecimals);
   const [isPublished, setIsPublished] = useState(evaluationConfig.published);
   const [savingConfig, setSavingConfig] = useState(false);
+
+  // Scope: 'GLOBAL' or academic subject code (e.g. 'DBMS', 'ML')
+  const [selectedScope, setSelectedScope] = useState<string>('GLOBAL');
 
   // Criterion modal state
   const [modalOpen, setModalOpen] = useState(false);
@@ -41,6 +63,7 @@ export const AdminCriteriaPanel: React.FC<{
   const [cName, setCName] = useState('');
   const [cDesc, setCDesc] = useState('');
   const [cMax, setCMax] = useState('10');
+  const [cWeight, setCWeight] = useState('');
   const [cActive, setCActive] = useState(true);
   const [cError, setCError] = useState<string | null>(null);
   const [savingCrit, setSavingCrit] = useState(false);
@@ -55,9 +78,14 @@ export const AdminCriteriaPanel: React.FC<{
     setIsPublished(evaluationConfig.published);
   }, [evaluationConfig]);
 
+  const scopeCriteria = useMemo(() => {
+    if (selectedScope === 'GLOBAL') return criteria;
+    return subjectCriteria[selectedScope] ?? [];
+  }, [selectedScope, criteria, subjectCriteria]);
+
   const sortedCriteria = useMemo(
-    () => [...criteria].sort((a, b) => a.sortOrder - b.sortOrder),
-    [criteria],
+    () => [...scopeCriteria].sort((a, b) => a.sortOrder - b.sortOrder),
+    [scopeCriteria],
   );
 
   const totalActiveMaxMarks = useMemo(
@@ -66,6 +94,19 @@ export const AdminCriteriaPanel: React.FC<{
         .filter((c) => c.isActive !== false)
         .reduce((s, c) => s + c.maxMarks, 0),
     [sortedCriteria],
+  );
+
+  const totalActiveWeightage = useMemo(
+    () =>
+      sortedCriteria
+        .filter((c) => c.isActive !== false && typeof c.weightage === 'number')
+        .reduce((s, c) => s + (c.weightage ?? 0), 0),
+    [sortedCriteria],
+  );
+
+  const activeSubjectList = useMemo(
+    () => (academicConfig?.subjects ?? []).filter((s) => s.isActive),
+    [academicConfig],
   );
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -102,6 +143,7 @@ export const AdminCriteriaPanel: React.FC<{
     setCName('');
     setCDesc('');
     setCMax('10');
+    setCWeight('');
     setCActive(true);
     setCError(null);
     setModalOpen(true);
@@ -112,6 +154,7 @@ export const AdminCriteriaPanel: React.FC<{
     setCName(c.name);
     setCDesc(c.description);
     setCMax(String(c.maxMarks));
+    setCWeight(c.weightage !== undefined ? String(c.weightage) : '');
     setCActive(c.isActive !== false);
     setCError(null);
     setModalOpen(true);
@@ -122,6 +165,7 @@ export const AdminCriteriaPanel: React.FC<{
     if (savingCrit) return;
     const cleanName = cName.trim();
     const maxNum = Number(cMax);
+    const weightNum = cWeight.trim() ? Number(cWeight.trim()) : undefined;
     if (cleanName.length < 2) {
       setCError('Criterion name must be at least 2 characters.');
       return;
@@ -130,12 +174,18 @@ export const AdminCriteriaPanel: React.FC<{
       setCError('Maximum marks must be between 1 and 500.');
       return;
     }
+    if (weightNum !== undefined && (!Number.isFinite(weightNum) || weightNum <= 0 || weightNum > 100)) {
+      setCError('Weightage must be greater than 0 and at most 100%.');
+      return;
+    }
     setSavingCrit(true);
     setCError(null);
+    const scopeCode = selectedScope === 'GLOBAL' ? undefined : selectedScope;
     try {
       if (editTarget) {
         const res = await apiFetch<{
           criteria: EvaluationCriterion[];
+          subjectCriteria?: Record<string, EvaluationCriterion[]>;
           evaluationConfig: EvaluationConfig;
         }>(`/api/admin/criteria/${editTarget.id}`, {
           method: 'PATCH',
@@ -143,14 +193,17 @@ export const AdminCriteriaPanel: React.FC<{
             name: cleanName,
             description: cDesc.trim(),
             maxMarks: Math.round(maxNum * 100) / 100,
+            ...(weightNum !== undefined ? { weightage: Math.round(weightNum * 100) / 100 } : {}),
+            ...(scopeCode ? { subjectCode: scopeCode } : {}),
             isActive: cActive,
           }),
         });
-        onUpdated(res.criteria, res.evaluationConfig);
+        onUpdated(res.criteria, res.evaluationConfig, res.subjectCriteria);
         onToast('success', `Updated criterion "${cleanName}".`);
       } else {
         const res = await apiFetch<{
           criteria: EvaluationCriterion[];
+          subjectCriteria?: Record<string, EvaluationCriterion[]>;
           evaluationConfig: EvaluationConfig;
         }>('/api/admin/criteria', {
           method: 'POST',
@@ -158,10 +211,12 @@ export const AdminCriteriaPanel: React.FC<{
             name: cleanName,
             description: cDesc.trim(),
             maxMarks: Math.round(maxNum * 100) / 100,
+            ...(weightNum !== undefined ? { weightage: Math.round(weightNum * 100) / 100 } : {}),
+            ...(scopeCode ? { subjectCode: scopeCode } : {}),
             isActive: cActive,
           }),
         });
-        onUpdated(res.criteria, res.evaluationConfig);
+        onUpdated(res.criteria, res.evaluationConfig, res.subjectCriteria);
         onToast('success', `Added evaluation criterion "${cleanName}".`);
       }
       setModalOpen(false);
@@ -175,9 +230,11 @@ export const AdminCriteriaPanel: React.FC<{
   };
 
   const handleToggleCriterion = async (c: EvaluationCriterion) => {
+    const scopeCode = selectedScope === 'GLOBAL' ? undefined : selectedScope;
     try {
       const res = await apiFetch<{
         criteria: EvaluationCriterion[];
+        subjectCriteria?: Record<string, EvaluationCriterion[]>;
         evaluationConfig: EvaluationConfig;
       }>(`/api/admin/criteria/${c.id}`, {
         method: 'PATCH',
@@ -185,10 +242,12 @@ export const AdminCriteriaPanel: React.FC<{
           name: c.name,
           description: c.description,
           maxMarks: c.maxMarks,
+          ...(c.weightage !== undefined ? { weightage: c.weightage } : {}),
+          ...(scopeCode ? { subjectCode: scopeCode } : {}),
           isActive: c.isActive === false,
         }),
       });
-      onUpdated(res.criteria, res.evaluationConfig);
+      onUpdated(res.criteria, res.evaluationConfig, res.subjectCriteria);
       onToast(
         'success',
         c.isActive === false ? `Enabled "${c.name}".` : `Disabled "${c.name}".`,
@@ -205,15 +264,19 @@ export const AdminCriteriaPanel: React.FC<{
     const [item] = reordered.splice(index, 1);
     reordered.splice(nextIdx, 0, item);
     setReordering(true);
+    const scopeCode = selectedScope === 'GLOBAL' ? undefined : selectedScope;
     try {
-      const res = await apiFetch<{ criteria: EvaluationCriterion[] }>(
-        '/api/admin/criteria/reorder',
-        {
-          method: 'POST',
-          body: JSON.stringify({ orderedIds: reordered.map((c) => c.id) }),
-        },
-      );
-      onUpdated(res.criteria);
+      const res = await apiFetch<{
+        criteria: EvaluationCriterion[];
+        subjectCriteria?: Record<string, EvaluationCriterion[]>;
+      }>('/api/admin/criteria/reorder', {
+        method: 'POST',
+        body: JSON.stringify({
+          orderedIds: reordered.map((c) => c.id),
+          ...(scopeCode ? { subjectCode: scopeCode } : {}),
+        }),
+      });
+      onUpdated(res.criteria, undefined, res.subjectCriteria);
       onToast('success', 'Updated criterion display order.');
     } catch (err) {
       onToast('error', err instanceof Error ? err.message : 'Failed to reorder criteria.');
@@ -228,11 +291,12 @@ export const AdminCriteriaPanel: React.FC<{
     try {
       const res = await apiFetch<{
         criteria: EvaluationCriterion[];
+        subjectCriteria?: Record<string, EvaluationCriterion[]>;
         evaluationConfig: EvaluationConfig;
       }>(`/api/admin/criteria/${deleteTarget.id}`, {
         method: 'DELETE',
       });
-      onUpdated(res.criteria, res.evaluationConfig);
+      onUpdated(res.criteria, res.evaluationConfig, res.subjectCriteria);
       onToast('success', `Deleted criterion "${deleteTarget.name}".`);
       setDeleteTarget(null);
     } catch (err) {
@@ -320,25 +384,76 @@ export const AdminCriteriaPanel: React.FC<{
       {/* Criteria List */}
       <Card padding="md" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="type-heading-sm">
-              Scoring Rubric ({sortedCriteria.filter((c) => c.isActive !== false).length} Active)
-            </h3>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="type-heading-sm">
+                Scoring Rubric ({sortedCriteria.filter((c) => c.isActive !== false).length} Active)
+              </h3>
+              <Badge variant={selectedScope === 'GLOBAL' ? 'neutral' : 'accent'}>
+                {selectedScope === 'GLOBAL'
+                  ? 'Global Default Rubric'
+                  : `Subject Override: ${selectedScope}`}
+              </Badge>
+              {totalActiveWeightage > 0 && (
+                <Badge variant="info" className="font-mono">
+                  Weighted: {totalActiveWeightage}%
+                </Badge>
+              )}
+            </div>
             <p className="type-body-sm">
-              Judges see active criteria in the order below when evaluating teams.
+              {selectedScope === 'GLOBAL'
+                ? 'Applied automatically to subjects that do not define custom subject criteria.'
+                : `Custom criteria for ${selectedScope}. Leave empty to inherit the Global Default Rubric.`}
             </p>
           </div>
-          <Button size="sm" variant="primary" onClick={openAdd}>
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            Add Criterion
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {activeSubjectList.length > 0 && (
+              <select
+                aria-label="Select rubric scope"
+                value={selectedScope}
+                onChange={(e) => setSelectedScope(e.target.value)}
+                className={`${selectClass} sm:w-auto`}
+              >
+                <option value="GLOBAL">
+                  Global Default Rubric ({criteria.filter((c) => c.isActive !== false).length})
+                </option>
+                {activeSubjectList.map((s) => {
+                  const customCount = (subjectCriteria[s.code] ?? []).filter(
+                    (c) => c.isActive !== false,
+                  ).length;
+                  return (
+                    <option key={s.code} value={s.code}>
+                      {s.code} — {s.name}
+                      {customCount > 0 ? ` (${customCount} custom)` : ' (Inherits Global)'}
+                    </option>
+                  );
+                })}
+              </select>
+            )}
+            <Button size="sm" variant="primary" onClick={openAdd}>
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Add Criterion
+            </Button>
+          </div>
         </div>
 
         {sortedCriteria.length === 0 ? (
           <EmptyState
-            title="No Evaluation Criteria Configured"
-            description="Add at least one evaluation criterion so judges can score assigned projects."
-            actionLabel="Add First Criterion"
+            title={
+              selectedScope === 'GLOBAL'
+                ? 'No Evaluation Criteria Configured'
+                : `No Custom Criteria for ${selectedScope}`
+            }
+            description={
+              selectedScope === 'GLOBAL'
+                ? 'Add at least one evaluation criterion so judges can score assigned projects.'
+                : `${selectedScope} currently inherits the Global Default Rubric. Add a criterion below only if ${selectedScope} requires specialized scoring.`
+            }
+            actionLabel={
+              selectedScope === 'GLOBAL'
+                ? 'Add First Criterion'
+                : `Add ${selectedScope} Criterion`
+            }
             onAction={openAdd}
           />
         ) : (
@@ -361,6 +476,11 @@ export const AdminCriteriaPanel: React.FC<{
                       <Badge variant="accent" className="font-mono">
                         Max {c.maxMarks}
                       </Badge>
+                      {typeof c.weightage === 'number' && c.weightage > 0 && (
+                        <Badge variant="info" className="font-mono">
+                          Weight {c.weightage}%
+                        </Badge>
+                      )}
                       <Badge variant={active ? 'success' : 'neutral'}>
                         {active ? 'Active' : 'Disabled'}
                       </Badge>
@@ -448,19 +568,34 @@ export const AdminCriteriaPanel: React.FC<{
               placeholder="Innovation & Problem Relevance"
             />
           </Field>
-          <Field label="Maximum Marks">
-            <input
-              type="number"
-              min={1}
-              max={500}
-              step="any"
-              required
-              value={cMax}
-              onChange={(e) => setCMax(e.target.value)}
-              onWheel={(e) => e.currentTarget.blur()}
-              className={inputClass}
-            />
-          </Field>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field label="Maximum Marks">
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step="any"
+                required
+                value={cMax}
+                onChange={(e) => setCMax(e.target.value)}
+                onWheel={(e) => e.currentTarget.blur()}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Weightage %" hint="Optional weighted scoring">
+              <input
+                type="number"
+                min={1}
+                max={100}
+                step="any"
+                value={cWeight}
+                onChange={(e) => setCWeight(e.target.value)}
+                onWheel={(e) => e.currentTarget.blur()}
+                placeholder="Equal if blank"
+                className={inputClass}
+              />
+            </Field>
+          </div>
           <Field label="Description" hint="Optional guidance shown to judges">
             <textarea
               rows={2}

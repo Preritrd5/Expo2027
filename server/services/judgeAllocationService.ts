@@ -1,4 +1,7 @@
 import {
+  normalizeAcademicConfig,
+} from '../../src/shared/academicConfig.ts';
+import {
   normalizeAssignedRooms,
   normalizeDepartmentName,
   resolveCanonicalRoomNo,
@@ -21,6 +24,7 @@ export interface PreviewJudgeSlot {
   email: string;
   department: string;
   organization: string;
+  subjectExpertise?: string[];
   assignedTeams: number;
   isExisting: boolean;
   isCrossDepartment: boolean;
@@ -35,6 +39,9 @@ export interface AutoAssignRoomProposalRow {
   capacity: number;
   teamsCount: number;
   department: string;
+  semester: number | null;
+  subjectCode: string;
+  subjectName: string;
   rawDepartments: string[];
   ambiguousDepartment: boolean;
   coverageStatus: RoomJudgeCoverageStatus;
@@ -221,6 +228,14 @@ export function planJudgeAutoAllocation(
     evalCountByJudgeId.set(ev.judgeId, (evalCountByJudgeId.get(ev.judgeId) ?? 0) + 1);
   }
 
+  const academicConfig = normalizeAcademicConfig(db.academicConfig);
+  const configuredSubjectsByCode = new Map(
+    academicConfig.subjects.map((s) => [s.code.toUpperCase(), s.name]),
+  );
+  const configuredSubjectsByName = new Map(
+    academicConfig.subjects.map((s) => [s.name.trim().toLowerCase(), s.code.toUpperCase()]),
+  );
+
   // Track dynamic judge workloads & O(1) existing room-to-judges index
   const existingJudgesByRoom = new Map<string, Judge[]>();
   const judgeState = new Map<
@@ -228,6 +243,8 @@ export function planJudgeAutoAllocation(
     {
       judge: Judge;
       normDept: string;
+      subjectExpertiseSet: Set<string>;
+      eligibleSemestersSet: Set<number>;
       existingRooms: string[];
       roomsSet: Set<string>;
       directExtraTeamIds: Set<string>;
@@ -238,6 +255,14 @@ export function planJudgeAutoAllocation(
   for (const j of activeJudges) {
     const existingRooms = normalizeListFast(j.assignedRooms ?? []);
     const roomsSet = new Set(existingRooms);
+    const subjectExpertiseSet = new Set(
+      (j.subjectExpertise ?? []).map((s) => s.trim().toUpperCase()).filter(Boolean),
+    );
+    const eligibleSemestersSet = new Set(
+      (j.eligibleSemesters ?? [])
+        .map((n) => Math.trunc(Number(n)))
+        .filter((n) => Number.isInteger(n) && n > 0),
+    );
     let teamsCount = 0;
     for (const rNo of existingRooms) {
       teamsCount += teamsByRoom.get(rNo)?.length ?? 0;
@@ -258,6 +283,8 @@ export function planJudgeAutoAllocation(
     judgeState.set(j.id, {
       judge: j,
       normDept: normalizeDepartmentName(j.department),
+      subjectExpertiseSet,
+      eligibleSemestersSet,
       existingRooms,
       roomsSet,
       directExtraTeamIds,
@@ -300,6 +327,10 @@ export function planJudgeAutoAllocation(
     capacity: number;
     teamsCount: number;
     department: string;
+    semester: number | null;
+    subjectCode: string;
+    subjectName: string;
+    requiresSubjectExpertise: boolean;
     rawDepartments: string[];
     ambiguousDepartment: boolean;
     existingJudges: Judge[];
@@ -312,6 +343,15 @@ export function planJudgeAutoAllocation(
     }>;
     notes: string[];
   }
+
+  const resolveTeamSubjectCode = (t: (typeof db.teams)[number]): string => {
+    const explicit = (t.subjectCode ?? '').trim().toUpperCase();
+    if (explicit) return explicit;
+    const rawSubj = (t.subject ?? '').trim();
+    if (!rawSubj) return '';
+    if (configuredSubjectsByCode.has(rawSubj.toUpperCase())) return rawSubj.toUpperCase();
+    return configuredSubjectsByName.get(rawSubj.toLowerCase()) ?? '';
+  };
 
   const roomPlans: MutableRoomPlan[] = activeRooms.map((r) => {
     const roomNo = resolveFast(r.roomNo);
@@ -336,16 +376,38 @@ export function planJudgeAutoAllocation(
           .filter(Boolean),
       ),
     );
+    const semSet = Array.from(
+      new Set(
+        roomTeams
+          .map((t) => (typeof t.semester === 'number' && t.semester > 0 ? Math.trunc(t.semester) : null))
+          .filter((s): s is number => s !== null),
+      ),
+    );
+    const subjCodeSet = Array.from(
+      new Set(roomTeams.map((t) => resolveTeamSubjectCode(t)).filter(Boolean)),
+    );
 
     const existingJudges = existingJudgesByRoom.get(roomNo) ?? [];
     const isConflictExisting = roomTeams.length > 0 && existingJudges.length > 2;
 
     let department = 'Unspecified';
+    let semester: number | null = semSet.length === 1 ? semSet[0] : null;
+    let subjectCode = subjCodeSet.length === 1 ? subjCodeSet[0] : '';
+    let subjectName = subjectCode
+      ? configuredSubjectsByCode.get(subjectCode) ?? subjectCode
+      : roomTeams[0]?.subject ?? '';
+    let requiresSubjectExpertise = Boolean(
+      subjectCode && configuredSubjectsByCode.has(subjectCode),
+    );
     let ambiguousDepartment = false;
     const notes: string[] = [];
 
     if (roomTeams.length === 0) {
       department = '—';
+      semester = null;
+      subjectCode = '';
+      subjectName = '';
+      requiresSubjectExpertise = false;
       notes.push('Empty classroom — judge assignment not required.');
     } else if (normDepts.length === 0) {
       department = 'Unspecified';
@@ -356,6 +418,12 @@ export function planJudgeAutoAllocation(
       ambiguousDepartment = true;
       notes.push(
         `Multiple departments in room (${normDepts.join(', ')}); flagged for manual review.`,
+      );
+    } else if (semSet.length > 1 || subjCodeSet.length > 1) {
+      department = normDepts[0];
+      ambiguousDepartment = true;
+      notes.push(
+        `Mixed semesters or subjects in room (${semSet.map((s) => `Sem ${s}`).join(', ')} / ${subjCodeSet.join(', ')}); flagged for manual review.`,
       );
     } else {
       department = normDepts[0];
@@ -386,6 +454,10 @@ export function planJudgeAutoAllocation(
       capacity: r.capacity,
       teamsCount: roomTeams.length,
       department,
+      semester,
+      subjectCode,
+      subjectName,
+      requiresSubjectExpertise,
       rawDepartments: rawDepts,
       ambiguousDepartment,
       existingJudges,
@@ -429,8 +501,19 @@ export function planJudgeAutoAllocation(
     const alreadyInRoom = new Set(rp.slots.map((s) => s.judge.id));
     const candidates = activeJudges.filter((j) => {
       if (alreadyInRoom.has(j.id)) return false;
-      if (requireSameDept) {
-        return normalizeDepartmentName(j.department) === rp.department;
+      const js = judgeState.get(j.id)!;
+      if (requireSameDept && js.normDept !== rp.department) {
+        return false;
+      }
+      if (rp.requiresSubjectExpertise) {
+        if (!js.subjectExpertiseSet.has(rp.subjectCode)) {
+          return false;
+        }
+      }
+      if (rp.semester !== null && js.eligibleSemestersSet.size > 0) {
+        if (!js.eligibleSemestersSet.has(rp.semester)) {
+          return false;
+        }
       }
       return true;
     });
@@ -596,6 +679,7 @@ export function planJudgeAutoAllocation(
       email: slot.judge.email,
       department: js.normDept || slot.judge.department || 'Panel',
       organization: slot.judge.organization,
+      subjectExpertise: Array.from(js.subjectExpertiseSet),
       assignedTeams: js.teamsCount,
       isExisting: slot.isExisting,
       isCrossDepartment: slot.isCrossDepartment,
@@ -664,6 +748,9 @@ export function planJudgeAutoAllocation(
       capacity: rp.capacity,
       teamsCount: rp.teamsCount,
       department: rp.department,
+      semester: rp.semester,
+      subjectCode: rp.subjectCode,
+      subjectName: rp.subjectName,
       rawDepartments: rp.rawDepartments,
       ambiguousDepartment: rp.ambiguousDepartment,
       coverageStatus,

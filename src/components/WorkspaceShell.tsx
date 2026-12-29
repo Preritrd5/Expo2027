@@ -25,6 +25,7 @@ import {
   FileEdit,
   CheckCircle2,
   UserCircle,
+  GraduationCap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { navigate, useNoIndexMeta, usePathname } from '../lib/router.tsx';
@@ -77,6 +78,7 @@ const ADMIN_NAV: Array<{
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'overview', label: 'Overview', description: 'Expo KPIs, attendance & readiness', icon: LayoutDashboard },
+  { id: 'academic', label: 'Academic Config', description: 'Departments, years, semesters & subjects', icon: GraduationCap },
   { id: 'teams', label: 'Teams & QRs', description: 'Teams, students, Excel & passes', icon: Users },
   { id: 'rooms', label: 'Rooms', description: 'Expo halls & room placement', icon: MapPin },
   { id: 'attendance', label: 'Attendance', description: 'Desk logs & manual corrections', icon: ScanLine },

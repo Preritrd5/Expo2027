@@ -1,3 +1,12 @@
+import {
+  buildAcademicGroupKey,
+  normalizeAcademicConfig,
+  parseAcademicYearInput,
+  resolveAcademicSelection,
+  semesterToAcademicYear,
+  type AcademicConfigState,
+} from './academicConfig.ts';
+
 export const TEAM_IMPORT_WORKSHEET_NAME = 'Teams';
 export const TEAM_IMPORT_FILE_NAME = 'Project_Expo_2027_Bulk_Team_Registration.xlsx';
 export const MAX_TEAM_SIZE = 8;
@@ -19,7 +28,16 @@ export const TEAM_IMPORT_HEADERS = [
   'Role',
 ] as const;
 
+export const TEAM_IMPORT_OPTIONAL_HEADERS = [
+  'Project Description',
+  'Academic Year',
+  'Subject Code',
+  'Class',
+  'Assigned Room',
+] as const;
+
 export type TeamImportHeader = (typeof TEAM_IMPORT_HEADERS)[number];
+export type TeamImportOptionalHeader = (typeof TEAM_IMPORT_OPTIONAL_HEADERS)[number];
 export type ParticipantRole = 'Leader' | 'Member';
 
 export interface ColumnSpec {
@@ -121,10 +139,16 @@ export interface TeamImportRow {
   teamId: string;
   teamName: string;
   projectTitle: string;
+  projectDescription?: string;
   department: string;
+  academicYear?: number;
   semester: number;
   section: string;
   subject: string;
+  subjectCode?: string;
+  academicOfferingId?: string;
+  classNameOverride?: string;
+  assignedRoom?: string;
   srn: string;
   fullName: string;
   email: string;
@@ -136,6 +160,7 @@ export interface TeamImportRow {
 export interface RawSheetImportRow {
   rowNumber: number;
   values: Record<TeamImportHeader, string>;
+  optionalValues?: Partial<Record<TeamImportOptionalHeader, string>>;
   formulaColumns: TeamImportHeader[];
 }
 
@@ -153,11 +178,15 @@ export interface ImportedTeam {
   teamName: string;
   projectTitle: string;
   department: string;
+  academicYear?: number;
   semester: number;
   section: string;
   subject: string;
+  subjectCode?: string;
+  academicOfferingId?: string;
   className: string;
   roomId: string | null;
+  roomNo?: string;
   projectSummary: string | null;
   members: ImportedParticipant[];
 }
@@ -170,10 +199,23 @@ export interface ImportIssue {
   severity: 'error' | 'warning';
 }
 
+export interface ExistingRoomConstraint {
+  roomNo: string;
+  capacity: number;
+  occupied: number;
+  academicGroupKey?: string | null;
+  groupLabel?: string;
+}
+
 export interface ExistingImportContext {
   existingTeamIds?: Set<string>;
   existingEmails?: Set<string>;
   existingSrns?: Set<string>;
+  existingParticipations?: Set<string>;
+  existingEmailToSrn?: Map<string, string>;
+  existingSrnToEmail?: Map<string, string>;
+  academicConfig?: AcademicConfigState;
+  existingRooms?: Map<string, ExistingRoomConstraint>;
 }
 
 export interface TeamImportAnalysis {
@@ -185,6 +227,9 @@ export interface TeamImportAnalysis {
   validTeamsCount: number;
   invalidTeamsCount: number;
   duplicateParticipantsCount: number;
+  departmentDistribution: Record<string, number>;
+  semesterDistribution: Record<string, number>;
+  subjectDistribution: Record<string, number>;
   teams: ImportedTeam[];
   invalidTeamIds: Set<string>;
   issues: ImportIssue[];
@@ -258,6 +303,10 @@ export function groupAndValidateRawRows(
   const issues: ImportIssue[] = [];
   const validParsedRows: TeamImportRow[] = [];
 
+  const academicConfig = existing.academicConfig
+    ? normalizeAcademicConfig(existing.academicConfig)
+    : null;
+
   const existingTeamIds = new Set(
     Array.from(existing.existingTeamIds ?? []).map((x) => x.trim().toUpperCase()),
   );
@@ -267,9 +316,11 @@ export function groupAndValidateRawRows(
   const existingSrns = new Set(
     Array.from(existing.existingSrns ?? []).map((x) => normalizeSrn(x)),
   );
+  const existingParticipations = existing.existingParticipations ?? null;
 
   for (const raw of rawRows) {
     const v = raw.values;
+    const opt = raw.optionalValues ?? {};
     const rawTeamId = normalizeText(v['Team ID'] ?? '').toUpperCase();
 
     if (raw.formulaColumns.length > 0) {
@@ -298,10 +349,15 @@ export function groupAndValidateRawRows(
 
     const teamName = normalizeText(v['Team Name'] ?? '');
     const projectTitle = normalizeText(v['Project Title'] ?? '');
+    const projectDescription = normalizeText(opt['Project Description'] ?? '');
     const department = normalizeText(v['Department'] ?? '').toUpperCase();
+    const rawYear = opt['Academic Year'] ?? '';
     const semester = parseSemester(v['Semester'] ?? '');
     const section = normalizeText(v['Section'] ?? '').toUpperCase();
-    const subject = normalizeText(v['Subject'] ?? '');
+    const rawSubjectCode = normalizeText(opt['Subject Code'] ?? '').toUpperCase();
+    const rawSubject = normalizeText(v['Subject'] ?? '');
+    const classNameOverride = normalizeText(opt['Class'] ?? '');
+    const assignedRoom = normalizeText(opt['Assigned Room'] ?? '').toUpperCase();
     const srn = normalizeSrn(v['SRN'] ?? '');
     const fullName = normalizeText(v['Full Name'] ?? '');
     const email = normalizeEmail(v['Email'] ?? '');
@@ -318,12 +374,57 @@ export function groupAndValidateRawRows(
     if (!department) pushErr('Department', 'Department is required.');
     if (semester === null) pushErr('Semester', 'Semester must be a whole number between 1 and 10.');
     if (!section) pushErr('Section', 'Section is required.');
-    if (!subject) pushErr('Subject', 'Subject is required.');
+    if (!rawSubject && !rawSubjectCode) pushErr('Subject', 'Subject is required.');
     if (!srn || srn.length < 2) pushErr('SRN', 'SRN is required.');
     if (!fullName || fullName.length < 2) pushErr('Full Name', 'Full Name is required.');
     if (!email || !isValidEmail(email)) pushErr('Email', 'Invalid email address.');
     if (!phone || !isValidPhone(phone)) pushErr('Phone', 'Invalid phone number.');
     if (!role) pushErr('Role', 'Role must be "Leader" or "Member".');
+
+    let resolvedAcademicYear = semester !== null ? (semesterToAcademicYear(semester) ?? undefined) : undefined;
+    let resolvedSubject = rawSubject || rawSubjectCode;
+    let resolvedSubjectCode: string | undefined = rawSubjectCode || undefined;
+    let resolvedOfferingId: string | undefined;
+
+    if (rawYear.trim() !== '') {
+      const parsedYr = parseAcademicYearInput(rawYear);
+      if (parsedYr === null) {
+        pushErr('Academic Year', `Invalid Academic Year "${rawYear}". Use 1st/2nd/3rd Year or 1–4.`);
+      } else if (semester !== null && parsedYr !== semesterToAcademicYear(semester)) {
+        pushErr('Academic Year', `Academic Year "${rawYear}" does not match Semester ${semester}.`);
+      } else {
+        resolvedAcademicYear = parsedYr;
+      }
+    }
+
+    if (academicConfig && department && semester !== null && (rawSubject || rawSubjectCode)) {
+      const res = resolveAcademicSelection(academicConfig, {
+        department,
+        academicYear: rawYear.trim() !== '' ? rawYear : undefined,
+        semester,
+        subject: rawSubject,
+        subjectCode: rawSubjectCode || undefined,
+        requireActive: true,
+      });
+      if (!res.valid) {
+        const errLower = (res.error ?? '').toLowerCase();
+        const col = errLower.startsWith('subject') || errLower.includes('no active subjects') || errLower.includes('placeholder subject')
+          ? 'Subject'
+          : errLower.includes('academic year')
+            ? 'Academic Year'
+            : errLower.includes('semester')
+              ? 'Semester'
+              : errLower.includes('department')
+                ? 'Department'
+                : 'Subject';
+        pushErr(col, res.error || 'Invalid department, semester, and subject combination.');
+      } else {
+        resolvedAcademicYear = res.academicYear;
+        resolvedSubject = res.subjectName ?? resolvedSubject;
+        resolvedSubjectCode = res.subjectCode;
+        resolvedOfferingId = res.offering?.id;
+      }
+    }
 
     if (rowErrors.length > 0) {
       issues.push(...rowErrors);
@@ -334,10 +435,16 @@ export function groupAndValidateRawRows(
       teamId: rawTeamId,
       teamName,
       projectTitle,
+      projectDescription: projectDescription || undefined,
       department,
+      academicYear: resolvedAcademicYear,
       semester: semester!,
       section,
-      subject,
+      subject: resolvedSubject,
+      subjectCode: resolvedSubjectCode,
+      academicOfferingId: resolvedOfferingId,
+      classNameOverride: classNameOverride || undefined,
+      assignedRoom: assignedRoom || undefined,
       srn,
       fullName,
       email,
@@ -348,25 +455,38 @@ export function groupAndValidateRawRows(
   }
 
   const teamsMap = new Map<string, ImportedTeam>();
-  const batchSrnRows = new Map<string, number>();
-  const batchEmailRows = new Map<string, number>();
+  const batchSrnBySubject = new Map<string, number>();
+  const batchEmailBySubject = new Map<string, number>();
+  const batchRoomAssignedCount = new Map<string, number>();
+  const batchRoomAcademicGroup = new Map<string, string>();
+  const batchEmailToSrn = new Map<string, string>();
+  const batchSrnToEmail = new Map<string, string>();
   let duplicateParticipantsCount = 0;
 
   for (const row of validParsedRows) {
     const teamKey = row.teamId.trim().toUpperCase();
+    const subjectGroupKey =
+      buildAcademicGroupKey(row.department, row.semester, row.subjectCode || row.subject) ||
+      `${row.department}::${row.semester}::${normalizeComparable(row.subject)}`;
 
     if (!teamsMap.has(teamKey)) {
+      const canonicalClass =
+        row.classNameOverride || generateClassName(row.semester, row.department, row.section);
       teamsMap.set(teamKey, {
         externalTeamId: teamKey,
         teamName: row.teamName,
         projectTitle: row.projectTitle,
         department: row.department,
+        academicYear: row.academicYear,
         semester: row.semester,
         section: row.section,
         subject: row.subject,
-        className: generateClassName(row.semester, row.department, row.section),
+        subjectCode: row.subjectCode,
+        academicOfferingId: row.academicOfferingId,
+        className: canonicalClass,
         roomId: null,
-        projectSummary: null,
+        roomNo: row.assignedRoom,
+        projectSummary: row.projectDescription ?? null,
         members: [],
       });
 
@@ -378,6 +498,49 @@ export function groupAndValidateRawRows(
           message: `Team ${teamKey} is already registered in this event.`,
           severity: 'error',
         });
+      }
+
+      if (row.assignedRoom && existing.existingRooms) {
+        const roomMeta = existing.existingRooms.get(row.assignedRoom);
+        if (!roomMeta) {
+          issues.push({
+            rowNumber: row.rowNumber,
+            teamId: teamKey,
+            column: 'Assigned Room',
+            message: `Room "${row.assignedRoom}" does not exist or is inactive.`,
+            severity: 'error',
+          });
+        } else {
+          const nextOcc =
+            roomMeta.occupied + (batchRoomAssignedCount.get(row.assignedRoom) ?? 0) + 1;
+          if (nextOcc > roomMeta.capacity) {
+            issues.push({
+              rowNumber: row.rowNumber,
+              teamId: teamKey,
+              column: 'Assigned Room',
+              message: `Room ${row.assignedRoom} exceeds capacity (${roomMeta.capacity} max).`,
+              severity: 'error',
+            });
+          }
+          const existingGroup =
+            roomMeta.academicGroupKey || batchRoomAcademicGroup.get(row.assignedRoom);
+          if (existingGroup && existingGroup !== subjectGroupKey) {
+            issues.push({
+              rowNumber: row.rowNumber,
+              teamId: teamKey,
+              column: 'Assigned Room',
+              message: `Room ${row.assignedRoom} hosts another academic cohort (${roomMeta.groupLabel || existingGroup}).`,
+              severity: 'error',
+            });
+          }
+          batchRoomAssignedCount.set(
+            row.assignedRoom,
+            (batchRoomAssignedCount.get(row.assignedRoom) ?? 0) + 1,
+          );
+          if (!batchRoomAcademicGroup.has(row.assignedRoom)) {
+            batchRoomAcademicGroup.set(row.assignedRoom, subjectGroupKey);
+          }
+        }
       }
     }
 
@@ -411,7 +574,8 @@ export function groupAndValidateRawRows(
       ],
       [
         'Subject',
-        normalizeComparable(team.subject) === normalizeComparable(row.subject),
+        normalizeComparable(team.subjectCode || team.subject) ===
+          normalizeComparable(row.subjectCode || row.subject),
         `Subject does not match the other rows of Team ${teamKey}.`,
       ],
     ];
@@ -428,48 +592,85 @@ export function groupAndValidateRawRows(
       }
     }
 
-    if (existingSrns.has(row.srn)) {
-      duplicateParticipantsCount += 1;
+    const srnPartKey = `${row.srn}::${subjectGroupKey}`;
+    const emailPartKey = `${row.email}::${subjectGroupKey}`;
+
+    const knownSrnForEmail =
+      existing.existingEmailToSrn?.get(row.email) ?? batchEmailToSrn.get(row.email);
+    const knownEmailForSrn =
+      existing.existingSrnToEmail?.get(row.srn) ?? batchSrnToEmail.get(row.srn);
+    if (knownSrnForEmail && knownSrnForEmail !== row.srn) {
       issues.push({
         rowNumber: row.rowNumber,
         teamId: teamKey,
         column: 'SRN',
-        message: 'This student is already registered for the event.',
+        message: `Email "${row.email}" is already associated with SRN "${knownSrnForEmail}".`,
         severity: 'error',
       });
-    } else if (batchSrnRows.has(row.srn)) {
+    } else if (knownEmailForSrn && knownEmailForSrn !== row.email) {
+      issues.push({
+        rowNumber: row.rowNumber,
+        teamId: teamKey,
+        column: 'Email',
+        message: `SRN "${row.srn}" is already associated with email "${knownEmailForSrn}".`,
+        severity: 'error',
+      });
+    }
+    batchEmailToSrn.set(row.email, row.srn);
+    batchSrnToEmail.set(row.srn, row.email);
+
+    const existingSrnBlocked = existingParticipations
+      ? existingParticipations.has(`srn:${srnPartKey}`)
+      : existingSrns.has(row.srn);
+    if (existingSrnBlocked) {
       duplicateParticipantsCount += 1;
       issues.push({
         rowNumber: row.rowNumber,
         teamId: teamKey,
         column: 'SRN',
-        message: `Duplicate SRN ${row.srn} (already listed on row ${batchSrnRows.get(row.srn)}).`,
+        message: existingParticipations
+          ? `Student (${row.srn}) is already registered in ${row.department} Sem ${row.semester} (${row.subjectCode || row.subject}).`
+          : 'This student is already registered for the event.',
+        severity: 'error',
+      });
+    } else if (batchSrnBySubject.has(srnPartKey)) {
+      duplicateParticipantsCount += 1;
+      issues.push({
+        rowNumber: row.rowNumber,
+        teamId: teamKey,
+        column: 'SRN',
+        message: `Duplicate SRN ${row.srn} in same subject (already listed on row ${batchSrnBySubject.get(srnPartKey)}).`,
         severity: 'error',
       });
     } else {
-      batchSrnRows.set(row.srn, row.rowNumber);
+      batchSrnBySubject.set(srnPartKey, row.rowNumber);
     }
 
-    if (existingEmails.has(row.email)) {
+    const existingEmailBlocked = existingParticipations
+      ? existingParticipations.has(`email:${emailPartKey}`)
+      : existingEmails.has(row.email);
+    if (existingEmailBlocked) {
       duplicateParticipantsCount += 1;
       issues.push({
         rowNumber: row.rowNumber,
         teamId: teamKey,
         column: 'Email',
-        message: 'This email is already registered for the event.',
+        message: existingParticipations
+          ? `Email "${row.email}" is already registered in ${row.department} Sem ${row.semester} (${row.subjectCode || row.subject}).`
+          : 'This email is already registered for the event.',
         severity: 'error',
       });
-    } else if (batchEmailRows.has(row.email)) {
+    } else if (batchEmailBySubject.has(emailPartKey)) {
       duplicateParticipantsCount += 1;
       issues.push({
         rowNumber: row.rowNumber,
         teamId: teamKey,
         column: 'Email',
-        message: `Duplicate email ${row.email} (already listed on row ${batchEmailRows.get(row.email)}).`,
+        message: `Duplicate email ${row.email} in same subject (already listed on row ${batchEmailBySubject.get(emailPartKey)}).`,
         severity: 'error',
       });
     } else {
-      batchEmailRows.set(row.email, row.rowNumber);
+      batchEmailBySubject.set(emailPartKey, row.rowNumber);
     }
 
     team.members.push({
@@ -535,6 +736,17 @@ export function groupAndValidateRawRows(
   );
   const totalMembers = Math.max(0, totalParticipants - totalLeaders);
 
+  const departmentDistribution: Record<string, number> = {};
+  const semesterDistribution: Record<string, number> = {};
+  const subjectDistribution: Record<string, number> = {};
+  for (const t of teams) {
+    departmentDistribution[t.department] = (departmentDistribution[t.department] ?? 0) + 1;
+    const semKey = `Sem ${t.semester}`;
+    semesterDistribution[semKey] = (semesterDistribution[semKey] ?? 0) + 1;
+    const subjKey = t.subjectCode ? `${t.subjectCode} (${t.subject})` : t.subject;
+    subjectDistribution[subjKey] = (subjectDistribution[subjKey] ?? 0) + 1;
+  }
+
   return {
     totalRows: rawRows.length,
     totalTeams: teams.length,
@@ -544,6 +756,9 @@ export function groupAndValidateRawRows(
     validTeamsCount,
     invalidTeamsCount,
     duplicateParticipantsCount,
+    departmentDistribution,
+    semesterDistribution,
+    subjectDistribution,
     teams,
     invalidTeamIds,
     issues,

@@ -84,6 +84,21 @@ import {
   upsertCriterion,
 } from '../services/evaluationService.ts';
 import {
+  buildAcademicConfigPayload,
+  createAcademicDepartment,
+  createAcademicSubject,
+  deleteAcademicOffering,
+  toggleAcademicOffering,
+  updateAcademicSubject,
+  upsertAcademicOffering,
+} from '../services/academicService.ts';
+import {
+  buildAcademicGroupKey,
+  normalizeAcademicConfig,
+  resolveAcademicSelection,
+  semesterToAcademicYear,
+} from '../../src/shared/academicConfig.ts';
+import {
   commitJudgeAutoAllocation,
   planJudgeAutoAllocation,
 } from '../services/judgeAllocationService.ts';
@@ -107,6 +122,7 @@ import {
   deleteRoomAtomic,
   importedRoomsToDrafts,
   planAutoAllocation,
+  resolveTeamCohort,
   updateRoomAtomic,
 } from '../services/roomService.ts';
 import {
@@ -153,6 +169,140 @@ router.get('/public/overview', (_req, res) => {
       present: activeMembers.filter((m) => m.present).length,
     },
   });
+});
+
+// Academic configuration (read-only master offerings for dropdowns & portals)
+router.get('/academic-config', (_req, res) => {
+  res.json(buildAcademicConfigPayload(getDb()));
+});
+
+router.get('/admin/academic-config', requireAuth, requireRole('admin'), (_req, res) => {
+  res.json(buildAcademicConfigPayload(getDb()));
+});
+
+router.post('/admin/academic-config/departments', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      code: z.string().trim().min(2).max(16),
+      name: z.string().trim().min(2).max(120),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide valid department code and full name.' });
+    return;
+  }
+  try {
+    const payload = await createAcademicDepartment(getDb(), parsed.data);
+    res.status(201).json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not add department.' });
+  }
+});
+
+router.post('/admin/academic-config/subjects', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      code: z.string().trim().min(2).max(20),
+      name: z.string().trim().min(2).max(120),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide valid subject code and display name.' });
+    return;
+  }
+  try {
+    const payload = await createAcademicSubject(getDb(), parsed.data);
+    res.status(201).json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not add subject.' });
+  }
+});
+
+router.patch('/admin/academic-config/subjects/:code', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      name: z.string().trim().min(2).max(120).optional(),
+      isActive: z.boolean().optional(),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide valid subject update fields.' });
+    return;
+  }
+  try {
+    const payload = await updateAcademicSubject(getDb(), req.params.code, parsed.data);
+    res.json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update subject.' });
+  }
+});
+
+router.post('/admin/academic-config/offerings', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z
+    .object({
+      departmentCode: z.string().trim().min(2).max(16),
+      semester: z.number().int().min(1).max(10),
+      subjectCode: z.string().trim().min(2).max(20),
+      isActive: z.boolean().optional().default(true),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide valid department, semester, and subject combination.' });
+    return;
+  }
+  try {
+    const payload = await upsertAcademicOffering(getDb(), parsed.data);
+    res.status(201).json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not associate academic offering.' });
+  }
+});
+
+router.patch('/admin/academic-config/offerings/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  const parsed = z.object({ isActive: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Specify active status boolean.' });
+    return;
+  }
+  try {
+    const payload = await toggleAcademicOffering(getDb(), req.params.id, parsed.data.isActive);
+    res.json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not update academic offering status.' });
+  }
+});
+
+router.delete('/admin/academic-config/offerings/:id', requireAuth, requireRole('admin'), async (req, res) => {
+  try {
+    const payload = await deleteAcademicOffering(getDb(), req.params.id);
+    res.json(payload);
+  } catch (err) {
+    if (err instanceof TeamCreationError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({ error: 'Could not delete academic offering.' });
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -843,6 +993,7 @@ function getCertificateAccessPayload(db: ReturnType<typeof getDb>) {
 function resolveAuthorizedStudentCertificateContext(
   db: ReturnType<typeof getDb>,
   auth: NonNullable<AuthedRequest['auth']>,
+  requestedTeamId?: string,
 ) {
   if (db.meta.certificateAccessEnabled === false) {
     return {
@@ -861,12 +1012,13 @@ function resolveAuthorizedStudentCertificateContext(
       error: 'You are not authorized to download certificates.',
     };
   }
-  const member =
-    db.members.find((m) => m.isLeader && m.userId === auth.sub) ??
-    db.members.find(
-      (m) => m.isLeader && m.email.toLowerCase() === auth.email.toLowerCase(),
-    );
-  if (!member) {
+  const authEmail = auth.email.toLowerCase();
+  const leaderMatches = db.members.filter(
+    (m) =>
+      m.isLeader &&
+      (m.userId === auth.sub || m.email.toLowerCase() === authEmail),
+  );
+  if (leaderMatches.length === 0) {
     return {
       ok: false as const,
       status: 403,
@@ -874,7 +1026,33 @@ function resolveAuthorizedStudentCertificateContext(
       error: 'Only designated team leaders can download team certificates.',
     };
   }
-  const team = db.teams.find((t) => t.id === member.teamId);
+
+  let member = leaderMatches[0];
+  let team = db.teams.find((t) => t.id === member.teamId);
+
+  if (requestedTeamId) {
+    const requestedMatch = leaderMatches.find((m) => m.teamId === requestedTeamId);
+    if (!requestedMatch) {
+      return {
+        ok: false as const,
+        status: 403,
+        code: 'STUDENT_NOT_AUTHORIZED',
+        error: 'You are not authorized to access certificates for this team.',
+      };
+    }
+    member = requestedMatch;
+    team = db.teams.find((t) => t.id === member.teamId);
+  } else {
+    const activeLeader = leaderMatches.find((m) => {
+      const t = db.teams.find((x) => x.id === m.teamId);
+      return t && t.isActive !== false && !t.studentAccessDisabled;
+    });
+    if (activeLeader) {
+      member = activeLeader;
+      team = db.teams.find((x) => x.id === activeLeader.teamId);
+    }
+  }
+
   if (!team || team.isActive === false || team.studentAccessDisabled) {
     return {
       ok: false as const,
@@ -916,91 +1094,161 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
       team: null,
       student: null,
       members: [],
+      registrations: [],
       certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
   }
-  const member =
-    db.members.find((m) => m.isLeader && m.userId === req.auth!.sub) ??
-    db.members.find(
-      (m) => m.isLeader && m.email.toLowerCase() === req.auth!.email.toLowerCase(),
-    ) ??
-    db.members.find(
-      (m) => m.userId === req.auth!.sub || m.email.toLowerCase() === req.auth!.email.toLowerCase(),
-    );
 
-  if (!member) {
+  const authEmail = req.auth!.email.toLowerCase();
+  const leaderMemberships = db.members.filter(
+    (m) =>
+      m.isLeader &&
+      (m.userId === req.auth!.sub || m.email.toLowerCase() === authEmail),
+  );
+  const anyMemberships = db.members.filter(
+    (m) => m.userId === req.auth!.sub || m.email.toLowerCase() === authEmail,
+  );
+
+  if (anyMemberships.length === 0) {
     res.json({
       status: 'missing_team',
       team: null,
       student: null,
       members: [],
+      registrations: [],
       certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
   }
-  if (!member.isLeader && req.auth!.role === 'student') {
+  if (leaderMemberships.length === 0 && req.auth!.role === 'student') {
     res.json({
       status: 'not_leader',
       team: null,
       student: null,
       members: [],
+      registrations: [],
       certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
   }
-  if (!member.userId && user?.role === 'student') {
+
+  const candidateMembers = leaderMemberships.length > 0 ? leaderMemberships : anyMemberships;
+
+  if (user?.role === 'student' && candidateMembers.some((m) => !m.userId)) {
+    const candidateIds = new Set(candidateMembers.map((m) => m.id));
     await runDbMutation(async (mutDb) => {
-      const targetMember = mutDb.members.find((m) => m.id === member.id);
-      if (targetMember && !targetMember.userId) {
-        targetMember.userId = user.id;
-        await saveDb();
+      let updated = false;
+      for (const m of mutDb.members) {
+        if (candidateIds.has(m.id) && !m.userId) {
+          m.userId = user.id;
+          updated = true;
+        }
       }
+      if (updated) await saveDb();
     });
   }
-  const team = db.teams.find((t) => t.id === member.teamId);
-  if (!team || team.isActive === false) {
+
+  const seenTeamIds = new Set<string>();
+  const activeRegistrations = candidateMembers
+    .map((m) => {
+      const team = db.teams.find((t) => t.id === m.teamId);
+      if (!team || team.isActive === false || seenTeamIds.has(team.id)) return null;
+      seenTeamIds.add(team.id);
+      if (team.studentAccessDisabled || user?.disabledRoles?.includes('student')) {
+        return { revoked: true as const, student: m, team };
+      }
+      const members = db.members.filter((x) => x.teamId === team.id);
+      const leader = members.find((x) => x.isLeader) ?? members[0];
+      const canonicalRoom = resolveCanonicalRoomNo(team.roomNo, db.rooms);
+      const room =
+        (canonicalRoom
+          ? db.rooms.find((r) => r.roomNo.toUpperCase() === canonicalRoom.toUpperCase())
+          : null) ?? null;
+      return {
+        revoked: false as const,
+        student: m,
+        team: {
+          ...team,
+          academicYear:
+            team.academicYear ?? (team.semester ? semesterToAcademicYear(team.semester) : undefined),
+          roomNo: canonicalRoom || team.roomNo,
+          leaderName: leader?.fullName ?? '',
+          room,
+        },
+        members,
+        certificateSettings:
+          certificateAccessEnabled && team.certificateApproved ? db.certificateSettings : null,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+  const validRegs = activeRegistrations.filter(
+    (r): r is Extract<(typeof activeRegistrations)[number], { revoked: false }> => !r.revoked,
+  );
+
+  if (validRegs.length === 0) {
+    const anyRevoked = activeRegistrations.some((r) => r.revoked);
     res.json({
-      status: 'missing_team',
+      status: anyRevoked ? 'revoked' : 'missing_team',
       team: null,
       student: null,
       members: [],
+      registrations: [],
       certificateAccessEnabled,
       certificateSettings: null,
     });
     return;
   }
-  if (team.studentAccessDisabled || user?.disabledRoles?.includes('student')) {
-    res.json({
-      status: 'revoked',
-      team: null,
-      student: null,
-      members: [],
-      certificateAccessEnabled,
-      certificateSettings: null,
-    });
-    return;
-  }
-  const members = db.members.filter((m) => m.teamId === team.id);
-  const leader = members.find((m) => m.isLeader) ?? members[0];
-  const room = db.rooms.find((r) => r.roomNo === team.roomNo) ?? null;
+
+  validRegs.sort((a, b) => {
+    const semDiff = (a.team.semester ?? 0) - (b.team.semester ?? 0);
+    if (semDiff !== 0) return semDiff;
+    const subjDiff = (a.team.subjectCode ?? a.team.subject).localeCompare(
+      b.team.subjectCode ?? b.team.subject,
+    );
+    if (subjDiff !== 0) return subjDiff;
+    return a.team.teamCode.localeCompare(b.team.teamCode);
+  });
+
+  const requestedTeamId =
+    typeof req.query.teamId === 'string' ? req.query.teamId.trim() : '';
+  const selected =
+    (requestedTeamId
+      ? validRegs.find((r) => r.team.id === requestedTeamId || r.team.teamCode === requestedTeamId)
+      : undefined) ?? validRegs[0];
 
   res.json({
     status: 'linked',
-    student: member,
-    team: {
-      ...team,
-      leaderName: leader?.fullName ?? '',
-      room,
-    },
-    members,
+    student: selected.student,
+    team: selected.team,
+    members: selected.members,
+    selectedTeamId: selected.team.id,
+    registrations: validRegs.map((r) => ({
+      teamId: r.team.id,
+      teamCode: r.team.teamCode,
+      teamName: r.team.teamName,
+      projectTitle: r.team.projectTitle,
+      department: r.team.department,
+      academicYear: r.team.academicYear,
+      semester: r.team.semester,
+      section: r.team.section,
+      subjectCode: r.team.subjectCode,
+      subject: r.team.subject,
+      className: r.team.className,
+      roomNo: r.team.roomNo,
+      certificateApproved: r.team.certificateApproved,
+      student: r.student,
+      team: r.team,
+      members: r.members,
+      certificateSettings: r.certificateSettings,
+    })),
     certificateAccessEnabled,
     // Strictly empty unless global Student Certificate Access is ON AND Admin released this team
-    certificateSettings:
-      certificateAccessEnabled && team.certificateApproved ? db.certificateSettings : null,
+    certificateSettings: selected.certificateSettings,
   });
 });
 
@@ -1008,7 +1256,9 @@ router.get('/student/me', requireAuth, requireRole('student', 'admin'), async (r
 const handleStudentCertificateArchive = (req: AuthedRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const db = getDb();
-  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!);
+  const requestedTeamId =
+    typeof req.query.teamId === 'string' ? req.query.teamId.trim() : undefined;
+  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!, requestedTeamId);
   if (!resolved.ok) {
     res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
     return;
@@ -1037,7 +1287,9 @@ router.get(
 const handleStudentSingleCertificate = (req: AuthedRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
   const db = getDb();
-  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!);
+  const requestedTeamId =
+    typeof req.query.teamId === 'string' ? req.query.teamId.trim() : undefined;
+  const resolved = resolveAuthorizedStudentCertificateContext(db, req.auth!, requestedTeamId);
   if (!resolved.ok) {
     res.status(resolved.status).json({ error: resolved.error, code: resolved.code });
     return;
@@ -1074,6 +1326,7 @@ router.get(
 
 router.patch('/student/team', requireAuth, requireRole('student'), async (req: AuthedRequest, res) => {
   const schema = z.object({
+    teamId: z.string().trim().min(1).optional(),
     teamName: z.string().trim().min(2).max(100),
     projectTitle: z.string().trim().min(3).max(200),
     projectDescription: z.string().trim().max(1200).optional(),
@@ -1085,13 +1338,22 @@ router.patch('/student/team', requireAuth, requireRole('student'), async (req: A
   }
   try {
     const team = await runDbMutation(async (db) => {
-      const member = db.members.find(
+      const authEmail = req.auth!.email.toLowerCase();
+      const leaderMatches = db.members.filter(
         (m) =>
           m.isLeader &&
-          (m.userId === req.auth!.sub || m.email.toLowerCase() === req.auth!.email.toLowerCase()),
+          (m.userId === req.auth!.sub || m.email.toLowerCase() === authEmail),
       );
-      if (!member) {
+      if (leaderMatches.length === 0) {
         throw new TeamCreationError('No team is linked to your email yet.', 404);
+      }
+      const member = parsed.data.teamId
+        ? leaderMatches.find((m) => m.teamId === parsed.data.teamId)
+        : leaderMatches.find((m) =>
+            db.teams.some((t) => t.id === m.teamId && t.isActive !== false),
+          ) ?? leaderMatches[0];
+      if (!member) {
+        throw new TeamCreationError('You are not authorized to edit this team.', 403);
       }
       const targetTeam = db.teams.find((t) => t.id === member.teamId && t.isActive !== false);
       if (!targetTeam || targetTeam.studentAccessDisabled) {
@@ -1142,6 +1404,17 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
   const raw = parsed.data.code.trim().toUpperCase();
 
   let matchedStudentId: string | null = null;
+  let matchingTeams: Array<{
+    teamId: string;
+    teamCode: string;
+    teamName: string;
+    department: string;
+    semester?: number;
+    subjectCode?: string;
+    subject: string;
+    roomNo: string;
+  }> = [];
+
   let team = db.teams.find(
     (t) =>
       t.isActive !== false &&
@@ -1150,15 +1423,28 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
         t.teamName.toUpperCase() === raw),
   );
   if (!team) {
-    const student = db.members.find(
-      (m) => m.qrToken.toUpperCase() === raw || m.studentCode.toUpperCase() === raw,
-    );
-    if (student) {
-      const candidateTeam = db.teams.find((t) => t.id === student.teamId && t.isActive !== false);
-      if (candidateTeam) {
+    const exactQrStudent = db.members.find((m) => m.qrToken.toUpperCase() === raw);
+    const codeStudents = exactQrStudent
+      ? [exactQrStudent]
+      : db.members.filter((m) => m.studentCode.toUpperCase() === raw);
+
+    for (const st of codeStudents) {
+      const candidateTeam = db.teams.find((t) => t.id === st.teamId && t.isActive !== false);
+      if (!candidateTeam) continue;
+      if (!team) {
         team = candidateTeam;
-        matchedStudentId = student.id;
+        matchedStudentId = st.id;
       }
+      matchingTeams.push({
+        teamId: candidateTeam.id,
+        teamCode: candidateTeam.teamCode,
+        teamName: candidateTeam.teamName,
+        department: candidateTeam.department,
+        semester: candidateTeam.semester,
+        subjectCode: candidateTeam.subjectCode,
+        subject: candidateTeam.subject,
+        roomNo: resolveCanonicalRoomNo(candidateTeam.roomNo, db.rooms) || 'Unassigned',
+      });
     }
   }
   if (!team) {
@@ -1174,7 +1460,15 @@ router.post('/volunteer/lookup-team', requireAuth, requireRole('volunteer', 'adm
   res.json({
     matchedBy: matchedStudentId ? 'student' : 'team',
     matchedStudentId,
-    team: { ...team, roomNo: canonicalRoom, room: roomObj, leaderName: leader?.fullName ?? '' },
+    matchingTeams: matchingTeams.length > 1 ? matchingTeams : [],
+    team: {
+      ...team,
+      academicYear:
+        team.academicYear ?? (team.semester ? semesterToAcademicYear(team.semester) : undefined),
+      roomNo: canonicalRoom,
+      room: roomObj,
+      leaderName: leader?.fullName ?? '',
+    },
     members,
   });
 });
@@ -1244,7 +1538,10 @@ router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', '
         teamName: team?.teamName ?? '',
         projectTitle: team?.projectTitle ?? '',
         department: team?.department ?? m.department,
+        academicYear: team?.academicYear ?? m.academicYear,
+        semester: team?.semester ?? m.semester,
         section: team?.section ?? m.section,
+        subjectCode: team?.subjectCode ?? m.subjectCode,
         subject: team?.subject ?? m.subject,
         className: team?.className ?? m.className,
         roomNo: (team ? resolveCanonicalRoomNo(team.roomNo, db.rooms) : '') || 'Unassigned',
@@ -1254,10 +1551,21 @@ router.get('/volunteer/attendance-list', requireAuth, requireRole('volunteer', '
     })
     .sort((a, b) => a.roomNo.localeCompare(b.roomNo) || a.teamName.localeCompare(b.teamName));
 
+  const uniqueEnrolledKeys = new Set<string>();
+  const uniquePresentKeys = new Set<string>();
+  for (const m of activeMembers) {
+    const key = m.email.trim().toLowerCase() || m.studentCode.trim().toUpperCase() || m.id;
+    uniqueEnrolledKeys.add(key);
+    if (m.present) uniquePresentKeys.add(key);
+  }
+
   res.json({
     eventTitle: `${db.config.title} — ${db.config.clubName}`,
     totalEnrolled: activeMembers.length,
     totalPresent: rows.length,
+    uniqueEnrolled: uniqueEnrolledKeys.size,
+    uniquePresent: uniquePresentKeys.size,
+    multiSubjectRegistrations: Math.max(0, activeMembers.length - uniqueEnrolledKeys.size),
     rows,
   });
 });
@@ -1341,29 +1649,85 @@ router.post('/judge/evaluations', requireAuth, requireRole('judge'), handleJudge
 // ---------------------------------------------------------------------------
 // ADMIN CONTROL ROOM (ONLY Admin can view/update ALL things)
 // ---------------------------------------------------------------------------
-router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => {
+router.get('/admin/overview', requireAuth, requireRole('admin'), (req, res) => {
   const db = getDb();
-  const activeTeams = db.teams.filter((t) => t.isActive !== false);
+  const qDept = typeof req.query.department === 'string' ? req.query.department.trim().toUpperCase() : '';
+  const qYear = typeof req.query.academicYear === 'string' ? Number(req.query.academicYear) : 0;
+  const qSem = typeof req.query.semester === 'string' ? Number(req.query.semester) : 0;
+  const qSubj = typeof req.query.subject === 'string' ? req.query.subject.trim().toUpperCase() : '';
+  const qSec = typeof req.query.section === 'string' ? req.query.section.trim().toUpperCase() : '';
+
+  const allActiveTeams = db.teams.filter((t) => t.isActive !== false);
+  const filterOptions = {
+    departments: Array.from(new Set(allActiveTeams.map((t) => t.department).filter(Boolean))).sort(),
+    academicYears: Array.from(
+      new Set(
+        allActiveTeams
+          .map((t) => t.academicYear ?? (t.semester ? semesterToAcademicYear(t.semester) : undefined))
+          .filter((y): y is number => typeof y === 'number' && y > 0),
+      ),
+    ).sort((a, b) => a - b),
+    semesters: Array.from(
+      new Set(allActiveTeams.map((t) => t.semester).filter((s): s is number => typeof s === 'number')),
+    ).sort((a, b) => a - b),
+    subjects: Array.from(
+      new Set(
+        allActiveTeams
+          .map((t) => (t.subjectCode || t.subject || '').trim())
+          .filter(Boolean),
+      ),
+    ).sort(),
+    sections: Array.from(new Set(allActiveTeams.map((t) => t.section).filter(Boolean))).sort(),
+  };
+
+  const activeTeams = allActiveTeams.filter((t) => {
+    if (qDept && qDept !== 'ALL' && t.department.toUpperCase() !== qDept) return false;
+    const tYear = t.academicYear ?? (t.semester ? semesterToAcademicYear(t.semester) : undefined);
+    if (qYear > 0 && tYear !== qYear) return false;
+    if (qSem > 0 && t.semester !== qSem) return false;
+    if (
+      qSubj &&
+      qSubj !== 'ALL' &&
+      (t.subjectCode ?? '').toUpperCase() !== qSubj &&
+      t.subject.toUpperCase() !== qSubj
+    ) {
+      return false;
+    }
+    if (qSec && qSec !== 'ALL' && t.section.toUpperCase() !== qSec) return false;
+    return true;
+  });
+
   const activeTeamIds = new Set(activeTeams.map((t) => t.id));
   const activeMembers = db.members.filter((m) => activeTeamIds.has(m.teamId));
   const activeRooms = db.rooms.filter((r) => r.isActive !== false);
 
   const totalTeams = activeTeams.length;
   const totalStudents = activeMembers.length;
+  const uniquePersonMap = new Map<string, number>();
   let presentStudents = 0;
   const memberStatsByTeam = new Map<string, { students: number; present: number }>();
   for (const m of activeMembers) {
     if (m.present) presentStudents += 1;
+    const personKey = m.email.trim().toLowerCase() || m.studentCode.trim().toUpperCase() || m.id;
+    uniquePersonMap.set(personKey, (uniquePersonMap.get(personKey) ?? 0) + 1);
     const stats = memberStatsByTeam.get(m.teamId) ?? { students: 0, present: 0 };
     stats.students += 1;
     if (m.present) stats.present += 1;
     memberStatsByTeam.set(m.teamId, stats);
+  }
+  const uniqueStudents = uniquePersonMap.size;
+  let multiSubjectStudents = 0;
+  for (const count of uniquePersonMap.values()) {
+    if (count > 1) multiSubjectStudents += 1;
   }
 
   let assignedTeams = 0;
   let certificatesApproved = 0;
   const roomTeamCounts = new Map<string, number>();
   const deptMap = new Map<string, { department: string; teams: number; students: number; present: number }>();
+  const semMap = new Map<number, { semester: number; academicYear: number; teams: number; students: number; present: number }>();
+  const subjMap = new Map<string, { subjectCode: string; subject: string; teams: number; students: number; present: number }>();
+
   for (const t of activeTeams) {
     const canonicalRoom = resolveCanonicalRoomNo(t.roomNo, activeRooms);
     if (canonicalRoom) {
@@ -1377,6 +1741,34 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
     cur.students += tStats?.students ?? 0;
     cur.present += tStats?.present ?? 0;
     deptMap.set(t.department, cur);
+
+    if (typeof t.semester === 'number' && t.semester > 0) {
+      const yr = t.academicYear ?? semesterToAcademicYear(t.semester) ?? Math.ceil(t.semester / 2);
+      const sCur = semMap.get(t.semester) ?? {
+        semester: t.semester,
+        academicYear: yr,
+        teams: 0,
+        students: 0,
+        present: 0,
+      };
+      sCur.teams += 1;
+      sCur.students += tStats?.students ?? 0;
+      sCur.present += tStats?.present ?? 0;
+      semMap.set(t.semester, sCur);
+    }
+
+    const sKey = (t.subjectCode || t.subject || 'GENERAL').toUpperCase();
+    const subCur = subjMap.get(sKey) ?? {
+      subjectCode: t.subjectCode || sKey,
+      subject: t.subject || sKey,
+      teams: 0,
+      students: 0,
+      present: 0,
+    };
+    subCur.teams += 1;
+    subCur.students += tStats?.students ?? 0;
+    subCur.present += tStats?.present ?? 0;
+    subjMap.set(sKey, subCur);
   }
 
   const evaluatedTeamIds = new Set(
@@ -1392,19 +1784,34 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
 
   const totalVolunteers = (db.volunteers ?? []).length;
   const evalPayload = buildAdminEvaluationsPayload(db);
-  const occupiedCoverage = evalPayload.roomCoverage.filter((c) => c.teamsCount > 0);
+  const filteredRows = evalPayload.rows.filter((r) => activeTeamIds.has(r.teamId));
+  const occupiedRoomNos = new Set(
+    activeTeams
+      .map((t) => resolveCanonicalRoomNo(t.roomNo, activeRooms))
+      .filter(Boolean),
+  );
+  const occupiedCoverage = evalPayload.roomCoverage.filter((c) => occupiedRoomNos.has(c.roomNo));
   const fullyCoveredRooms = occupiedCoverage.filter((c) => c.judgesCount === 2).length;
   const partiallyCoveredRooms = occupiedCoverage.filter((c) => c.judgesCount === 1).length;
-  const pendingEvaluations = Math.max(
-    0,
-    evalPayload.summary.expectedEvaluations - evalPayload.summary.submittedEvaluations,
-  );
+  const uncoveredRooms = occupiedCoverage.filter((c) => c.judgesCount === 0).length;
+  const expectedEvaluations = filteredRows.reduce((s, r) => s + r.expectedJudges, 0);
+  const submittedEvaluations = filteredRows.reduce((s, r) => s + r.completedJudges, 0);
+  const fullyEvaluatedTeams = filteredRows.filter((r) => r.status === 'COMPLETED').length;
+  const partiallyEvaluatedTeams = filteredRows.filter((r) => r.status === 'PARTIALLY_EVALUATED').length;
+  const pendingEvaluations = Math.max(0, expectedEvaluations - submittedEvaluations);
+  const evaluationCompletionPct =
+    expectedEvaluations > 0
+      ? Math.min(100, Math.round((submittedEvaluations / expectedEvaluations) * 100))
+      : 0;
 
   res.json({
     config: db.config,
+    filterOptions,
     stats: {
       totalTeams,
       totalStudents,
+      uniqueStudents,
+      multiSubjectStudents,
       presentStudents,
       absentStudents: totalStudents - presentStudents,
       totalRooms: activeRooms.length,
@@ -1412,20 +1819,22 @@ router.get('/admin/overview', requireAuth, requireRole('admin'), (_req, res) => 
       totalJudges: db.judges.length,
       activeJudges: evalPayload.summary.activeJudges,
       totalVolunteers,
-      evaluatedTeams: evalPayload.summary.fullyEvaluatedTeams || evaluatedTeamIds.size,
-      fullyEvaluatedTeams: evalPayload.summary.fullyEvaluatedTeams,
-      partiallyEvaluatedTeams: evalPayload.summary.partiallyEvaluatedTeams,
+      evaluatedTeams: fullyEvaluatedTeams || evaluatedTeamIds.size,
+      fullyEvaluatedTeams,
+      partiallyEvaluatedTeams,
       occupiedRooms: occupiedCoverage.length,
       fullyCoveredRooms,
       partiallyCoveredRooms,
-      uncoveredRooms: evalPayload.summary.uncoveredRooms,
-      expectedEvaluations: evalPayload.summary.expectedEvaluations,
-      submittedEvaluations: evalPayload.summary.submittedEvaluations,
+      uncoveredRooms,
+      expectedEvaluations,
+      submittedEvaluations,
       pendingEvaluations,
-      evaluationCompletionPct: evalPayload.summary.overallProgressPct,
+      evaluationCompletionPct,
       certificatesApproved,
     },
     departments: Array.from(deptMap.values()),
+    semestersBreakdown: Array.from(semMap.values()).sort((a, b) => a.semester - b.semester),
+    subjectsBreakdown: Array.from(subjMap.values()).sort((a, b) => b.teams - a.teams),
     roomStats,
   });
 });
@@ -1489,9 +1898,11 @@ const teamInputSchema = z.object({
   projectTitle: z.string().trim().min(2).max(200),
   projectDescription: z.string().trim().max(1200).optional().default(''),
   department: z.string().trim().min(2).max(40),
+  academicYear: z.number().int().min(1).max(4).optional(),
   semester: z.number().int().min(1).max(10).optional(),
   section: z.string().trim().min(1).max(20),
   subject: z.string().trim().min(2).max(100),
+  subjectCode: z.string().trim().min(2).max(20).optional(),
   className: z.string().trim().min(2).max(60),
   roomNo: z.string().trim().max(30).optional().default(''),
   members: z
@@ -1517,23 +1928,6 @@ router.post('/admin/teams', requireAuth, requireRole('admin'), async (req, res) 
   try {
     const result = await runDbMutation(async (db) => {
       const targetRoomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
-      if (targetRoomNo) {
-        const room = db.rooms.find(
-          (r) => r.isActive !== false && r.roomNo.trim().toUpperCase() === targetRoomNo,
-        );
-        if (!room) {
-          throw new TeamCreationError(`Room ${targetRoomNo} does not exist.`, 404);
-        }
-        const occupied = db.teams.filter(
-          (t) => t.isActive !== false && resolveCanonicalRoomNo(t.roomNo, db.rooms) === targetRoomNo,
-        ).length;
-        if (occupied >= room.capacity) {
-          throw new TeamCreationError(
-            `Room ${targetRoomNo} is at full capacity (${room.capacity}).`,
-            409,
-          );
-        }
-      }
       return createTeamsWithParticipants(
         db,
         [
@@ -1542,9 +1936,11 @@ router.post('/admin/teams', requireAuth, requireRole('admin'), async (req, res) 
             projectTitle: parsed.data.projectTitle,
             projectDescription: parsed.data.projectDescription,
             department: parsed.data.department,
+            academicYear: parsed.data.academicYear,
             semester: parsed.data.semester,
             section: parsed.data.section,
             subject: parsed.data.subject,
+            subjectCode: parsed.data.subjectCode,
             className: parsed.data.className,
             roomNo: targetRoomNo,
             members: parsed.data.members.map((m) => ({
@@ -1578,11 +1974,16 @@ router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, 
     projectTitle: z.string().trim().min(2).max(200).optional(),
     projectDescription: z.string().trim().max(1200).optional(),
     department: z.string().trim().min(2).max(40).optional(),
+    academicYear: z.number().int().min(1).max(4).optional(),
+    semester: z.number().int().min(1).max(10).optional(),
     section: z.string().trim().min(1).max(20).optional(),
     subject: z.string().trim().min(2).max(100).optional(),
+    subjectCode: z.string().trim().min(2).max(20).optional(),
     className: z.string().trim().min(2).max(60).optional(),
     roomNo: z.string().trim().max(30).optional(),
     certificateApproved: z.boolean().optional(),
+    clearIncompatibleRoom: z.boolean().optional(),
+    confirmEvaluationRevalidation: z.boolean().optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1590,58 +1991,205 @@ router.patch('/admin/teams/:id', requireAuth, requireRole('admin'), async (req, 
     return;
   }
   try {
-    const team = await runDbMutation(async (db) => {
+    const outcome = await runDbMutation(async (db) => {
       const targetTeam = db.teams.find((t) => t.id === req.params.id);
       if (!targetTeam) {
         throw new TeamCreationError('Team not found.', 404);
       }
+
+      const prevGroupKey = buildAcademicGroupKey(
+        targetTeam.department,
+        targetTeam.semester,
+        targetTeam.subjectCode || targetTeam.subject,
+      );
+
+      const academicTouched =
+        parsed.data.department !== undefined ||
+        parsed.data.academicYear !== undefined ||
+        parsed.data.semester !== undefined ||
+        parsed.data.subject !== undefined ||
+        parsed.data.subjectCode !== undefined;
+
+      const nextDeptInput = parsed.data.department ?? targetTeam.department;
+      const nextYearInput = parsed.data.academicYear ?? targetTeam.academicYear;
+      const nextSemInput = parsed.data.semester ?? targetTeam.semester;
+      const nextSubjInput = parsed.data.subject ?? targetTeam.subject;
+      const nextSubjCodeInput = parsed.data.subjectCode ?? targetTeam.subjectCode;
+      const nextSection = (parsed.data.section ?? targetTeam.section).trim().toUpperCase();
+
+      let nextDepartment = targetTeam.department;
+      let nextAcademicYear = targetTeam.academicYear;
+      let nextSemester = targetTeam.semester;
+      let nextSubjectCode = targetTeam.subjectCode;
+      let nextSubject = targetTeam.subject;
+      let nextOfferingId = targetTeam.academicOfferingId;
+      let nextAcademicConfigRequired = targetTeam.academicConfigRequired;
+      let nextClassName =
+        !academicTouched && parsed.data.className !== undefined
+          ? parsed.data.className.trim()
+          : targetTeam.className;
+
+      if (academicTouched) {
+        const academicConfig = normalizeAcademicConfig(db.academicConfig);
+        const resolved = resolveAcademicSelection(academicConfig, {
+          department: nextDeptInput,
+          academicYear: nextYearInput,
+          semester: nextSemInput,
+          subject: nextSubjInput,
+          subjectCode: nextSubjCodeInput,
+          requireActive: true,
+        });
+        if (!resolved.valid || !resolved.semester || !resolved.subjectCode || !resolved.offering) {
+          throw new TeamCreationError(
+            resolved.error || 'Select a valid Department, Academic Year, Semester, and Subject.',
+            400,
+          );
+        }
+        nextDepartment = resolved.departmentCode;
+        nextAcademicYear = resolved.academicYear;
+        nextSemester = resolved.semester;
+        nextSubjectCode = resolved.subjectCode;
+        nextSubject = resolved.subjectName ?? resolved.subjectCode;
+        nextOfferingId = resolved.offering.id;
+        nextAcademicConfigRequired = false;
+        nextClassName = generateClassName(resolved.semester, resolved.departmentCode, nextSection);
+      } else if (parsed.data.section !== undefined && targetTeam.semester) {
+        nextClassName = generateClassName(targetTeam.semester, targetTeam.department, nextSection);
+      }
+
+      const nextGroupKey = buildAcademicGroupKey(
+        nextDepartment,
+        nextSemester,
+        nextSubjectCode || nextSubject,
+      );
+      const cohortChanged = academicTouched && prevGroupKey !== nextGroupKey;
+
+      const existingEvaluations = db.evaluations.filter((ev) => ev.teamId === targetTeam.id);
+      let evaluationWarning: string | null = null;
+      if (cohortChanged && existingEvaluations.length > 0) {
+        if (parsed.data.confirmEvaluationRevalidation !== true) {
+          throw new TeamCreationError(
+            `${existingEvaluations.length} evaluation record(s) exist for ${targetTeam.teamName}. Confirm academic revalidation before changing its Department, Semester, or Subject.`,
+            409,
+          );
+        }
+        evaluationWarning = `${existingEvaluations.length} existing evaluation record(s), attendance logs, and QR passes were preserved under the updated cohort.`;
+      }
+
+      let nextRoomNo = targetTeam.roomNo;
+      let clearedIncompatibleRoom: string | null = null;
       if (parsed.data.roomNo !== undefined) {
-        const nextRoomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
-        if (nextRoomNo) {
+        const candidateRoomNo = resolveCanonicalRoomNo(parsed.data.roomNo, db.rooms);
+        if (candidateRoomNo) {
           const room = db.rooms.find(
-            (r) => r.isActive !== false && r.roomNo.trim().toUpperCase() === nextRoomNo,
+            (r) => r.isActive !== false && r.roomNo.trim().toUpperCase() === candidateRoomNo,
           );
           if (!room) {
-            throw new TeamCreationError(`Room ${nextRoomNo} does not exist.`, 404);
+            throw new TeamCreationError(`Room ${candidateRoomNo} does not exist.`, 404);
           }
-          const occupied = db.teams.filter(
+          const roomTeams = db.teams.filter(
             (t) =>
               t.isActive !== false &&
               t.id !== targetTeam.id &&
-              resolveCanonicalRoomNo(t.roomNo, db.rooms) === nextRoomNo,
-          ).length;
-          if (occupied >= room.capacity) {
+              resolveCanonicalRoomNo(t.roomNo, db.rooms) === candidateRoomNo,
+          );
+          if (roomTeams.length >= room.capacity) {
             throw new TeamCreationError(
-              `Room ${nextRoomNo} is at full capacity (${room.capacity}).`,
+              `Room ${candidateRoomNo} is at full capacity (${room.capacity}).`,
               409,
             );
           }
+          const otherGroups = new Set(
+            roomTeams
+              .map((rt) =>
+                buildAcademicGroupKey(rt.department, rt.semester, rt.subjectCode || rt.subject),
+              )
+              .filter(Boolean),
+          );
+          if (nextGroupKey && otherGroups.size > 0 && !otherGroups.has(nextGroupKey)) {
+            if (parsed.data.clearIncompatibleRoom) {
+              clearedIncompatibleRoom = candidateRoomNo;
+              nextRoomNo = '';
+            } else {
+              throw new TeamCreationError(
+                `Room ${candidateRoomNo} hosts another academic cohort and cannot mix ${nextDepartment} Sem ${nextSemester ?? ''} ${nextSubjectCode || nextSubject}.`,
+                409,
+              );
+            }
+          } else {
+            nextRoomNo = candidateRoomNo;
+          }
+        } else {
+          nextRoomNo = '';
         }
-        targetTeam.roomNo = nextRoomNo;
+      } else if (cohortChanged && targetTeam.roomNo) {
+        const currentRoomNo = resolveCanonicalRoomNo(targetTeam.roomNo, db.rooms);
+        if (currentRoomNo) {
+          const roomTeams = db.teams.filter(
+            (t) =>
+              t.isActive !== false &&
+              t.id !== targetTeam.id &&
+              resolveCanonicalRoomNo(t.roomNo, db.rooms) === currentRoomNo,
+          );
+          const otherGroups = new Set(
+            roomTeams
+              .map((rt) =>
+                buildAcademicGroupKey(rt.department, rt.semester, rt.subjectCode || rt.subject),
+              )
+              .filter(Boolean),
+          );
+          if (nextGroupKey && otherGroups.size > 0 && !otherGroups.has(nextGroupKey)) {
+            if (parsed.data.clearIncompatibleRoom) {
+              clearedIncompatibleRoom = currentRoomNo;
+              nextRoomNo = '';
+            } else {
+              throw new TeamCreationError(
+                `Current room ${currentRoomNo} hosts another cohort and is incompatible with ${nextDepartment} Sem ${nextSemester ?? ''} ${nextSubjectCode || nextSubject}. Clear or reassign the room first.`,
+                409,
+              );
+            }
+          }
+        }
       }
+
+      // All validations passed; apply updates atomically
+      targetTeam.department = nextDepartment;
+      targetTeam.academicYear = nextAcademicYear;
+      targetTeam.semester = nextSemester;
+      targetTeam.subjectCode = nextSubjectCode;
+      targetTeam.subject = nextSubject;
+      targetTeam.academicOfferingId = nextOfferingId;
+      targetTeam.academicConfigRequired = nextAcademicConfigRequired;
+      targetTeam.section = nextSection;
+      targetTeam.className = nextClassName;
+      targetTeam.roomNo = nextRoomNo;
+
       if (parsed.data.teamName !== undefined) targetTeam.teamName = parsed.data.teamName.trim();
       if (parsed.data.projectTitle !== undefined) targetTeam.projectTitle = parsed.data.projectTitle.trim();
       if (parsed.data.projectDescription !== undefined) targetTeam.projectDescription = parsed.data.projectDescription.trim();
-      if (parsed.data.department !== undefined) targetTeam.department = parsed.data.department.trim().toUpperCase();
-      if (parsed.data.section !== undefined) targetTeam.section = parsed.data.section.trim().toUpperCase();
-      if (parsed.data.subject !== undefined) targetTeam.subject = parsed.data.subject.trim();
-      if (parsed.data.className !== undefined) targetTeam.className = parsed.data.className.trim();
       if (parsed.data.certificateApproved !== undefined) {
         targetTeam.certificateApproved = parsed.data.certificateApproved;
         targetTeam.certificateApprovedAt = parsed.data.certificateApproved ? new Date().toISOString() : undefined;
       }
 
-      // Keep member metadata synced with team section/dept/subject/class
+      // Keep member metadata synced with team section/dept/subject/class while preserving attendance & QR tokens
       for (const m of db.members.filter((x) => x.teamId === targetTeam.id)) {
         m.department = targetTeam.department;
+        m.academicYear = targetTeam.academicYear;
+        m.semester = targetTeam.semester;
         m.section = targetTeam.section;
         m.subject = targetTeam.subject;
+        m.subjectCode = targetTeam.subjectCode;
         m.className = targetTeam.className;
       }
       await saveDb();
-      return targetTeam;
+      return {
+        team: targetTeam,
+        clearedIncompatibleRoom,
+        evaluationWarning,
+      };
     });
-    res.json({ team });
+    res.json(outcome);
   } catch (err) {
     if (err instanceof TeamCreationError) {
       res.status(err.status).json({ error: err.message });
@@ -1820,6 +2368,7 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
       Phone: z.string().max(40),
       Role: z.string().max(20),
     }),
+    optionalValues: z.record(z.string(), z.string().max(1200)).optional(),
     formulaColumns: z.array(z.string()).optional().default([]),
   });
   const parsed = z
@@ -1833,6 +2382,7 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
   const normalizedRawRows: RawSheetImportRow[] = parsed.data.rows.map((r) => ({
     rowNumber: r.rowNumber,
     values: r.values as Record<TeamImportHeader, string>,
+    optionalValues: r.optionalValues as RawSheetImportRow['optionalValues'],
     formulaColumns: r.formulaColumns.filter((c): c is TeamImportHeader =>
       (TEAM_IMPORT_HEADERS as readonly string[]).includes(c),
     ),
@@ -1840,6 +2390,57 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
 
   try {
     const result = await runDbMutation(async (db) => {
+      const academicConfig = normalizeAcademicConfig(db.academicConfig);
+      const teamById = new Map(db.teams.map((t) => [t.id, t]));
+      const existingParticipations = new Set<string>();
+      const existingEmailToSrn = new Map<string, string>();
+      const existingSrnToEmail = new Map<string, string>();
+
+      for (const m of db.members) {
+        const pt = teamById.get(m.teamId);
+        if (pt && pt.isActive === false) continue;
+        const emailKey = normalizeEmail(m.email);
+        const srnKey = normalizeSrn(m.studentCode);
+        const dept = (pt?.department ?? m.department).trim().toUpperCase();
+        const sem = pt?.semester ?? m.semester ?? 0;
+        const subj = (pt?.subjectCode || m.subjectCode || pt?.subject || m.subject || '').trim().toUpperCase();
+        const groupKey = buildAcademicGroupKey(dept, sem, subj) || `${dept}::${sem}::${subj}`;
+        existingParticipations.add(`email:${emailKey}::${groupKey}`);
+        existingParticipations.add(`srn:${srnKey}::${groupKey}`);
+        if (emailKey && srnKey) {
+          if (!existingEmailToSrn.has(emailKey)) existingEmailToSrn.set(emailKey, srnKey);
+          if (!existingSrnToEmail.has(srnKey)) existingSrnToEmail.set(srnKey, emailKey);
+        }
+      }
+
+      const activeRooms = db.rooms.filter((r) => r.isActive !== false);
+      const existingRooms = new Map<
+        string,
+        { roomNo: string; capacity: number; occupied: number; academicGroupKey?: string | null; groupLabel?: string }
+      >();
+      for (const r of activeRooms) {
+        const rNo = r.roomNo.trim().toUpperCase();
+        const roomTeams = db.teams.filter(
+          (t) => t.isActive !== false && resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === rNo,
+        );
+        const groupKeys = new Set(
+          roomTeams
+            .map((rt) =>
+              buildAcademicGroupKey(rt.department, rt.semester, rt.subjectCode || rt.subject),
+            )
+            .filter(Boolean),
+        );
+        existingRooms.set(rNo, {
+          roomNo: rNo,
+          capacity: r.capacity,
+          occupied: roomTeams.length,
+          academicGroupKey:
+            groupKeys.size === 1 ? Array.from(groupKeys)[0] : groupKeys.size > 1 ? '__MIXED__' : null,
+          groupLabel:
+            groupKeys.size === 1 ? Array.from(groupKeys)[0].replace(/::/g, ' Sem ') : groupKeys.size > 1 ? 'Mixed Cohort' : 'Empty',
+        });
+      }
+
       const analysis = groupAndValidateRawRows(normalizedRawRows, {
         existingTeamIds: new Set(
           db.teams
@@ -1848,6 +2449,11 @@ router.post('/admin/teams/bulk-import', requireAuth, requireRole('admin'), async
         ),
         existingEmails: new Set(db.members.map((m) => normalizeEmail(m.email))),
         existingSrns: new Set(db.members.map((m) => normalizeSrn(m.studentCode))),
+        existingParticipations,
+        existingEmailToSrn,
+        existingSrnToEmail,
+        academicConfig,
+        existingRooms,
       });
 
       if (analysis.issues.length > 0 || analysis.validTeamsCount !== analysis.teams.length) {
@@ -2094,7 +2700,13 @@ router.delete('/admin/rooms/:id', requireAuth, requireRole('admin'), async (req,
 });
 
 router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), async (req, res) => {
-  const parsed = z.object({ teamId: z.string().min(1), roomNo: z.string().max(30) }).safeParse(req.body);
+  const parsed = z
+    .object({
+      teamId: z.string().min(1),
+      roomNo: z.string().max(30),
+      allowOverride: z.boolean().optional().default(false),
+    })
+    .safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid room assignment.' });
     return;
@@ -2113,17 +2725,33 @@ router.post('/admin/rooms/assign', requireAuth, requireRole('admin'), async (req
         if (!room) {
           throw new TeamCreationError('Target room not found.', 404);
         }
-        const occupied = db.teams.filter(
+        const roomTeams = db.teams.filter(
           (t) =>
             t.isActive !== false &&
             t.id !== team.id &&
             resolveCanonicalRoomNo(t.roomNo, activeRooms).toUpperCase() === targetNo.toUpperCase(),
-        ).length;
-        if (occupied >= room.capacity) {
+        );
+        if (roomTeams.length >= room.capacity) {
           throw new TeamCreationError(
             `Room ${room.roomNo} is at full capacity (${room.capacity}).`,
             400,
           );
+        }
+        if (!parsed.data.allowOverride && roomTeams.length > 0) {
+          const teamCohort = resolveTeamCohort(team, db);
+          const roomGroups = new Set(
+            roomTeams
+              .map((rt) => resolveTeamCohort(rt, db))
+              .filter((c) => c.valid)
+              .map((c) => c.groupKey),
+          );
+          if (teamCohort.valid && roomGroups.size > 0 && !roomGroups.has(teamCohort.groupKey)) {
+            const firstGroup = Array.from(roomGroups)[0].replace(/::/g, ' Sem ');
+            throw new TeamCreationError(
+              `Room ${room.roomNo} already hosts ${firstGroup} teams. Select a compatible or empty room to prevent subject/semester mixing.`,
+              409,
+            );
+          }
         }
         team.roomNo = room.roomNo;
       } else {
@@ -2159,7 +2787,10 @@ router.post('/admin/rooms/auto-allocate/preview', requireAuth, requireRole('admi
 
 router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), async (req, res) => {
   const parsed = z
-    .object({ mode: z.enum(['department_wise']).optional().default('department_wise') })
+    .object({
+      mode: z.enum(['department_wise']).optional().default('department_wise'),
+      previewFingerprint: z.string().trim().max(64).optional(),
+    })
     .safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: 'Only department-wise auto-allocation is supported.' });
@@ -2167,7 +2798,7 @@ router.post('/admin/rooms/auto-allocate', requireAuth, requireRole('admin'), asy
   }
   const db = getDb();
   try {
-    const out = await commitAutoAllocation(db);
+    const out = await commitAutoAllocation(db, parsed.data.previewFingerprint);
     res.json(out);
   } catch (err) {
     if (err instanceof TeamCreationError) {
@@ -2235,6 +2866,8 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), async (req, res)
     department: z.string().trim().max(80).optional().default(''),
     expertise: z.string().trim().max(120).optional(),
     specialization: z.string().trim().max(120).optional(),
+    subjectExpertise: z.array(z.string().trim().min(1).max(20)).optional(),
+    eligibleSemesters: z.array(z.number().int().min(1).max(10)).optional(),
     assignedRooms: z.array(z.string()).default([]),
     assignedTeamIds: z.array(z.string()).default([]),
   });
@@ -2254,6 +2887,8 @@ router.post('/admin/judges', requireAuth, requireRole('admin'), async (req, res)
           organization: parsed.data.organization,
           department: parsed.data.department,
           expertise: parsed.data.expertise || parsed.data.specialization || 'Project Evaluation',
+          subjectExpertise: parsed.data.subjectExpertise,
+          eligibleSemesters: parsed.data.eligibleSemesters,
           assignedRooms: parsed.data.assignedRooms,
           assignedTeamIds: parsed.data.assignedTeamIds,
         },
@@ -2281,6 +2916,8 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
       department: z.string().trim().max(80).optional(),
       expertise: z.string().trim().max(120).optional(),
       specialization: z.string().trim().max(120).optional(),
+      subjectExpertise: z.array(z.string().trim().min(1).max(20)).optional(),
+      eligibleSemesters: z.array(z.number().int().min(1).max(10)).optional(),
       assignedRooms: z.array(z.string()).optional(),
       assignedTeamIds: z.array(z.string()).optional(),
       enforceTwoJudgeLimit: z.boolean().optional(),
@@ -2328,6 +2965,16 @@ router.patch('/admin/judges/:id', requireAuth, requireRole('admin'), async (req,
         const exp = normalizeText(parsed.data.expertise ?? parsed.data.specialization ?? 'Project Evaluation');
         judge.expertise = exp;
         judge.specialization = exp;
+      }
+      if (parsed.data.subjectExpertise !== undefined) {
+        judge.subjectExpertise = Array.from(
+          new Set(parsed.data.subjectExpertise.map((s) => s.trim().toUpperCase()).filter(Boolean)),
+        );
+      }
+      if (parsed.data.eligibleSemesters !== undefined) {
+        judge.eligibleSemesters = Array.from(
+          new Set(parsed.data.eligibleSemesters.map((n) => Math.trunc(n))),
+        ).sort((a, b) => a - b);
       }
       if (parsed.data.assignedRooms) {
         const nextRooms = normalizeAssignedRooms(parsed.data.assignedRooms, db.rooms);
@@ -2609,6 +3256,8 @@ router.post('/admin/criteria', requireAuth, requireRole('admin'), async (req, re
       name: z.string().trim().min(2).max(120),
       description: z.string().trim().max(400).optional().default(''),
       maxMarks: z.number().finite().min(1).max(500),
+      weightage: z.number().finite().gt(0).max(100).optional(),
+      subjectCode: z.string().trim().max(24).optional(),
       sortOrder: z.number().int().min(1).max(100).optional(),
       isActive: z.boolean().optional().default(true),
     })
@@ -2636,6 +3285,8 @@ router.patch('/admin/criteria/:id', requireAuth, requireRole('admin'), async (re
       name: z.string().trim().min(2).max(120),
       description: z.string().trim().max(400).optional().default(''),
       maxMarks: z.number().finite().min(1).max(500),
+      weightage: z.number().finite().gt(0).max(100).optional(),
+      subjectCode: z.string().trim().max(24).optional(),
       sortOrder: z.number().int().min(1).max(100).optional(),
       isActive: z.boolean().optional(),
     })
@@ -2672,14 +3323,19 @@ router.delete('/admin/criteria/:id', requireAuth, requireRole('admin'), async (r
 });
 
 router.post('/admin/criteria/reorder', requireAuth, requireRole('admin'), async (req, res) => {
-  const parsed = z.object({ orderedIds: z.array(z.string().min(1)).min(1) }).safeParse(req.body);
+  const parsed = z
+    .object({
+      orderedIds: z.array(z.string().min(1)).min(1),
+      subjectCode: z.string().trim().max(24).optional(),
+    })
+    .safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid criterion order payload.' });
     return;
   }
   const db = getDb();
   try {
-    const result = await reorderCriteria(db, parsed.data.orderedIds);
+    const result = await reorderCriteria(db, parsed.data.orderedIds, parsed.data.subjectCode);
     res.json(result);
   } catch (err) {
     if (err instanceof TeamCreationError || err instanceof AuthWorkflowError) {

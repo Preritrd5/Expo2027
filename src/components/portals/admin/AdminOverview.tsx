@@ -36,6 +36,7 @@ import {
   Button,
   Card,
   ProgressBar,
+  selectClass,
 } from '../../ui/Primitives.tsx';
 import {
   SkeletonCardGrid,
@@ -60,6 +61,11 @@ export const AdminOverview: React.FC<{
   const { user } = useAuth();
   const reducedMotion = usePrefersReducedMotion();
   const [data, setData] = useState<OverviewPayload | null>(null);
+  const [deptFilter, setDeptFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState('ALL');
+  const [semFilter, setSemFilter] = useState('ALL');
+  const [subjFilter, setSubjFilter] = useState('ALL');
+  const [secFilter, setSecFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
@@ -72,8 +78,15 @@ export const AdminOverview: React.FC<{
     controllerRef.current = controller;
     setLoading(true);
     setLoadError(null);
+    const params = new URLSearchParams();
+    if (deptFilter !== 'ALL') params.set('department', deptFilter);
+    if (yearFilter !== 'ALL') params.set('academicYear', yearFilter);
+    if (semFilter !== 'ALL') params.set('semester', semFilter);
+    if (subjFilter !== 'ALL') params.set('subject', subjFilter);
+    if (secFilter !== 'ALL') params.set('section', secFilter);
+    const qs = params.toString() ? `?${params.toString()}` : '';
     try {
-      const res = await apiFetch<OverviewPayload>('/api/admin/overview', {
+      const res = await apiFetch<OverviewPayload>(`/api/admin/overview${qs}`, {
         signal: controller.signal,
       });
       if (!controller.signal.aborted) {
@@ -89,7 +102,7 @@ export const AdminOverview: React.FC<{
         setLoading(false);
       }
     }
-  }, []);
+  }, [deptFilter, yearFilter, semFilter, subjFilter, secFilter]);
 
   useEffect(() => {
     void load();
@@ -140,6 +153,15 @@ export const AdminOverview: React.FC<{
   }
 
   const { stats, departments, roomStats, config } = data;
+  const filterOptions = data.filterOptions;
+  const semestersBreakdown = data.semestersBreakdown ?? [];
+  const subjectsBreakdown = data.subjectsBreakdown ?? [];
+  const hasAcademicFilters =
+    deptFilter !== 'ALL' ||
+    yearFilter !== 'ALL' ||
+    semFilter !== 'ALL' ||
+    subjFilter !== 'ALL' ||
+    secFilter !== 'ALL';
   const attendancePct = calcRate(stats.presentStudents, stats.totalStudents);
   const roomAssignedPct = calcRate(stats.assignedTeams, stats.totalTeams);
   const evaluationPct = calcRate(stats.evaluatedTeams, stats.totalTeams);
@@ -267,6 +289,96 @@ export const AdminOverview: React.FC<{
         </div>
       </Card>
 
+      {/* Academic Hierarchy Filter Bar */}
+      {filterOptions && (
+        <Card padding="sm">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 [&>select]:flex-1 sm:[&>select]:flex-initial sm:[&>select]:w-auto">
+              <select
+                aria-label="Filter overview by department"
+                value={deptFilter}
+                onChange={(e) => setDeptFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Departments</option>
+                {filterOptions.departments.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter overview by academic year"
+                value={yearFilter}
+                onChange={(e) => setYearFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Years</option>
+                {filterOptions.academicYears.map((y) => (
+                  <option key={y} value={String(y)}>
+                    Year {y}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter overview by semester"
+                value={semFilter}
+                onChange={(e) => setSemFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Semesters</option>
+                {filterOptions.semesters.map((s) => (
+                  <option key={s} value={String(s)}>
+                    Semester {s}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter overview by subject"
+                value={subjFilter}
+                onChange={(e) => setSubjFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Subjects</option>
+                {filterOptions.subjects.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter overview by section"
+                value={secFilter}
+                onChange={(e) => setSecFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">All Sections</option>
+                {filterOptions.sections.map((sec) => (
+                  <option key={sec} value={sec}>
+                    Section {sec}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {hasAcademicFilters && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setDeptFilter('ALL');
+                  setYearFilter('ALL');
+                  setSemFilter('ALL');
+                  setSubjFilter('ALL');
+                  setSecFilter('ALL');
+                }}
+              >
+                Clear Filters
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
+
       {/* 2. Primary KPI Grid */}
       <div className="metrics-grid">
         <AdminStatCard
@@ -278,9 +390,9 @@ export const AdminOverview: React.FC<{
           actionHint="Open"
         />
         <AdminStatCard
-          label="Participating Students"
-          value={stats.totalStudents}
-          sub={`${stats.presentStudents} present (${attendancePct}%)`}
+          label="Unique / Total Students"
+          value={stats.uniqueStudents ?? stats.totalStudents}
+          sub={`${stats.totalStudents} registrations (${stats.multiSubjectStudents ?? 0} multi-subject) · ${stats.presentStudents} present (${attendancePct}%)`}
           icon={ScanLine}
           onClick={() => onNavigate('attendance')}
           actionHint="Track"
@@ -514,6 +626,76 @@ export const AdminOverview: React.FC<{
           )}
         </Card>
       </div>
+
+      {/* Academic Semester & Subject Breakdown */}
+      {(semestersBreakdown.length > 0 || subjectsBreakdown.length > 0) && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <Card padding="md" className="lg:col-span-5 space-y-3 min-w-0">
+            <div>
+              <h3 className="type-card-title">Semester-wise Distribution</h3>
+              <p className="type-caption mt-0.5">Teams and student participation by semester</p>
+            </div>
+            {semestersBreakdown.length === 0 ? (
+              <p className="type-body-sm py-4">No semester records available.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {semestersBreakdown.map((sb) => (
+                  <div
+                    key={sb.semester}
+                    className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <p className="text-sm font-semibold text-[var(--text-primary)]">
+                        Semester {sb.semester}{' '}
+                        <span className="text-xs font-normal text-[var(--text-muted)]">
+                          (Year {sb.academicYear})
+                        </span>
+                      </p>
+                      <p className="text-xs text-[var(--text-secondary)] tabular-nums">
+                        {sb.students} seats · {sb.present} present
+                      </p>
+                    </div>
+                    <Badge variant="accent" className="font-mono">
+                      {sb.teams} teams
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          <Card padding="md" className="lg:col-span-7 space-y-3 min-w-0">
+            <div>
+              <h3 className="type-card-title">Subject-wise Distribution</h3>
+              <p className="type-caption mt-0.5">Teams segregated across expo subjects</p>
+            </div>
+            {subjectsBreakdown.length === 0 ? (
+              <p className="type-body-sm py-4">No subject records available.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {subjectsBreakdown.slice(0, 12).map((sub) => (
+                  <div
+                    key={sub.subjectCode}
+                    className="p-3 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-subtle)] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                        {sub.subjectCode}
+                      </p>
+                      <p className="text-xs text-[var(--text-muted)] truncate">{sub.subject}</p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <Badge variant="neutral" className="font-mono">
+                        {sub.teams} teams
+                      </Badge>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+        </div>
+      )}
 
       {/* 4. Progress & Attention Center */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

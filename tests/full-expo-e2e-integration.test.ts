@@ -136,12 +136,15 @@ test('Full 30-Step Realistic Expo E2E Integration: 10 Rooms, 100 Teams, 400 Part
       roomRows,
     );
 
-    const DEPTS = ['CSE', 'ISE', 'ECE', 'AIML'] as const;
+    const DEPTS = ['CSE', 'AML', 'EC', 'DSA'] as const;
     const teamSheetRows: Array<Record<string, string | number>> = [];
     for (let tIdx = 1; tIdx <= 100; tIdx += 1) {
       const teamId = `T${String(tIdx).padStart(3, '0')}`;
       const dept =
-        tIdx <= 30 ? 'CSE' : tIdx <= 50 ? 'ISE' : tIdx <= 80 ? 'ECE' : 'AIML';
+        tIdx <= 30 ? 'CSE' : tIdx <= 50 ? 'AML' : tIdx <= 80 ? 'EC' : 'DSA';
+      const sem = dept === 'DSA' ? 1 : 3;
+      const subjCode =
+        dept === 'CSE' ? 'DBMS' : dept === 'AML' ? 'OOPS' : dept === 'EC' ? 'AEC' : 'DTI';
       const section = tIdx % 2 === 1 ? 'A' : 'B';
       for (let mIdx = 1; mIdx <= 4; mIdx += 1) {
         const stuNum = (tIdx - 1) * 4 + mIdx;
@@ -150,9 +153,9 @@ test('Full 30-Step Realistic Expo E2E Integration: 10 Rooms, 100 Teams, 400 Part
           'Team Name': `Team ${teamId}`,
           'Project Title': `Engineering System ${teamId}`,
           Department: dept,
-          Semester: 6,
+          Semester: sem,
           Section: section,
-          Subject: 'Project Expo',
+          Subject: subjCode,
           SRN: `1VX23CS${String(stuNum).padStart(3, '0')}`,
           'Full Name': `Student ${teamId} M${mIdx}`,
           Email: `stu_${teamId.toLowerCase()}_${mIdx}@expo2027.edu`,

@@ -147,6 +147,8 @@ export const AutoAssignJudgesModal: React.FC<AutoAssignJudgesModalProps> = ({
       return (
         r.roomNo.toLowerCase().includes(q) ||
         r.department.toLowerCase().includes(q) ||
+        (r.subjectCode ?? '').toLowerCase().includes(q) ||
+        (r.subjectName ?? '').toLowerCase().includes(q) ||
         judgeNames.includes(q)
       );
     });
@@ -363,7 +365,7 @@ export const AutoAssignJudgesModal: React.FC<AutoAssignJudgesModalProps> = ({
                   aria-label="Filter preview by department"
                   value={deptFilter}
                   onChange={(e) => setDeptFilter(e.target.value)}
-                  className={selectClass}
+                  className={`${selectClass} sm:w-auto`}
                 >
                   <option value="ALL">All Departments</option>
                   {departments.map((d) => (
@@ -376,7 +378,7 @@ export const AutoAssignJudgesModal: React.FC<AutoAssignJudgesModalProps> = ({
                   aria-label="Filter preview by coverage status"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
-                  className={selectClass}
+                  className={`${selectClass} sm:w-auto`}
                 >
                   <option value="ALL">All Coverage Statuses</option>
                   <option value="FULLY_COVERED">Fully Covered (2/2)</option>
@@ -393,7 +395,7 @@ export const AutoAssignJudgesModal: React.FC<AutoAssignJudgesModalProps> = ({
                   <thead className="sticky top-0 border-b border-[var(--border-default)] bg-[var(--bg-canvas-subtle)] text-[var(--text-muted)]">
                     <tr>
                       <th className="py-2.5 px-3">Room Number</th>
-                      <th className="py-2.5 px-3">Department</th>
+                      <th className="py-2.5 px-3">Dept · Sem · Subject</th>
                       <th className="py-2.5 px-3 text-right">Teams</th>
                       <th className="py-2.5 px-3">Judge 1</th>
                       <th className="py-2.5 px-3">Judge 2</th>
@@ -488,9 +490,18 @@ export const AutoAssignJudgesModal: React.FC<AutoAssignJudgesModalProps> = ({
                             </td>
                             <td className="py-2.5 px-3">
                               {row.department !== '—' ? (
-                                <Badge variant={row.ambiguousDepartment ? 'warning' : 'info'}>
-                                  {row.department}
-                                </Badge>
+                                <div className="space-y-0.5">
+                                  <Badge variant={row.ambiguousDepartment ? 'warning' : 'info'}>
+                                    {row.department}
+                                    {row.semester ? ` · Sem ${row.semester}` : ''}
+                                    {row.subjectCode ? ` · ${row.subjectCode}` : ''}
+                                  </Badge>
+                                  {row.subjectName && row.subjectName !== row.subjectCode && (
+                                    <p className="text-[10px] text-[var(--text-muted)] truncate max-w-[160px]">
+                                      {row.subjectName}
+                                    </p>
+                                  )}
+                                </div>
                               ) : (
                                 <span className="text-[var(--text-muted)]">—</span>
                               )}

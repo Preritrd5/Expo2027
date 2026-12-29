@@ -56,11 +56,33 @@ import {
 import { DigitalPassModal, type ExpandedQrTarget } from './student/DigitalPassModal.tsx';
 import type { CertificateZipProgress } from '../../lib/pdfUtils.ts';
 
+interface StudentRegistrationItem {
+  teamId: string;
+  teamCode: string;
+  teamName: string;
+  projectTitle: string;
+  department: string;
+  academicYear?: number;
+  semester?: number;
+  section: string;
+  subjectCode?: string;
+  subject: string;
+  className: string;
+  roomNo: string;
+  certificateApproved: boolean;
+  student: TeamMember;
+  team: Team & { leaderName: string; room: Room | null };
+  members: TeamMember[];
+  certificateSettings: CertificateTemplateSettings | null;
+}
+
 interface StudentMeResponse {
   status?: 'linked' | 'missing_team' | 'revoked' | 'not_leader';
   student: TeamMember | null;
   team: (Team & { leaderName: string; room: Room | null }) | null;
   members: TeamMember[];
+  selectedTeamId?: string;
+  registrations?: StudentRegistrationItem[];
   certificateAccessEnabled?: boolean;
   certificateSettings: CertificateTemplateSettings | null;
 }
@@ -70,6 +92,7 @@ export const StudentPortal: React.FC<{
 }> = ({ onToast }) => {
   const { user } = useAuth();
   const [data, setData] = useState<StudentMeResponse | null>(null);
+  const [selectedTeamId, setSelectedTeamId] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -111,8 +134,10 @@ export const StudentPortal: React.FC<{
   onToastRef.current = onToast;
   const editOpenRef = useRef(editOpen);
   editOpenRef.current = editOpen;
+  const selectedTeamIdRef = useRef(selectedTeamId);
+  selectedTeamIdRef.current = selectedTeamId;
 
-  const load = useCallback(async (opts?: { silent?: boolean }) => {
+  const load = useCallback(async (opts?: { silent?: boolean; teamId?: string }) => {
     loadControllerRef.current?.abort();
     const controller = new AbortController();
     loadControllerRef.current = controller;
@@ -121,12 +146,17 @@ export const StudentPortal: React.FC<{
       setLoading(true);
       setLoadError(null);
     }
+    const targetId = opts?.teamId ?? selectedTeamIdRef.current;
+    const qs = targetId ? `?teamId=${encodeURIComponent(targetId)}` : '';
     try {
-      const res = await apiFetch<StudentMeResponse>('/api/student/me', {
+      const res = await apiFetch<StudentMeResponse>(`/api/student/me${qs}`, {
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
       setData(res);
+      if (res.team?.id) {
+        setSelectedTeamId(res.team.id);
+      }
       if (res.team && !editOpenRef.current) {
         setTeamName(res.team.teamName);
         setProjectTitle(res.team.projectTitle);
@@ -236,6 +266,7 @@ export const StudentPortal: React.FC<{
       await apiFetch('/api/student/team', {
         method: 'PATCH',
         body: JSON.stringify({
+          teamId: data?.team?.id,
           teamName: teamName.trim(),
           projectTitle: projectTitle.trim(),
           projectDescription: projectDescription.trim(),
@@ -313,11 +344,12 @@ export const StudentPortal: React.FC<{
     setCertBusyId(member.id);
     setCertError(null);
     try {
+      const teamQs = data.team.id ? `?teamId=${encodeURIComponent(data.team.id)}` : '';
       const authorized = await apiFetch<{
         team: Team;
         member: TeamMember;
         settings: CertificateTemplateSettings;
-      }>(`/api/student/certificates/${encodeURIComponent(member.id)}/download`);
+      }>(`/api/student/certificates/${encodeURIComponent(member.id)}/download${teamQs}`);
       const { downloadStudentCertificatePdf } = await import('../../lib/pdfUtils.ts');
       await downloadStudentCertificatePdf(
         authorized.member,
@@ -350,11 +382,12 @@ export const StudentPortal: React.FC<{
     setCertZipBusy(true);
     setCertError(null);
     try {
+      const teamQs = data.team.id ? `?teamId=${encodeURIComponent(data.team.id)}` : '';
       const authorized = await apiFetch<{
         team: Team;
         members: TeamMember[];
         settings: CertificateTemplateSettings;
-      }>('/api/student/certificates/archive/bundle');
+      }>(`/api/student/certificates/archive/bundle${teamQs}`);
       const { downloadTeamCertificatesZip } = await import('../../lib/pdfUtils.ts');
       await downloadTeamCertificatesZip(
         [{ ...authorized.team, members: authorized.members }],
@@ -506,6 +539,7 @@ export const StudentPortal: React.FC<{
   }
 
   const { team, student, members, certificateSettings } = data;
+  const registrations = data.registrations ?? [];
   const presentCount = members.filter((m) => m.present).length;
   const pendingCount = Math.max(0, members.length - presentCount);
   const attendancePct = calcAttendancePercentage(presentCount, members.length);
@@ -538,6 +572,47 @@ export const StudentPortal: React.FC<{
           </Button>
         </div>
       </div>
+
+      {/* Multi-Subject Project Switcher (when student leads multiple subject expo teams) */}
+      {registrations.length > 1 && (
+        <Card padding="sm" className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="type-overline">
+              My Projects ({registrations.length} Subject Registrations)
+            </p>
+            <span className="text-xs text-[var(--text-muted)]">
+              Switch subject project to view its dedicated room, QR passes, and certificates
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {registrations.map((reg) => {
+              const isSelected = reg.teamId === team.id;
+              return (
+                <button
+                  key={reg.teamId}
+                  type="button"
+                  onClick={() => {
+                    setSelectedTeamId(reg.teamId);
+                    void load({ teamId: reg.teamId });
+                  }}
+                  className={`px-3.5 py-2 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer text-left ${
+                    isSelected
+                      ? 'bg-[#2563EB] text-[#FFFFFF] border-[#60A5FA] shadow-sm'
+                      : 'theme-canvas-subtle text-[var(--text-primary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  <span>
+                    {reg.subjectCode || reg.subject} · {reg.teamName}
+                  </span>
+                  <span className={`ml-2 font-mono ${isSelected ? 'text-[#DBEAFE]' : 'text-[var(--text-muted)]'}`}>
+                    {reg.roomNo ? `Rm ${reg.roomNo}` : 'Room Pending'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
 
       {/* 02. Overview Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
@@ -683,8 +758,10 @@ export const StudentPortal: React.FC<{
           </div>
           {typeof team.semester === 'number' && (
             <div className="space-y-0.5">
-              <dt className="text-sm text-[var(--text-muted)]">Semester</dt>
-              <dd className="text-[var(--text-heading)] font-semibold">{team.semester}</dd>
+              <dt className="text-sm text-[var(--text-muted)]">Academic Cohort</dt>
+              <dd className="text-[var(--text-heading)] font-semibold">
+                {team.academicYear ? `Year ${team.academicYear} · ` : ''}Sem {team.semester}
+              </dd>
             </div>
           )}
           <div className="space-y-0.5">
@@ -699,7 +776,9 @@ export const StudentPortal: React.FC<{
               <BookOpen className="w-4 h-4" aria-hidden="true" />
               Subject
             </dt>
-            <dd className="text-[var(--text-heading)] font-semibold break-words">{team.subject}</dd>
+            <dd className="text-[var(--text-heading)] font-semibold break-words">
+              {team.subjectCode ? `${team.subjectCode} — ${team.subject}` : team.subject}
+            </dd>
           </div>
           <div className="space-y-0.5">
             <dt className="inline-flex items-center gap-1.5 text-sm text-[var(--text-muted)]">

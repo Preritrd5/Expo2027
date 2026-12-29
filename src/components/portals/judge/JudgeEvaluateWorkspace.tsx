@@ -113,6 +113,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
   }, [judge.assignedRooms, teams]);
 
   const [selectedRoom, setSelectedRoom] = useState<string>('ALL');
+  const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<EvaluateFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -160,11 +161,30 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
     }
   }, [roomsList, selectedRoom]);
 
-  // Filter teams by room, status, search
+  const subjectOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of teams) {
+      const code = (t.subjectCode || t.subject || '').trim();
+      if (code) map.set(code, t.subject || code);
+    }
+    return Array.from(map.entries()).map(([code, name]) => ({ code, name }));
+  }, [teams]);
+
+  // Filter teams by room, subject, status, search
   const roomTeams = useMemo(() => {
-    if (selectedRoom === 'ALL') return teams;
-    return teams.filter((t) => (t.roomNo || '').trim().toUpperCase() === selectedRoom);
-  }, [teams, selectedRoom]);
+    return teams.filter((t) => {
+      if (selectedRoom !== 'ALL' && (t.roomNo || '').trim().toUpperCase() !== selectedRoom) {
+        return false;
+      }
+      if (
+        selectedSubject !== 'ALL' &&
+        (t.subjectCode || t.subject || '').trim().toUpperCase() !== selectedSubject.toUpperCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [teams, selectedRoom, selectedSubject]);
 
   const filteredTeams = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -190,6 +210,15 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
     [teams, selectedTeamId],
   );
 
+  const activeTeamCriteria = useMemo(() => {
+    if (selectedTeam?.criteria && selectedTeam.criteria.length > 0) {
+      return [...selectedTeam.criteria]
+        .filter((c) => c.isActive !== false)
+        .sort((a, b) => a.sortOrder - b.sortOrder);
+    }
+    return sortedCriteria;
+  }, [selectedTeam, sortedCriteria]);
+
   const selectedEvalState = selectedTeam ? getTeamEvalState(selectedTeam) : 'pending';
   const isLockedSubmitted = selectedEvalState === 'completed';
 
@@ -211,7 +240,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
       return;
     }
     loadedTeamKeyRef.current = loadKey ? selectedTeam.id : '';
-    const initScores = buildInitialScores(sortedCriteria, selectedTeam);
+    const initScores = buildInitialScores(activeTeamCriteria, selectedTeam);
     const initComments = selectedTeam.evaluation?.comments ?? '';
     const initSuggestions = selectedTeam.evaluation?.suggestions ?? '';
     setDraftScores(initScores);
@@ -229,7 +258,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
         ? 'saved'
         : 'idle',
     );
-  }, [selectedTeam, sortedCriteria]);
+  }, [selectedTeam, activeTeamCriteria]);
 
   // Honor requestedTeamId (from Dashboard or Saved Drafts) or choose first pending/draft team
   useEffect(() => {
@@ -276,21 +305,21 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
   const summary = useMemo(
     () =>
       computeLiveEvaluationSummary(
-        sortedCriteria,
+        activeTeamCriteria,
         draftScores,
         evaluationConfig.allowDecimals,
       ),
-    [sortedCriteria, draftScores, evaluationConfig.allowDecimals],
+    [activeTeamCriteria, draftScores, evaluationConfig.allowDecimals],
   );
 
   const isDirty = useMemo(() => {
     if (!selectedTeam || isLockedSubmitted) return false;
     if (comments !== initialSnapshot.comments) return true;
     if (suggestions !== initialSnapshot.suggestions) return true;
-    return sortedCriteria.some(
+    return activeTeamCriteria.some(
       (c) => (draftScores[c.id] ?? '') !== (initialSnapshot.scores[c.id] ?? ''),
     );
-  }, [selectedTeam, isLockedSubmitted, comments, suggestions, sortedCriteria, draftScores, initialSnapshot]);
+  }, [selectedTeam, isLockedSubmitted, comments, suggestions, activeTeamCriteria, draftScores, initialSnapshot]);
 
   // Register navigation guard in WorkspaceShell
   useEffect(() => {
@@ -318,7 +347,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
     invalidError: string | null;
   } => {
     const out: Record<string, number> = {};
-    for (const c of sortedCriteria) {
+    for (const c of activeTeamCriteria) {
       const raw = (draftScores[c.id] ?? '').trim();
       if (raw === '') continue;
       const err = summary.criterionErrors[c.id];
@@ -331,7 +360,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
       }
     }
     return { scores: out, invalidError: null };
-  }, [sortedCriteria, draftScores, summary.criterionErrors]);
+  }, [activeTeamCriteria, draftScores, summary.criterionErrors]);
 
   const handleSaveDraft = useCallback(
     async (opts?: { silent?: boolean }): Promise<boolean> => {
@@ -496,13 +525,13 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
     if (!selectedTeam || isLockedSubmitted || submitting) return;
     setSubmittedOnce(true);
     setSubmitError(null);
-    if (sortedCriteria.length === 0) {
+    if (activeTeamCriteria.length === 0) {
       setSubmitError('Evaluation criteria are not configured by the administrator yet.');
       return;
     }
     if (summary.hasErrors) {
       setSubmitError(
-        `Complete all ${sortedCriteria.length} evaluation criteria within their allowed range before submitting.`,
+        `Complete all ${activeTeamCriteria.length} evaluation criteria within their allowed range before submitting.`,
       );
       return;
     }
@@ -603,12 +632,42 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                   : `${roomsList.length} Assigned Rooms`}
               </Badge>
               <Badge variant="neutral">
-                Max Total: {sortedCriteria.reduce((s, c) => s + c.maxMarks, 0)} marks
+                Max Total: {activeTeamCriteria.reduce((s, c) => s + c.maxMarks, 0)} marks
               </Badge>
             </div>
           </div>
 
-          {roomsList.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {subjectOptions.length > 1 && (
+              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by subject">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubject('ALL')}
+                  className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
+                    selectedSubject === 'ALL'
+                      ? 'bg-[rgba(37,99,235,0.22)] text-[#FFFFFF] border-[rgba(165,211,255,0.5)]'
+                      : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  All Subjects
+                </button>
+                {subjectOptions.map((sub) => (
+                  <button
+                    key={sub.code}
+                    type="button"
+                    onClick={() => setSelectedSubject(sub.code)}
+                    className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
+                      selectedSubject === sub.code
+                        ? 'bg-[rgba(37,99,235,0.22)] text-[#FFFFFF] border-[rgba(165,211,255,0.5)]'
+                        : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {sub.code}
+                  </button>
+                ))}
+              </div>
+            )}
+            {roomsList.length > 1 && (
             <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by assigned room">
               <button
                 type="button"
@@ -640,6 +699,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
               })}
             </div>
           )}
+          </div>
         </div>
       </Card>
 
@@ -897,7 +957,15 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                       </Badge>
                       <Badge variant="neutral">
                         {selectedTeam.department} · Sec {selectedTeam.section}
+                        {selectedTeam.semester ? ` · Sem ${selectedTeam.semester}` : ''}
                       </Badge>
+                      {(selectedTeam.subjectCode || selectedTeam.subject) && (
+                        <Badge variant="info">
+                          {selectedTeam.subjectCode
+                            ? `${selectedTeam.subjectCode} — ${selectedTeam.subject}`
+                            : selectedTeam.subject}
+                        </Badge>
+                      )}
                       {selectedEvalState === 'completed' && (
                         <Badge variant="success">
                           <Lock className="w-3 h-3" aria-hidden="true" />
@@ -977,8 +1045,8 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                         <span>Criteria Completed</span>
                         <span className="font-mono font-semibold text-[var(--text-heading)]">
                           {isLockedSubmitted
-                            ? `${sortedCriteria.length} of ${sortedCriteria.length}`
-                            : `${summary.completedCount} of ${sortedCriteria.length}`}
+                            ? `${activeTeamCriteria.length} of ${activeTeamCriteria.length}`
+                            : `${summary.completedCount} of ${activeTeamCriteria.length}`}
                         </span>
                       </div>
                       <ProgressBar
@@ -993,11 +1061,14 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                 <Card>
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                     <div>
-                      <h3 className="type-heading-sm">Evaluation Criteria</h3>
+                      <h3 className="type-heading-sm">
+                        Evaluation Criteria
+                        {selectedTeam.subjectCode ? ` · ${selectedTeam.subjectCode}` : ''}
+                      </h3>
                       <p className="type-body-sm">
                         {isLockedSubmitted
                           ? 'Submitted marks are locked. Only an Administrator can reopen this evaluation.'
-                          : `Enter marks for all ${sortedCriteria.length} active criteria${evaluationConfig.allowDecimals ? ' (decimals allowed)' : ' (whole numbers only)'}.`}
+                          : `Enter marks for all ${activeTeamCriteria.length} active criteria${evaluationConfig.allowDecimals ? ' (decimals allowed)' : ' (whole numbers only)'}.`}
                       </p>
                     </div>
 
@@ -1035,13 +1106,13 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                     )}
                   </div>
 
-                  {sortedCriteria.length === 0 ? (
+                  {activeTeamCriteria.length === 0 ? (
                     <Alert variant="warning">
                       The Expo Administrator has not configured active evaluation criteria yet.
                     </Alert>
                   ) : (
                     <div className="space-y-3">
-                      {sortedCriteria.map((c, index) => {
+                      {activeTeamCriteria.map((c, index) => {
                         const rawVal = isLockedSubmitted
                           ? String(selectedTeam.evaluation?.scores?.[c.id] ?? 0)
                           : draftScores[c.id] ?? '';
@@ -1206,7 +1277,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                           type="submit"
                           variant="primary"
                           size="md"
-                          disabled={submitting || sortedCriteria.length === 0}
+                          disabled={submitting || activeTeamCriteria.length === 0}
                         >
                           <Send className="w-4 h-4" aria-hidden="true" />
                           Submit Evaluation

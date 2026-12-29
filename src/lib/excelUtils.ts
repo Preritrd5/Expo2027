@@ -1,9 +1,14 @@
 import {
+  createDefaultAcademicConfig,
+  type AcademicConfigState,
+} from '../shared/academicConfig.ts';
+import {
   MAX_IMPORT_FILE_BYTES,
   MAX_IMPORT_ROWS,
   TEAM_IMPORT_COLUMN_SPECS,
   TEAM_IMPORT_FILE_NAME,
   TEAM_IMPORT_HEADERS,
+  TEAM_IMPORT_OPTIONAL_HEADERS,
   TEAM_IMPORT_WORKSHEET_NAME,
   groupAndValidateRawRows,
   type ExistingImportContext,
@@ -11,6 +16,7 @@ import {
   type RawSheetImportRow,
   type TeamImportAnalysis,
   type TeamImportHeader,
+  type TeamImportOptionalHeader,
 } from '../shared/teamImportSchema.ts';
 import {
   JUDGE_COLUMN_SPECS,
@@ -102,6 +108,10 @@ export interface EvaluationResultsWorkbookInput {
     teamCode: string;
     teamName: string;
     projectTitle: string;
+    department?: string;
+    semester?: number;
+    subjectCode?: string;
+    subject?: string;
     roomNo: string;
     judgeName: string;
     judgeEmail?: string;
@@ -113,6 +123,7 @@ export interface EvaluationResultsWorkbookInput {
     submittedAt: string;
     comments: string;
     suggestions?: string;
+    criteriaSnapshot?: Array<{ id: string; name: string; maxMarks: number }>;
   }>;
   judgeProgress: Array<{
     judgeName: string;
@@ -130,9 +141,24 @@ export interface EvaluationResultsWorkbookInput {
     name: string;
     description?: string;
     maxMarks: number;
+    weightage?: number;
     isActive?: boolean;
     configVersion?: number;
   }>;
+  subjectCriteria?: Record<
+    string,
+    Array<{
+      id?: string;
+      subjectCode?: string;
+      sortOrder: number;
+      name: string;
+      description?: string;
+      maxMarks: number;
+      weightage?: number;
+      isActive?: boolean;
+      configVersion?: number;
+    }>
+  >;
   roundName?: string;
 }
 
@@ -177,6 +203,8 @@ export async function buildEvaluationResultsWorkbook(
     'Team Name',
     'Project Title',
     'Department',
+    'Semester',
+    'Subject',
     'Section',
     'Assigned Room',
     'Judge 1',
@@ -192,6 +220,7 @@ export async function buildEvaluationResultsWorkbook(
     'Evaluation Status',
   ];
   const rankingRows = input.rows.map((r) => {
+    const rExt = r as typeof r & { semester?: number; subject?: string; subjectCode?: string };
     const expected = r.expectedJudges ?? r.evalCount;
     const completed = r.completedJudges ?? r.evalCount;
     const published =
@@ -209,6 +238,8 @@ export async function buildEvaluationResultsWorkbook(
       'Team Name': r.teamName,
       'Project Title': r.projectTitle,
       Department: r.department,
+      Semester: rExt.semester ? `Sem ${rExt.semester}` : '—',
+      Subject: rExt.subjectCode ? `${rExt.subjectCode}${rExt.subject ? ` — ${rExt.subject}` : ''}` : (rExt.subject || '—'),
       Section: r.section,
       'Assigned Room': r.roomNo,
       'Judge 1': r.judge1Score?.judgeName ?? r.details?.[0]?.judgeName ?? '—',
@@ -247,13 +278,43 @@ export async function buildEvaluationResultsWorkbook(
     'Team Rankings',
   );
 
-  // Sheet 2: Judge-Wise Marks (official submitted evaluations only)
+  // Sheet 2: Judge-Wise Marks (official submitted evaluations only — supports both global and subject-specific criteria)
   const sortedCriteria = [...input.criteria].sort((a, b) => a.sortOrder - b.sortOrder);
-  const critHeaders = sortedCriteria.map((c) => `${c.name} (${c.maxMarks})`);
+  const allSubjectCriteriaList = Object.entries(input.subjectCriteria ?? {}).flatMap(
+    ([subjCode, list]) =>
+      [...list]
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((c) => ({ ...c, subjectCode: subjCode })),
+  );
+  const combinedCriteriaById = new Map<
+    string,
+    { id: string; label: string; scope: string }
+  >();
+  for (const c of sortedCriteria) {
+    if (!c.id) continue;
+    combinedCriteriaById.set(c.id, {
+      id: c.id,
+      label: `${c.name} (${c.maxMarks})`,
+      scope: 'Global',
+    });
+  }
+  for (const sc of allSubjectCriteriaList) {
+    if (!sc.id || combinedCriteriaById.has(sc.id)) continue;
+    combinedCriteriaById.set(sc.id, {
+      id: sc.id,
+      label: `[${sc.subjectCode}] ${sc.name} (${sc.maxMarks})`,
+      scope: sc.subjectCode ?? 'Subject',
+    });
+  }
+  const critEntries = Array.from(combinedCriteriaById.values());
+  const critHeaders = critEntries.map((c) => c.label);
   const judgeHeaders = [
     'Team Code',
     'Team Name',
     'Project Title',
+    'Department',
+    'Semester',
+    'Subject',
     'Room No',
     'Judge Name',
     'Judge Email',
@@ -272,6 +333,9 @@ export async function buildEvaluationResultsWorkbook(
         'Team Code': s.teamCode,
         'Team Name': s.teamName,
         'Project Title': s.projectTitle,
+        Department: s.department ?? '',
+        Semester: s.semester ? `Sem ${s.semester}` : '—',
+        Subject: s.subjectCode ? `${s.subjectCode}${s.subject ? ` — ${s.subject}` : ''}` : (s.subject ?? ''),
         'Room No': s.roomNo,
         'Judge Name': s.judgeName,
         'Judge Email': s.judgeEmail ?? '',
@@ -282,9 +346,8 @@ export async function buildEvaluationResultsWorkbook(
         Comments: s.comments || '',
         Suggestions: s.suggestions || '',
       };
-      sortedCriteria.forEach((c, idx) => {
-        const colName = critHeaders[idx];
-        row[colName] = c.id && s.scores[c.id] !== undefined ? s.scores[c.id] : '';
+      critEntries.forEach((c) => {
+        row[c.label] = s.scores[c.id] !== undefined ? s.scores[c.id] : '';
       });
       return row;
     });
@@ -321,25 +384,42 @@ export async function buildEvaluationResultsWorkbook(
     'Evaluation Progress',
   );
 
-  // Sheet 4: Detailed Criteria
+  // Sheet 4: Detailed Criteria (Global + Subject overrides)
   const criteriaHeaders = [
+    'Scope / Subject',
     'Order',
     'Criterion Name',
     'Description',
     'Max Marks',
+    'Weightage (%)',
     'Status',
     'Rubric Version',
     'Evaluation Round',
   ];
-  const criteriaRows = sortedCriteria.map((c) => ({
-    Order: c.sortOrder,
-    'Criterion Name': c.name,
-    Description: c.description || '',
-    'Max Marks': c.maxMarks,
-    Status: c.isActive === false ? 'Disabled' : 'Active',
-    'Rubric Version': c.configVersion ?? 1,
-    'Evaluation Round': input.roundName || 'Main Project Evaluation',
-  }));
+  const criteriaRows = [
+    ...sortedCriteria.map((c) => ({
+      'Scope / Subject': 'Global Default',
+      Order: c.sortOrder,
+      'Criterion Name': c.name,
+      Description: c.description || '',
+      'Max Marks': c.maxMarks,
+      'Weightage (%)': c.weightage ?? 'Equal',
+      Status: c.isActive === false ? 'Disabled' : 'Active',
+      'Rubric Version': c.configVersion ?? 1,
+      'Evaluation Round': input.roundName || 'Main Project Evaluation',
+    })),
+    ...allSubjectCriteriaList.map((c) => ({
+      'Scope / Subject': c.subjectCode,
+      Order: c.sortOrder,
+      'Criterion Name': c.name,
+      Description: c.description || '',
+      'Max Marks': c.maxMarks,
+      'Weightage (%)': c.weightage ?? 'Equal',
+      Status: c.isActive === false ? 'Disabled' : 'Active',
+      'Rubric Version': c.configVersion ?? 1,
+      'Evaluation Round': input.roundName || 'Main Project Evaluation',
+    })),
+  ];
   XLSX.utils.book_append_sheet(
     wb,
     finalizeSheetLayout(XLSX, criteriaRows, criteriaHeaders),
@@ -433,7 +513,14 @@ async function buildFormattedTemplateBuffer(opts: TemplateBuildOptions): Promise
 
   const promptValidations = opts.columnSpecs
     .map((spec, idx) => {
-      if (!spec.promptTitle || !spec.promptBody || spec.header === 'Role' || spec.header === 'Semester') {
+      if (
+        !spec.promptTitle ||
+        !spec.promptBody ||
+        spec.header === 'Role' ||
+        spec.header === 'Semester' ||
+        (opts.worksheetName === TEAM_IMPORT_WORKSHEET_NAME &&
+          (spec.header === 'Department' || spec.header === 'Subject'))
+      ) {
         return null;
       }
       const colLetter = colIndexToLetters(idx);
@@ -548,23 +635,76 @@ function triggerXlsxDownload(bytes: Uint8Array, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export async function generateTeamImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
+export async function generateTeamImportTemplateBuffer(
+  rowCapacity = 200,
+  academicConfig?: AcademicConfigState,
+): Promise<Uint8Array> {
+  const cfg = academicConfig ?? createDefaultAcademicConfig();
+  const activeDepts = Array.from(
+    new Set(cfg.departments.filter((d) => d.isActive).map((d) => d.code.toUpperCase())),
+  );
+  const activeSubjects = Array.from(
+    new Set(cfg.subjects.filter((s) => s.isActive).map((s) => s.code.toUpperCase())),
+  );
+  const activeSemesters = Array.from(
+    new Set(cfg.offerings.filter((o) => o.isActive).map((o) => String(o.semester))),
+  ).sort((a, b) => Number(a) - Number(b));
+
+  const deptList = activeDepts.join(',') || 'CSE,AML,EC,DSA';
+  const semList = activeSemesters.join(',') || '1,3,5';
+  const subjList = activeSubjects.join(',') || 'BEC,DTI,DBMS,OOPS,BDT,ML,AEC,DEC,MPMC,VLSI,DSP';
+
   return buildFormattedTemplateBuffer({
     worksheetName: TEAM_IMPORT_WORKSHEET_NAME,
     headers: TEAM_IMPORT_HEADERS,
     columnSpecs: TEAM_IMPORT_COLUMN_SPECS,
     rowCapacity,
     extraValidations: (lastRow) => [
+      `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Department" prompt="Choose active department (${deptList})" errorTitle="Invalid Department" error="Select an active department code." sqref="D2:D${lastRow}"><formula1>&quot;${escapeXml(deptList)}&quot;</formula1></dataValidation>`,
+      ...(semList.length <= 250
+        ? [
+            `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Choose active semester (${semList})" errorTitle="Invalid Semester" error="Semester must be valid for the selected department." sqref="E2:E${lastRow}"><formula1>&quot;${escapeXml(semList)}&quot;</formula1></dataValidation>`,
+          ]
+        : [
+            `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Enter semester number from 1 to 10" errorTitle="Invalid Semester" error="Semester must be a whole number from 1 to 10." sqref="E2:E${lastRow}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`,
+          ]),
+      `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Subject Code" prompt="Choose configured subject code (${subjList})" errorTitle="Invalid Subject" error="Select a valid configured subject code for the department &amp; semester." sqref="G2:G${lastRow}"><formula1>&quot;${escapeXml(subjList)}&quot;</formula1></dataValidation>`,
       `<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Team Role" prompt="Choose Leader or Member (1 Leader per Team ID)" errorTitle="Invalid Role" error="Role must be Leader or Member." sqref="L2:L${lastRow}"><formula1>&quot;Leader,Member&quot;</formula1></dataValidation>`,
-      `<dataValidation type="whole" operator="between" allowBlank="1" showInputMessage="1" showErrorMessage="1" promptTitle="Semester" prompt="Enter semester number from 1 to 10 (e.g. 6)" errorTitle="Invalid Semester" error="Semester must be a whole number from 1 to 10." sqref="E2:E${lastRow}"><formula1>1</formula1><formula2>10</formula2></dataValidation>`,
     ],
   });
 }
 
-export async function downloadTeamImportTemplate(): Promise<void> {
+export async function downloadTeamImportTemplate(
+  academicConfig?: AcademicConfigState,
+): Promise<void> {
   await yieldPaint();
-  const bytes = await generateTeamImportTemplateBuffer();
+  const bytes = await generateTeamImportTemplateBuffer(200, academicConfig);
   triggerXlsxDownload(bytes, TEAM_IMPORT_FILE_NAME);
+}
+
+export async function buildTeamImportErrorReportBuffer(
+  issues: ImportIssue[],
+): Promise<Uint8Array> {
+  const XLSX = await import('xlsx');
+  const rows = issues.map((issue) => ({
+    'Row Number': issue.rowNumber,
+    'Team ID': issue.teamId ?? '—',
+    Column: issue.column,
+    Severity: issue.severity.toUpperCase(),
+    Message: issue.message,
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, 'ImportErrors');
+  return XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as Uint8Array;
+}
+
+export async function exportTeamImportErrorReport(
+  issues: ImportIssue[],
+  fileName = 'Innovnexus_Team_Import_Errors.xlsx',
+): Promise<void> {
+  const bytes = await buildTeamImportErrorReportBuffer(issues);
+  triggerXlsxDownload(bytes, fileName);
 }
 
 export async function generateVolunteerImportTemplateBuffer(rowCapacity = 200): Promise<Uint8Array> {
@@ -657,14 +797,19 @@ function readCellText(cell: { t?: string; v?: unknown; w?: string } | undefined)
   return String(cell.w ?? cell.v).trim();
 }
 
-async function readGenericSheetBuffer<H extends string>(
+async function readGenericSheetBuffer<H extends string, O extends string = never>(
   buffer: ArrayBuffer | Uint8Array,
   expectedSheetName: string,
   expectedFileName: string,
   headers: readonly H[],
   entityPluralLabel: string,
   onStage?: (stage: ExcelParseStage) => void,
-): Promise<{ fatalError: string | null; rawRows: RawGenericSheetRow<H>[]; rawHeaderNames: string[] }> {
+  optionalHeaders: readonly O[] = [],
+): Promise<{
+  fatalError: string | null;
+  rawRows: Array<RawGenericSheetRow<H> & { optionalValues?: Partial<Record<O, string>> }>;
+  rawHeaderNames: string[];
+}> {
   const byteLen = buffer.byteLength;
   if (byteLen === 0) {
     return { fatalError: 'The uploaded Excel file is empty.', rawRows: [], rawHeaderNames: [] };
@@ -743,6 +888,7 @@ async function readGenericSheetBuffer<H extends string>(
 
   const range = XLSX.utils.decode_range(sheet['!ref']);
   const headerToCol = new Map<H, number>();
+  const optionalToCol = new Map<O, number>();
   const duplicateHeaders: string[] = [];
   const rawHeaderNames: string[] = [];
 
@@ -758,6 +904,11 @@ async function readGenericSheetBuffer<H extends string>(
       } else {
         headerToCol.set(matched, c);
       }
+      continue;
+    }
+    const matchedOpt = optionalHeaders.find((h) => h.toLowerCase() === headerVal.trim().toLowerCase());
+    if (matchedOpt && !optionalToCol.has(matchedOpt)) {
+      optionalToCol.set(matchedOpt, c);
     }
   }
 
@@ -778,9 +929,10 @@ async function readGenericSheetBuffer<H extends string>(
     };
   }
 
-  const rawRows: RawGenericSheetRow<H>[] = [];
+  const rawRows: Array<RawGenericSheetRow<H> & { optionalValues?: Partial<Record<O, string>> }> = [];
   for (let r = 1; r <= range.e.r; r += 1) {
     const values = {} as Record<H, string>;
+    const optionalValues: Partial<Record<O, string>> = {};
     const formulaColumns: H[] = [];
     let hasAnyValue = false;
 
@@ -799,6 +951,18 @@ async function readGenericSheetBuffer<H extends string>(
       values[header] = txt;
     }
 
+    for (const optHeader of optionalHeaders) {
+      const colIdx = optionalToCol.get(optHeader);
+      if (colIdx === undefined) continue;
+      const addr = XLSX.utils.encode_cell({ r, c: colIdx });
+      const cell = sheet[addr] as { t?: string; v?: unknown; w?: string; f?: string } | undefined;
+      const txt = cell?.f ? '' : readCellText(cell);
+      if (txt !== '') {
+        hasAnyValue = true;
+        optionalValues[optHeader] = txt;
+      }
+    }
+
     if (!hasAnyValue) continue;
     if (rawRows.length >= MAX_IMPORT_ROWS) {
       return {
@@ -811,6 +975,7 @@ async function readGenericSheetBuffer<H extends string>(
     rawRows.push({
       rowNumber: r + 1,
       values,
+      ...(Object.keys(optionalValues).length > 0 ? { optionalValues } : {}),
       formulaColumns,
     });
   }
@@ -831,13 +996,14 @@ export async function parseTeamsExcelBuffer(
   onStage?: (stage: ExcelParseStage) => void,
   existing?: ExistingImportContext,
 ): Promise<ParsedWorkbookResult> {
-  const res = await readGenericSheetBuffer<TeamImportHeader>(
+  const res = await readGenericSheetBuffer<TeamImportHeader, TeamImportOptionalHeader>(
     buffer,
     TEAM_IMPORT_WORKSHEET_NAME,
     TEAM_IMPORT_FILE_NAME,
     TEAM_IMPORT_HEADERS,
     'participant',
     onStage,
+    TEAM_IMPORT_OPTIONAL_HEADERS,
   );
   if (res.fatalError) {
     const looksLegacy = res.rawHeaderNames.some((h) =>
@@ -1026,6 +1192,9 @@ export async function buildRoomAllocationWorkbook(
     'Room Number',
     'Building',
     'Floor',
+    'Department',
+    'Semester',
+    'Subject',
     'Team Capacity',
     'Assigned Teams',
     'Remaining Slots',
@@ -1036,10 +1205,16 @@ export async function buildRoomAllocationWorkbook(
   const roomRows = input.rooms.map((r) => {
     const remaining = Math.max(0, r.capacity - r.assignedCount);
     const pct = r.capacity > 0 ? Math.min(100, Math.round((r.assignedCount / r.capacity) * 100)) : 0;
+    const roomDepts = Array.from(new Set(r.teams.map((t) => t.department).filter(Boolean))).join(', ') || 'Empty';
+    const roomSems = Array.from(new Set(r.teams.map((t) => (t.semester ? `Sem ${t.semester}` : '')).filter(Boolean))).join(', ') || '—';
+    const roomSubjs = Array.from(new Set(r.teams.map((t) => ((t as { subjectCode?: string; subject?: string }).subjectCode || (t as { subject?: string }).subject || '')).filter(Boolean))).join(', ') || '—';
     return {
       'Room Number': r.roomNo,
       Building: r.building,
       Floor: r.floor,
+      Department: roomDepts,
+      Semester: roomSems,
+      Subject: roomSubjs,
       'Team Capacity': r.capacity,
       'Assigned Teams': r.assignedCount,
       'Remaining Slots': remaining,
@@ -1057,6 +1232,7 @@ export async function buildRoomAllocationWorkbook(
     'Project Title',
     'Department',
     'Semester',
+    'Subject',
     'Section',
     'Room Number',
     'Building',
@@ -1065,12 +1241,14 @@ export async function buildRoomAllocationWorkbook(
   const allocRows: Array<Record<string, unknown>> = [];
   for (const r of input.rooms) {
     for (const t of r.teams) {
+      const tExt = t as typeof t & { subject?: string; subjectCode?: string };
       allocRows.push({
         'Team ID': t.teamCode,
         'Team Name': t.teamName,
         'Project Title': t.projectTitle,
         Department: t.department,
         Semester: t.semester ?? '',
+        Subject: tExt.subjectCode ? `${tExt.subjectCode} — ${tExt.subject || tExt.subjectCode}` : (tExt.subject ?? ''),
         Section: t.section,
         'Room Number': r.roomNo,
         Building: r.building,
@@ -1091,16 +1269,21 @@ export async function buildRoomAllocationWorkbook(
     'Project Title',
     'Department',
     'Semester',
+    'Subject',
     'Section',
   ];
-  const unassignedRows = input.unassigned.map((t) => ({
-    'Team ID': t.teamCode,
-    'Team Name': t.teamName,
-    'Project Title': t.projectTitle,
-    Department: t.department,
-    Semester: t.semester ?? '',
-    Section: t.section,
-  }));
+  const unassignedRows = input.unassigned.map((t) => {
+    const tExt = t as typeof t & { subject?: string; subjectCode?: string };
+    return {
+      'Team ID': t.teamCode,
+      'Team Name': t.teamName,
+      'Project Title': t.projectTitle,
+      Department: t.department,
+      Semester: t.semester ?? '',
+      Subject: tExt.subjectCode ? `${tExt.subjectCode} — ${tExt.subject || tExt.subjectCode}` : (tExt.subject ?? ''),
+      Section: t.section,
+    };
+  });
   XLSX.utils.book_append_sheet(
     wb,
     finalizeSheetLayout(XLSX, unassignedRows, unassignedHeaders),

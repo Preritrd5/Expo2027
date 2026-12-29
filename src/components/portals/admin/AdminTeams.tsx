@@ -21,7 +21,19 @@ import {
   exportToExcel,
   type ParsedWorkbookResult,
 } from '../../../lib/excelUtils.ts';
-import type { Room } from '../../../shared/types.ts';
+import {
+  buildAcademicGroupKey,
+  createDefaultAcademicConfig,
+  formatAcademicYearLabel,
+  getActiveDepartments,
+  getActiveSemestersForDepartmentYear,
+  getActiveSubjectsForDepartmentSemester,
+  resolveAcademicSelection,
+  semesterToAcademicYear,
+  type AcademicConfigState,
+} from '../../../shared/academicConfig.ts';
+import { broadcastPortalSync, subscribePortalSync } from '../../../lib/portalSync.ts';
+import { generateClassName } from '../../../shared/teamImportSchema.ts';
 import {
   Alert,
   Badge,
@@ -39,6 +51,12 @@ import {
   SkeletonTable,
 } from '../../ui/loaders/index.ts';
 import { AdminFilterBar, AdminPageHeader, AdminPagination, AdminStatCard } from './AdminShared.tsx';
+import {
+  AcademicSelectorFields,
+  SearchableRoomSelect,
+  computeAutoClassName,
+  evaluateRoomChoicesForTeam,
+} from './AcademicFields.tsx';
 import { ExcelImportModal, type BulkImportSubmitResult } from './ExcelImportModal.tsx';
 import { QrManagementModal } from './QrManagementModal.tsx';
 import { TeamDetailsDrawer } from './TeamDetailsDrawer.tsx';
@@ -47,6 +65,9 @@ import type { AdminNavigationHint, AdminRoom, AdminTeam, MemberDraft } from './a
 
 type RoomStatusFilter = 'ALL' | 'ASSIGNED' | 'UNASSIGNED';
 type CertFilter = 'ALL' | 'RELEASED' | 'PENDING';
+type AttendanceFilter = 'ALL' | 'PRESENT' | 'PARTIAL' | 'ABSENT';
+type EvalFilter = 'ALL' | 'COMPLETED' | 'PARTIAL' | 'PENDING';
+type GroupByMode = 'none' | 'department' | 'semester' | 'subject';
 type SortOption = 'default' | 'code' | 'name' | 'attendance';
 
 export const AdminTeams: React.FC<{
@@ -55,15 +76,26 @@ export const AdminTeams: React.FC<{
   onToast: (type: 'success' | 'error', message: string) => void;
 }> = ({ navigationHint, onClearHint, onToast }) => {
   const [teams, setTeams] = useState<AdminTeam[]>([]);
-  const [rooms, setRooms] = useState<Room[]>([]);
+  const [rooms, setRooms] = useState<AdminRoom[]>([]);
+  const [academicConfig, setAcademicConfig] = useState<AcademicConfigState>(() =>
+    createDefaultAcademicConfig(),
+  );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Filters, sorting & pagination
+  // Connected Academic Filters, status filters, grouping, sorting & pagination
   const [query, setQuery] = useState('');
   const [deptFilter, setDeptFilter] = useState('ALL');
+  const [yearFilter, setYearFilter] = useState('ALL');
+  const [semFilter, setSemFilter] = useState('ALL');
+  const [subjectFilter, setSubjectFilter] = useState('ALL');
+  const [sectionFilter, setSectionFilter] = useState('ALL');
   const [roomStatusFilter, setRoomStatusFilter] = useState<RoomStatusFilter>('ALL');
+  const [roomNoFilter, setRoomNoFilter] = useState('ALL');
+  const [attendanceFilter, setAttendanceFilter] = useState<AttendanceFilter>('ALL');
+  const [evalFilter, setEvalFilter] = useState<EvalFilter>('ALL');
   const [certFilter, setCertFilter] = useState<CertFilter>('ALL');
+  const [groupBy, setGroupBy] = useState<GroupByMode>('none');
   const [sortBy, setSortBy] = useState<SortOption>('default');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -80,13 +112,18 @@ export const AdminTeams: React.FC<{
   const [busy, setBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [togglingCertId, setTogglingCertId] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [confirmEvalRevalidation, setConfirmEvalRevalidation] = useState(false);
 
   const [editForm, setEditForm] = useState({
     teamName: '',
     projectTitle: '',
     projectDescription: '',
     department: '',
+    academicYear: 1,
+    semester: 1,
     section: '',
+    subjectCode: '',
     subject: '',
     className: '',
     roomNo: '',
@@ -103,13 +140,15 @@ export const AdminTeams: React.FC<{
     setLoading(true);
     setLoadError(null);
     try {
-      const [tRes, rRes] = await Promise.all([
+      const [tRes, rRes, aRes] = await Promise.all([
         apiFetch<{ teams: AdminTeam[] }>('/api/admin/teams', { signal: controller.signal }),
         apiFetch<{ rooms: AdminRoom[] }>('/api/admin/rooms', { signal: controller.signal }),
+        apiFetch<AcademicConfigState>('/api/academic-config', { signal: controller.signal }).catch(() => null),
       ]);
       if (!controller.signal.aborted) {
         setTeams(tRes.teams);
         setRooms(rRes.rooms);
+        if (aRes?.departments) setAcademicConfig(aRes);
         setDetailsTeam((prev) => (prev ? tRes.teams.find((t) => t.id === prev.id) ?? null : null));
       }
     } catch (err) {
@@ -131,6 +170,14 @@ export const AdminTeams: React.FC<{
     };
   }, [load]);
 
+  useEffect(() => {
+    return subscribePortalSync((ev) => {
+      if (ev.type === 'academic_config_updated' || ev.type === 'rooms_updated' || ev.type === 'evaluations_updated') {
+        void load();
+      }
+    });
+  }, [load]);
+
   // Apply quick-action hints passed from Overview or Command Menu
   useEffect(() => {
     if (!navigationHint || navigationHint.tab !== 'teams') return;
@@ -141,8 +188,83 @@ export const AdminTeams: React.FC<{
     onClearHint?.();
   }, [navigationHint, onClearHint]);
 
-  const departments = useMemo(
-    () => Array.from(new Set(teams.map((t) => t.department).filter(Boolean))).sort(),
+  const departments = useMemo(() => {
+    const set = new Set<string>(academicConfig.departments.filter((d) => d.isActive).map((d) => d.code));
+    for (const t of teams) if (t.department) set.add(t.department);
+    return Array.from(set).sort();
+  }, [academicConfig.departments, teams]);
+
+  const yearsOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const o of academicConfig.offerings) {
+      if (o.isActive && (deptFilter === 'ALL' || o.departmentCode === deptFilter)) {
+        set.add(o.academicYear);
+      }
+    }
+    for (const t of teams) {
+      if (deptFilter !== 'ALL' && t.department !== deptFilter) continue;
+      const yr = t.academicYear ?? semesterToAcademicYear(t.semester);
+      if (yr) set.add(yr);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [academicConfig.offerings, teams, deptFilter]);
+
+  const semesterOptions = useMemo(() => {
+    const set = new Set<number>();
+    for (const o of academicConfig.offerings) {
+      if (!o.isActive) continue;
+      if (deptFilter !== 'ALL' && o.departmentCode !== deptFilter) continue;
+      if (yearFilter !== 'ALL' && String(o.academicYear) !== yearFilter) continue;
+      set.add(o.semester);
+    }
+    for (const t of teams) {
+      if (deptFilter !== 'ALL' && t.department !== deptFilter) continue;
+      const yr = t.academicYear ?? semesterToAcademicYear(t.semester);
+      if (yearFilter !== 'ALL' && String(yr ?? '') !== yearFilter) continue;
+      if (typeof t.semester === 'number') set.add(t.semester);
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [academicConfig.offerings, teams, deptFilter, yearFilter]);
+
+  const subjectOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    const subjNameByCode = new Map(academicConfig.subjects.map((s) => [s.code.toUpperCase(), s.name]));
+    for (const o of academicConfig.offerings) {
+      if (!o.isActive) continue;
+      if (deptFilter !== 'ALL' && o.departmentCode !== deptFilter) continue;
+      if (yearFilter !== 'ALL' && String(o.academicYear) !== yearFilter) continue;
+      if (semFilter !== 'ALL' && String(o.semester) !== semFilter) continue;
+      map.set(o.subjectCode, subjNameByCode.get(o.subjectCode) ?? o.subjectName ?? o.subjectCode);
+    }
+    for (const t of teams) {
+      if (deptFilter !== 'ALL' && t.department !== deptFilter) continue;
+      const yr = t.academicYear ?? semesterToAcademicYear(t.semester);
+      if (yearFilter !== 'ALL' && String(yr ?? '') !== yearFilter) continue;
+      if (semFilter !== 'ALL' && String(t.semester ?? '') !== semFilter) continue;
+      const key = (t.subjectCode || t.subject || '').trim();
+      if (key && !map.has(key)) map.set(key, t.subject || key);
+    }
+    return Array.from(map.entries())
+      .map(([code, label]) => ({ code, label }))
+      .sort((a, b) => a.code.localeCompare(b.code));
+  }, [academicConfig, teams, deptFilter, yearFilter, semFilter]);
+
+  const sectionOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of teams) {
+      if (deptFilter !== 'ALL' && t.department !== deptFilter) continue;
+      if (semFilter !== 'ALL' && String(t.semester ?? '') !== semFilter) continue;
+      if (subjectFilter !== 'ALL' && (t.subjectCode || t.subject) !== subjectFilter) continue;
+      if (t.section) set.add(t.section);
+    }
+    return Array.from(set).sort();
+  }, [teams, deptFilter, semFilter, subjectFilter]);
+
+  const assignedRoomOptions = useMemo(
+    () =>
+      Array.from(new Set(teams.map((t) => t.roomNo).filter(Boolean))).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true }),
+      ),
     [teams],
   );
 
@@ -150,8 +272,26 @@ export const AdminTeams: React.FC<{
     const q = query.trim().toLowerCase();
     const base = teams.filter((t) => {
       if (deptFilter !== 'ALL' && t.department !== deptFilter) return false;
+      const yr = t.academicYear ?? semesterToAcademicYear(t.semester);
+      if (yearFilter !== 'ALL' && String(yr ?? '') !== yearFilter) return false;
+      if (semFilter !== 'ALL' && String(t.semester ?? '') !== semFilter) return false;
+      if (
+        subjectFilter !== 'ALL' &&
+        (t.subjectCode || '').toUpperCase() !== subjectFilter.toUpperCase() &&
+        t.subject !== subjectFilter
+      ) {
+        return false;
+      }
+      if (sectionFilter !== 'ALL' && t.section.toUpperCase() !== sectionFilter.toUpperCase()) return false;
       if (roomStatusFilter === 'ASSIGNED' && !t.roomNo) return false;
       if (roomStatusFilter === 'UNASSIGNED' && Boolean(t.roomNo)) return false;
+      if (roomNoFilter !== 'ALL' && t.roomNo !== roomNoFilter) return false;
+      if (attendanceFilter === 'PRESENT' && (t.members.length === 0 || t.presentCount < t.members.length)) return false;
+      if (attendanceFilter === 'PARTIAL' && (t.presentCount === 0 || t.presentCount >= t.members.length)) return false;
+      if (attendanceFilter === 'ABSENT' && t.presentCount > 0) return false;
+      if (evalFilter === 'COMPLETED' && t.evalCount < 2) return false;
+      if (evalFilter === 'PARTIAL' && (t.evalCount === 0 || t.evalCount >= 2)) return false;
+      if (evalFilter === 'PENDING' && t.evalCount > 0) return false;
       if (certFilter === 'RELEASED' && !t.certificateApproved) return false;
       if (certFilter === 'PENDING' && t.certificateApproved) return false;
       if (!q) return true;
@@ -162,6 +302,7 @@ export const AdminTeams: React.FC<{
         t.department.toLowerCase().includes(q) ||
         t.section.toLowerCase().includes(q) ||
         t.subject.toLowerCase().includes(q) ||
+        (t.subjectCode ?? '').toLowerCase().includes(q) ||
         t.roomNo.toLowerCase().includes(q) ||
         t.leaderName.toLowerCase().includes(q) ||
         t.members.some(
@@ -171,6 +312,21 @@ export const AdminTeams: React.FC<{
       );
     });
 
+    if (groupBy === 'department') {
+      return [...base].sort(
+        (a, b) => a.department.localeCompare(b.department) || (a.semester ?? 0) - (b.semester ?? 0) || a.teamCode.localeCompare(b.teamCode),
+      );
+    }
+    if (groupBy === 'semester') {
+      return [...base].sort(
+        (a, b) => (a.semester ?? 0) - (b.semester ?? 0) || a.department.localeCompare(b.department) || a.teamCode.localeCompare(b.teamCode),
+      );
+    }
+    if (groupBy === 'subject') {
+      return [...base].sort(
+        (a, b) => (a.subjectCode || a.subject).localeCompare(b.subjectCode || b.subject) || a.department.localeCompare(b.department) || a.teamCode.localeCompare(b.teamCode),
+      );
+    }
     if (sortBy === 'code') {
       return [...base].sort((a, b) => a.teamCode.localeCompare(b.teamCode));
     }
@@ -185,12 +341,42 @@ export const AdminTeams: React.FC<{
       });
     }
     return base;
-  }, [teams, query, deptFilter, roomStatusFilter, certFilter, sortBy]);
+  }, [
+    teams,
+    query,
+    deptFilter,
+    yearFilter,
+    semFilter,
+    subjectFilter,
+    sectionFilter,
+    roomStatusFilter,
+    roomNoFilter,
+    attendanceFilter,
+    evalFilter,
+    certFilter,
+    groupBy,
+    sortBy,
+  ]);
 
   // Reset pagination whenever filters change
   useEffect(() => {
     setPage(1);
-  }, [query, deptFilter, roomStatusFilter, certFilter, sortBy, pageSize]);
+  }, [
+    query,
+    deptFilter,
+    yearFilter,
+    semFilter,
+    subjectFilter,
+    sectionFilter,
+    roomStatusFilter,
+    roomNoFilter,
+    attendanceFilter,
+    evalFilter,
+    certFilter,
+    groupBy,
+    sortBy,
+    pageSize,
+  ]);
 
   const paginated = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -200,13 +386,27 @@ export const AdminTeams: React.FC<{
   const hasActiveFilters =
     query.trim() !== '' ||
     deptFilter !== 'ALL' ||
+    yearFilter !== 'ALL' ||
+    semFilter !== 'ALL' ||
+    subjectFilter !== 'ALL' ||
+    sectionFilter !== 'ALL' ||
     roomStatusFilter !== 'ALL' ||
+    roomNoFilter !== 'ALL' ||
+    attendanceFilter !== 'ALL' ||
+    evalFilter !== 'ALL' ||
     certFilter !== 'ALL';
 
   const resetFilters = () => {
     setQuery('');
     setDeptFilter('ALL');
+    setYearFilter('ALL');
+    setSemFilter('ALL');
+    setSubjectFilter('ALL');
+    setSectionFilter('ALL');
     setRoomStatusFilter('ALL');
+    setRoomNoFilter('ALL');
+    setAttendanceFilter('ALL');
+    setEvalFilter('ALL');
     setCertFilter('ALL');
   };
 
@@ -262,8 +462,11 @@ export const AdminTeams: React.FC<{
     projectTitle: string;
     projectDescription: string;
     department: string;
+    academicYear: number;
+    semester: number;
     section: string;
     subject: string;
+    subjectCode: string;
     className: string;
     roomNo: string;
     members: Array<Omit<MemberDraft, '_uid'>>;
@@ -289,15 +492,42 @@ export const AdminTeams: React.FC<{
   };
 
   const openEdit = (t: AdminTeam) => {
+    const activeDepts = getActiveDepartments(academicConfig);
+    const matchedDept = activeDepts.find(
+      (d) => d.code.toUpperCase() === (t.department || '').trim().toUpperCase(),
+    );
+    const dept = matchedDept?.code ?? '';
+    const validSems = dept ? getActiveSemestersForDepartmentYear(academicConfig, dept) : [];
+    const sem =
+      dept && typeof t.semester === 'number' && validSems.includes(t.semester)
+        ? t.semester
+        : 0;
+    const yr = sem > 0 ? (semesterToAcademicYear(sem) ?? t.academicYear ?? 0) : 0;
+    const validSubjs =
+      dept && sem > 0 ? getActiveSubjectsForDepartmentSemester(academicConfig, dept, sem) : [];
+    const matchedSubj = validSubjs.find(
+      (s) =>
+        s.code.toUpperCase() === (t.subjectCode || t.subject || '').toUpperCase() ||
+        s.name.toLowerCase() === (t.subject || '').toLowerCase(),
+    );
+    const cleanSec = (t.section || '').trim().toUpperCase();
+    setEditError(null);
+    setConfirmEvalRevalidation(false);
     setEditTeam(t);
     setEditForm({
       teamName: t.teamName,
       projectTitle: t.projectTitle,
       projectDescription: t.projectDescription,
-      department: t.department,
-      section: t.section,
-      subject: t.subject,
-      className: t.className,
+      department: dept,
+      academicYear: yr,
+      semester: sem,
+      section: cleanSec,
+      subjectCode: matchedSubj?.code ?? '',
+      subject: matchedSubj?.name ?? '',
+      className:
+        dept && sem > 0 && cleanSec
+          ? computeAutoClassName(dept, sem, cleanSec)
+          : t.className || generateClassName(t.semester ?? 0, t.department, cleanSec),
       roomNo: t.roomNo,
     });
   };
@@ -308,7 +538,9 @@ export const AdminTeams: React.FC<{
         editForm.projectTitle !== editTeam.projectTitle ||
         editForm.projectDescription !== editTeam.projectDescription ||
         editForm.department !== editTeam.department ||
+        editForm.semester !== (editTeam.semester ?? 0) ||
         editForm.section !== editTeam.section ||
+        editForm.subjectCode !== (editTeam.subjectCode ?? '') ||
         editForm.subject !== editTeam.subject ||
         editForm.className !== editTeam.className ||
         editForm.roomNo !== editTeam.roomNo),
@@ -323,20 +555,109 @@ export const AdminTeams: React.FC<{
     setEditTeam(null);
   };
 
+  const editCohortChanged = Boolean(
+    editTeam &&
+      buildAcademicGroupKey(
+        editTeam.department,
+        editTeam.semester,
+        editTeam.subjectCode || editTeam.subject,
+      ) !==
+        buildAcademicGroupKey(
+          editForm.department,
+          editForm.semester,
+          editForm.subjectCode || editForm.subject,
+        ),
+  );
+
+  const editRoomConflict = useMemo(() => {
+    if (!editTeam || !editForm.roomNo.trim()) return null;
+    const choices = evaluateRoomChoicesForTeam(
+      rooms,
+      {
+        department: editForm.department,
+        semester: editForm.semester,
+        subjectCode: editForm.subjectCode,
+        subject: editForm.subject,
+      },
+      editTeam.id,
+    );
+    const current = choices.find(
+      (c) => c.room.roomNo.toUpperCase() === editForm.roomNo.trim().toUpperCase(),
+    );
+    if (!current || current.compatible) return null;
+    return current.unavailableReason || `Room ${current.room.roomNo} is incompatible with this academic cohort.`;
+  }, [editTeam, editForm, rooms]);
+
   const handleUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editTeam || busy) return;
+    setEditError(null);
+
+    if (editForm.teamName.trim().length < 2 || editForm.projectTitle.trim().length < 2) {
+      setEditError('Team Name and Project Title must be at least 2 characters.');
+      return;
+    }
+    const check = resolveAcademicSelection(academicConfig, {
+      department: editForm.department,
+      academicYear: editForm.academicYear,
+      semester: editForm.semester,
+      subjectCode: editForm.subjectCode,
+      subject: editForm.subject,
+      requireActive: true,
+    });
+    if (!check.valid) {
+      setEditError(check.error || 'Select a valid Department, Academic Year, Semester, and Subject.');
+      return;
+    }
+    if (!editForm.section.trim()) {
+      setEditError('Select or enter a valid Section.');
+      return;
+    }
+    if (editRoomConflict) {
+      setEditError(`Resolve room assignment conflict before saving: ${editRoomConflict}`);
+      return;
+    }
+    if (editCohortChanged && editTeam.evalCount > 0 && !confirmEvalRevalidation) {
+      setEditError(
+        `Confirm academic revalidation below before changing ${editTeam.teamName}'s academic cohort (${editTeam.evalCount} existing evaluation record(s)).`,
+      );
+      return;
+    }
+
     setBusy(true);
     try {
-      await apiFetch(`/api/admin/teams/${editTeam.id}`, {
+      const res = await apiFetch<{
+        team: AdminTeam;
+        clearedIncompatibleRoom?: string | null;
+        evaluationWarning?: string | null;
+      }>(`/api/admin/teams/${editTeam.id}`, {
         method: 'PATCH',
-        body: JSON.stringify(editForm),
+        body: JSON.stringify({
+          ...editForm,
+          section: editForm.section.trim().toUpperCase(),
+          className: computeAutoClassName(
+            editForm.department,
+            editForm.semester,
+            editForm.section,
+          ),
+          clearIncompatibleRoom: Boolean(editCohortChanged && !editForm.roomNo.trim()),
+          confirmEvaluationRevalidation: confirmEvalRevalidation,
+        }),
       });
-      onToast('success', `Updated ${editForm.teamName}.`);
+      onToast(
+        'success',
+        res.evaluationWarning
+          ? `Updated ${editForm.teamName}. ${res.evaluationWarning}`
+          : `Updated ${editForm.teamName}.`,
+      );
       setEditTeam(null);
+      broadcastPortalSync({ type: 'rooms_updated', at: Date.now() });
+      broadcastPortalSync({ type: 'academic_config_updated', at: Date.now() });
       await load();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Update failed');
+      const msg = err instanceof Error ? err.message : 'Update failed';
+      setEditError(msg);
+      onToast('error', msg);
     } finally {
       setBusy(false);
     }
@@ -489,8 +810,11 @@ export const AdminTeams: React.FC<{
         TeamName: t.teamName,
         ProjectTitle: t.projectTitle,
         Department: t.department,
-        Section: t.section,
+        AcademicYear: formatAcademicYearLabel(t.academicYear ?? semesterToAcademicYear(t.semester)),
+        Semester: t.semester ?? '',
+        SubjectCode: t.subjectCode ?? '',
         Subject: t.subject,
+        Section: t.section,
         Class: t.className,
         RoomNo: t.roomNo || 'Unassigned',
         StudentCode: m.studentCode,
@@ -499,6 +823,7 @@ export const AdminTeams: React.FC<{
         Email: m.email,
         Phone: m.phone,
         Attendance: m.present ? 'Present' : 'Absent',
+        Evaluations: `${t.evalCount}/2`,
         CertificateApproved: t.certificateApproved ? 'Yes' : 'No',
       })),
     );
@@ -560,7 +885,7 @@ export const AdminTeams: React.FC<{
               disabled={templateBusy}
               onClick={() => {
                 setTemplateBusy(true);
-                void downloadTeamImportTemplate()
+                void downloadTeamImportTemplate(academicConfig)
                   .catch(() => onToast('error', 'Failed to download Excel template.'))
                   .finally(() => setTemplateBusy(false));
               }}
@@ -645,13 +970,82 @@ export const AdminTeams: React.FC<{
             <select
               aria-label="Filter by department"
               value={deptFilter}
-              onChange={(e) => setDeptFilter(e.target.value)}
+              onChange={(e) => {
+                setDeptFilter(e.target.value);
+                setYearFilter('ALL');
+                setSemFilter('ALL');
+                setSubjectFilter('ALL');
+                setSectionFilter('ALL');
+              }}
               className={selectClass}
             >
               <option value="ALL">All Departments</option>
               {departments.map((d) => (
                 <option key={d} value={d}>
                   {d}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by academic year"
+              value={yearFilter}
+              onChange={(e) => {
+                setYearFilter(e.target.value);
+                setSemFilter('ALL');
+                setSubjectFilter('ALL');
+              }}
+              className={selectClass}
+            >
+              <option value="ALL">All Years</option>
+              {yearsOptions.map((y) => (
+                <option key={y} value={String(y)}>
+                  {formatAcademicYearLabel(y)}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by semester"
+              value={semFilter}
+              onChange={(e) => {
+                setSemFilter(e.target.value);
+                setSubjectFilter('ALL');
+                setSectionFilter('ALL');
+              }}
+              className={selectClass}
+            >
+              <option value="ALL">All Semesters</option>
+              {semesterOptions.map((s) => (
+                <option key={s} value={String(s)}>
+                  Sem {s}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by subject"
+              value={subjectFilter}
+              onChange={(e) => {
+                setSubjectFilter(e.target.value);
+                setSectionFilter('ALL');
+              }}
+              className={selectClass}
+            >
+              <option value="ALL">All Subjects</option>
+              {subjectOptions.map((s) => (
+                <option key={s.code} value={s.code}>
+                  {s.code} — {s.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by section"
+              value={sectionFilter}
+              onChange={(e) => setSectionFilter(e.target.value)}
+              className={selectClass}
+            >
+              <option value="ALL">All Sections</option>
+              {sectionOptions.map((sec) => (
+                <option key={sec} value={sec}>
+                  Sec {sec}
                 </option>
               ))}
             </select>
@@ -665,6 +1059,43 @@ export const AdminTeams: React.FC<{
               <option value="ASSIGNED">Room Assigned</option>
               <option value="UNASSIGNED">Unassigned Only</option>
             </select>
+            {assignedRoomOptions.length > 0 && (
+              <select
+                aria-label="Filter by room number"
+                value={roomNoFilter}
+                onChange={(e) => setRoomNoFilter(e.target.value)}
+                className={selectClass}
+              >
+                <option value="ALL">Any Room No</option>
+                {assignedRoomOptions.map((rm) => (
+                  <option key={rm} value={rm}>
+                    Room {rm}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label="Filter by attendance status"
+              value={attendanceFilter}
+              onChange={(e) => setAttendanceFilter(e.target.value as AttendanceFilter)}
+              className={selectClass}
+            >
+              <option value="ALL">All Attendance</option>
+              <option value="PRESENT">All Present</option>
+              <option value="PARTIAL">Partial</option>
+              <option value="ABSENT">None Present</option>
+            </select>
+            <select
+              aria-label="Filter by evaluation status"
+              value={evalFilter}
+              onChange={(e) => setEvalFilter(e.target.value as EvalFilter)}
+              className={selectClass}
+            >
+              <option value="ALL">All Evaluations</option>
+              <option value="COMPLETED">Fully Evaluated (2/2)</option>
+              <option value="PARTIAL">Partially Evaluated (1/2)</option>
+              <option value="PENDING">Pending (0/2)</option>
+            </select>
             <select
               aria-label="Filter by certificate status"
               value={certFilter}
@@ -674,6 +1105,17 @@ export const AdminTeams: React.FC<{
               <option value="ALL">All Certificates</option>
               <option value="RELEASED">Released</option>
               <option value="PENDING">Pending</option>
+            </select>
+            <select
+              aria-label="Group teams"
+              value={groupBy}
+              onChange={(e) => setGroupBy(e.target.value as GroupByMode)}
+              className={selectClass}
+            >
+              <option value="none">Group: None</option>
+              <option value="department">Group: Department</option>
+              <option value="semester">Group: Semester</option>
+              <option value="subject">Group: Subject</option>
             </select>
             <select
               aria-label="Sort teams"
@@ -738,13 +1180,22 @@ export const AdminTeams: React.FC<{
                       <p className="text-[var(--text-primary)] font-medium truncate" title={t.projectTitle}>
                         {t.projectTitle}
                       </p>
-                      <p className="text-sm text-[var(--text-muted)] truncate">{t.subject}</p>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="text-sm text-[var(--text-muted)] truncate">
+                          {t.subjectCode ? `${t.subjectCode} — ${t.subject}` : t.subject}
+                        </span>
+                        {t.academicConfigRequired && (
+                          <Badge variant="warning">Academic configuration required</Badge>
+                        )}
+                      </div>
                     </td>
                     <td className="px-5 py-4 whitespace-nowrap">
                       <p className="text-[var(--text-primary)]">
-                        {t.department} · Sec {t.section}
+                        {t.department}{t.semester ? ` · Sem ${t.semester}` : ''} · Sec {t.section}
                       </p>
-                      <p className="text-sm text-[var(--text-muted)]">{t.className}</p>
+                      <p className="text-sm text-[var(--text-muted)]">
+                        {t.className} · {t.evalCount}/2 eval
+                      </p>
                     </td>
                     <td className="px-5 py-4 font-mono text-sm whitespace-nowrap">
                       {t.roomNo ? (
@@ -914,6 +1365,7 @@ export const AdminTeams: React.FC<{
         open={addOpen}
         onClose={() => setAddOpen(false)}
         rooms={rooms}
+        academicConfig={academicConfig}
         busy={busy}
         onCreate={handleCreate}
       />
@@ -923,6 +1375,8 @@ export const AdminTeams: React.FC<{
         open={importOpen}
         onClose={() => setImportOpen(false)}
         existingTeams={teams}
+        rooms={rooms}
+        academicConfig={academicConfig}
         onImport={handleBulkImport}
       />
 
@@ -946,107 +1400,140 @@ export const AdminTeams: React.FC<{
       <Modal
         open={Boolean(editTeam)}
         onClose={requestCloseEdit}
-        title={`Edit ${editTeam?.teamName || 'Team'}`}
-        subtitle="Changes sync immediately to the student portal and member metadata."
-        maxWidth="max-w-xl"
+        title={editTeam ? `Edit Team — ${editTeam.teamCode}` : 'Edit Team'}
+        subtitle="Update team details, academic configuration, room placement, or project summary. Attendance, evaluations, and QR IDs are preserved."
+        maxWidth="max-w-3xl"
       >
         <form onSubmit={handleUpdate} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Field label="Team Name">
+          {editTeam?.academicConfigRequired && (
+            <Alert variant="warning">
+              Legacy academic configuration detected ({editTeam.department || 'Unset'}
+              {editTeam.semester ? ` · Sem ${editTeam.semester}` : ''}
+              {editTeam.subject ? ` · ${editTeam.subject}` : ''}). Select an active Department, Academic Year, Semester, and Subject to enable automatic room &amp; judge allocation.
+            </Alert>
+          )}
+
+          {editError && <Alert variant="error">{editError}</Alert>}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Field label="Team Name" required>
               <input
                 type="text"
                 required
                 minLength={2}
                 maxLength={120}
                 value={editForm.teamName}
-                onChange={(e) => setEditForm({ ...editForm, teamName: e.target.value })}
+                onChange={(e) => setEditForm((prev) => ({ ...prev, teamName: e.target.value }))}
                 className={inputClass}
               />
             </Field>
-            <Field label="Project Title">
+            <Field label="Project Title" required>
               <input
                 type="text"
                 required
                 minLength={2}
                 maxLength={200}
                 value={editForm.projectTitle}
-                onChange={(e) => setEditForm({ ...editForm, projectTitle: e.target.value })}
+                onChange={(e) => setEditForm((prev) => ({ ...prev, projectTitle: e.target.value }))}
                 className={inputClass}
               />
             </Field>
-            <Field label="Department">
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={40}
-                value={editForm.department}
-                onChange={(e) => setEditForm({ ...editForm, department: e.target.value })}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Section">
-              <input
-                type="text"
-                required
-                minLength={1}
-                maxLength={20}
-                value={editForm.section}
-                onChange={(e) => setEditForm({ ...editForm, section: e.target.value })}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Subject">
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={100}
-                value={editForm.subject}
-                onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
-                className={inputClass}
-              />
-            </Field>
-            <Field label="Class">
-              <input
-                type="text"
-                required
-                minLength={2}
-                maxLength={60}
-                value={editForm.className}
-                onChange={(e) => setEditForm({ ...editForm, className: e.target.value })}
-                className={inputClass}
-              />
-            </Field>
-          </div>
-          <Field label="Room No">
-            <select
-              value={editForm.roomNo}
-              onChange={(e) => setEditForm({ ...editForm, roomNo: e.target.value })}
-              className={inputClass}
-            >
-              <option value="">Unassigned</option>
-              {rooms.map((r) => (
-                <option key={r.id} value={r.roomNo}>
-                  {r.roomNo} ({r.building}, {r.floor})
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field label="Project Description" hint="Max 1,200 chars">
-            <textarea
-              rows={3}
-              maxLength={1200}
-              value={editForm.projectDescription}
-              onChange={(e) => setEditForm({ ...editForm, projectDescription: e.target.value })}
-              className={inputClass}
+
+            <AcademicSelectorFields
+              config={academicConfig}
+              value={editForm}
+              clearRoomOnCohortChange={false}
+              onChange={(nextAcademic) =>
+                setEditForm((prev) => ({
+                  ...prev,
+                  ...nextAcademic,
+                }))
+              }
             />
-          </Field>
+
+            <div className="sm:col-span-2">
+              <Field
+                label="Assigned Room"
+                hint="Only compatible rooms with available capacity can be selected."
+              >
+                <SearchableRoomSelect
+                  value={editForm.roomNo}
+                  onChange={(nextRoomNo) =>
+                    setEditForm((prev) => ({ ...prev, roomNo: nextRoomNo }))
+                  }
+                  rooms={rooms}
+                  excludeTeamId={editTeam?.id}
+                  cohort={{
+                    department: editForm.department,
+                    semester: editForm.semester,
+                    subjectCode: editForm.subjectCode,
+                    subject: editForm.subject,
+                  }}
+                />
+              </Field>
+            </div>
+
+            {editRoomConflict && (
+              <div className="sm:col-span-2">
+                <Alert variant="warning">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Room conflict: <strong>{editRoomConflict}</strong>. Choose a compatible room or clear room placement.
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setEditForm((prev) => ({ ...prev, roomNo: '' }))}
+                    >
+                      Clear Room to Unassigned
+                    </Button>
+                  </div>
+                </Alert>
+              </div>
+            )}
+
+            {editCohortChanged && (editTeam?.evalCount ?? 0) > 0 && (
+              <div className="sm:col-span-2 space-y-2">
+                <Alert variant="warning">
+                  {editTeam?.evalCount} evaluation submission(s) exist for this team. Changing its academic cohort keeps submitted marks, attendance, and QR codes intact, but updates its ranking cohort.
+                </Alert>
+                <label className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={confirmEvalRevalidation}
+                    onChange={(e) => setConfirmEvalRevalidation(e.target.checked)}
+                    className="accent-[var(--accent)]"
+                  />
+                  <span>I confirm this academic change (preserve submitted evaluations &amp; QR records).</span>
+                </label>
+              </div>
+            )}
+
+            <div className="sm:col-span-2">
+              <Field label="Project Summary" hint="Optional · max 1,200 chars">
+                <textarea
+                  rows={3}
+                  maxLength={1200}
+                  value={editForm.projectDescription}
+                  onChange={(e) =>
+                    setEditForm((prev) => ({ ...prev, projectDescription: e.target.value }))
+                  }
+                  className={`${inputClass} min-h-[88px] resize-y`}
+                />
+              </Field>
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border-subtle)]">
             <Button variant="secondary" onClick={requestCloseEdit} disabled={busy}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={busy} disabled={!isEditDirty}>
+            <Button
+              type="submit"
+              variant="primary"
+              loading={busy}
+              disabled={!isEditDirty || Boolean(editRoomConflict)}
+            >
               {busy ? 'Saving...' : 'Save Changes'}
             </Button>
           </div>

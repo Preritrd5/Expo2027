@@ -11,11 +11,17 @@ import {
 } from 'lucide-react';
 import {
   downloadTeamImportTemplate,
+  exportTeamImportErrorReport,
   formatIssuesForDisplay,
   parseTeamsExcel,
   type ExcelParseStage,
   type ParsedWorkbookResult,
 } from '../../../lib/excelUtils.ts';
+import {
+  buildAcademicGroupKey,
+  createDefaultAcademicConfig,
+  type AcademicConfigState,
+} from '../../../shared/academicConfig.ts';
 import {
   MAX_TEAM_SIZE,
   TEAM_IMPORT_FILE_NAME,
@@ -25,10 +31,11 @@ import {
   normalizeEmail,
   normalizeSrn,
   type ExistingImportContext,
+  type ExistingRoomConstraint,
 } from '../../../shared/teamImportSchema.ts';
 import { Alert, Badge, Button, Modal } from '../../ui/Primitives.tsx';
 import { BatchProgressPanel, FileSpreadsheetLoader } from '../../ui/loaders/index.ts';
-import type { AdminTeam } from './adminUtils.ts';
+import type { AdminRoom, AdminTeam } from './adminUtils.ts';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -54,8 +61,10 @@ export const ExcelImportModal: React.FC<{
   open: boolean;
   onClose: () => void;
   existingTeams: AdminTeam[];
+  rooms?: AdminRoom[];
+  academicConfig?: AcademicConfigState;
   onImport: (rows: ParsedWorkbookResult['rawRows']) => Promise<BulkImportSubmitResult>;
-}> = ({ open, onClose, existingTeams, onImport }) => {
+}> = ({ open, onClose, existingTeams, rooms = [], academicConfig, onImport }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [rawRows, setRawRows] = useState<ParsedWorkbookResult['rawRows']>([]);
@@ -63,26 +72,78 @@ export const ExcelImportModal: React.FC<{
   const [parsing, setParsing] = useState(false);
   const [parseStage, setParseStage] = useState<ExcelParseStage>('reading');
   const [templateBusy, setTemplateBusy] = useState(false);
+  const [errorReportBusy, setErrorReportBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [expandedTeamIds, setExpandedTeamIds] = useState<Set<string>>(() => new Set());
   const [importResult, setImportResult] = useState<BulkImportSubmitResult | null>(null);
 
+  const effectiveAcademicConfig = useMemo(
+    () => academicConfig ?? createDefaultAcademicConfig(),
+    [academicConfig],
+  );
+
   const existingCtx = useMemo<ExistingImportContext>(() => {
     const existingTeamIds = new Set<string>();
     const existingEmails = new Set<string>();
     const existingSrns = new Set<string>();
+    const existingParticipations = new Set<string>();
+    const existingEmailToSrn = new Map<string, string>();
+    const existingSrnToEmail = new Map<string, string>();
+
     for (const t of existingTeams) {
       if (t.teamCode) existingTeamIds.add(t.teamCode.toUpperCase());
       if (t.externalTeamId) existingTeamIds.add(t.externalTeamId.toUpperCase());
+      const groupKey =
+        buildAcademicGroupKey(t.department, t.semester, t.subjectCode || t.subject) ||
+        `${t.department.toUpperCase()}::${t.semester ?? 0}::${(t.subjectCode || t.subject).toUpperCase()}`;
       for (const m of t.members) {
-        existingEmails.add(normalizeEmail(m.email));
-        existingSrns.add(normalizeSrn(m.studentCode));
+        const em = normalizeEmail(m.email);
+        const srn = normalizeSrn(m.studentCode);
+        existingEmails.add(em);
+        existingSrns.add(srn);
+        existingParticipations.add(`email:${em}::${groupKey}`);
+        existingParticipations.add(`srn:${srn}::${groupKey}`);
+        if (em && srn) {
+          if (!existingEmailToSrn.has(em)) existingEmailToSrn.set(em, srn);
+          if (!existingSrnToEmail.has(srn)) existingSrnToEmail.set(srn, em);
+        }
       }
     }
-    return { existingTeamIds, existingEmails, existingSrns };
-  }, [existingTeams]);
+
+    const existingRooms = new Map<string, ExistingRoomConstraint>();
+    for (const r of rooms) {
+      const rNo = r.roomNo.trim().toUpperCase();
+      const groupKeys = new Set(
+        (r.teams ?? [])
+          .map((rt) =>
+            buildAcademicGroupKey(rt.department, rt.semester, rt.subjectCode || rt.subject),
+          )
+          .filter(Boolean),
+      );
+      existingRooms.set(rNo, {
+        roomNo: rNo,
+        capacity: r.capacity,
+        occupied: r.assignedCount ?? (r.teams?.length ?? 0),
+        academicGroupKey:
+          groupKeys.size === 1 ? Array.from(groupKeys)[0] : groupKeys.size > 1 ? '__MIXED__' : null,
+        groupLabel:
+          groupKeys.size === 1 ? Array.from(groupKeys)[0].replace(/::/g, ' Sem ') : 'Mixed Cohort',
+      });
+    }
+
+    return {
+      existingTeamIds,
+      existingEmails,
+      existingSrns,
+      existingParticipations,
+      existingEmailToSrn,
+      existingSrnToEmail,
+      academicConfig: effectiveAcademicConfig,
+      existingRooms,
+    };
+  }, [existingTeams, rooms, effectiveAcademicConfig]);
 
   const analysis = useMemo(() => {
     if (rawRows.length === 0) return null;
@@ -214,7 +275,7 @@ export const ExcelImportModal: React.FC<{
             disabled={templateBusy || submitting}
             onClick={() => {
               setTemplateBusy(true);
-              void downloadTeamImportTemplate()
+              void downloadTeamImportTemplate(effectiveAcademicConfig)
                 .catch(() => setFatalError('Failed to generate Excel template.'))
                 .finally(() => setTemplateBusy(false));
             }}
@@ -406,6 +467,46 @@ export const ExcelImportModal: React.FC<{
                   ))}
                 </div>
 
+                {/* Academic Distributions */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] p-3 space-y-1.5">
+                    <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Department Distribution
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(analysis.departmentDistribution).map(([k, v]) => (
+                        <Badge key={k} variant="neutral" className="font-mono">
+                          {k}: {v}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] p-3 space-y-1.5">
+                    <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Semester Distribution
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(analysis.semesterDistribution).map(([k, v]) => (
+                        <Badge key={k} variant="neutral" className="font-mono">
+                          {k}: {v}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] p-3 space-y-1.5">
+                    <p className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
+                      Subject Distribution
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {Object.entries(analysis.subjectDistribution).map(([k, v]) => (
+                        <Badge key={k} variant="accent" className="font-mono">
+                          {k}: {v}
+                        </Badge>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
                 {/* Row-Level Validation Errors */}
                 {sortedIssues.length > 0 && (
                   <div className="rounded-[var(--radius-md)] bg-[var(--status-danger-bg)] border border-[var(--status-danger-border)] p-4 space-y-2.5">
@@ -414,11 +515,26 @@ export const ExcelImportModal: React.FC<{
                         <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                         {sortedIssues.length} validation error(s) — fix the spreadsheet and re-upload before importing
                       </span>
-                      {analysis.duplicateParticipantsCount > 0 && (
-                        <Badge variant="danger" className="font-mono">
-                          {analysis.duplicateParticipantsCount} Duplicate(s)
-                        </Badge>
-                      )}
+                      <div className="flex items-center gap-2">
+                        {analysis.duplicateParticipantsCount > 0 && (
+                          <Badge variant="danger" className="font-mono">
+                            {analysis.duplicateParticipantsCount} Duplicate(s)
+                          </Badge>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={errorReportBusy}
+                          onClick={() => {
+                            setErrorReportBusy(true);
+                            void exportTeamImportErrorReport(sortedIssues).finally(() =>
+                              setErrorReportBusy(false),
+                            );
+                          }}
+                        >
+                          Download Error Report
+                        </Button>
+                      </div>
                     </div>
                     <ul className="max-h-44 overflow-y-auto divide-y divide-[var(--status-danger-border)] text-sm">
                       {sortedIssues.map((issue, idx) => (

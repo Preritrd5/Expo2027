@@ -35,6 +35,8 @@ export interface JudgeDraft {
   organization: string;
   department?: string;
   expertise: string;
+  subjectExpertise?: string[];
+  eligibleSemesters?: number[];
   assignedRooms?: string[];
   assignedTeamIds?: string[];
 }
@@ -213,6 +215,29 @@ export async function createJudgesAtomic(
       for (const d of drafts) {
         const email = normalizeEmail(d.email);
         const expertise = normalizeText(d.expertise) || 'Project Evaluation';
+        const knownSubjCodes = new Set(
+          (db.academicConfig?.subjects ?? []).map((s) => s.code.toUpperCase()),
+        );
+        const cleanSubjectExpertise = Array.from(
+          new Set(
+            (d.subjectExpertise && d.subjectExpertise.length > 0
+              ? d.subjectExpertise
+              : expertise
+                  .split(/[,;/|]+/)
+                  .map((t) => t.trim().toUpperCase())
+                  .filter((t) => knownSubjCodes.has(t))
+            )
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean),
+          ),
+        );
+        const cleanSemesters = Array.from(
+          new Set(
+            (d.eligibleSemesters ?? [])
+              .map((n) => Math.trunc(Number(n)))
+              .filter((n) => Number.isInteger(n) && n >= 1 && n <= 10),
+          ),
+        ).sort((a, b) => a - b);
         const existingUser = db.users.find(
           (u) =>
             !u.isDemo &&
@@ -234,6 +259,8 @@ export async function createJudgesAtomic(
           department: normalizeText(d.department ?? ''),
           expertise,
           specialization: expertise,
+          subjectExpertise: cleanSubjectExpertise,
+          eligibleSemesters: cleanSemesters,
           assignedRooms: normalizeAssignedRooms(d.assignedRooms ?? [], db.rooms),
           assignedTeamIds: d.assignedTeamIds ?? [],
           isActive: true,
@@ -261,6 +288,8 @@ export function importedJudgesToDrafts(items: ImportedJudge[]): JudgeDraft[] {
     organization: j.organization,
     department: j.department,
     expertise: j.expertise,
+    subjectExpertise: j.subjectExpertise,
+    eligibleSemesters: j.eligibleSemesters,
   }));
 }
 

@@ -12,6 +12,7 @@ import type {
 
 export type AdminTab =
   | 'overview'
+  | 'academic'
   | 'teams'
   | 'rooms'
   | 'attendance'
@@ -42,6 +43,15 @@ export interface AdminRoom extends Room {
   assignedCount: number;
   remainingSlots?: number;
   occupancyPct?: number;
+  department?: string | null;
+  semester?: number | null;
+  subjectCode?: string | null;
+  subject?: string | null;
+  isMixedExisting?: boolean;
+  coverageStatus?: 'FULLY_COVERED' | 'PARTIAL_COVERAGE' | 'UNASSIGNED' | 'EMPTY_ROOM' | 'CONFLICT';
+  expectedEvaluations?: number;
+  submittedEvaluations?: number;
+  evalProgressPct?: number;
   assignedJudges?: Array<{ id: string; fullName: string; email: string; organization?: string }>;
   assignedVolunteers?: Array<{ id: string; fullName: string; email: string }>;
   teams: Team[];
@@ -124,9 +134,13 @@ export interface EvalRow {
   teamName: string;
   projectTitle: string;
   department: string;
+  academicYear?: number;
   semester?: number;
   section: string;
+  subjectCode?: string;
   subject?: string;
+  rankingGroupKey?: string;
+  rankingGroupLabel?: string;
   roomNo: string;
   evalCount: number;
   expectedJudges?: number;
@@ -157,6 +171,12 @@ export interface AdminEvaluationSubmission {
   teamName: string;
   projectTitle: string;
   department: string;
+  academicYear?: number;
+  semester?: number;
+  section?: string;
+  subjectCode?: string;
+  subject?: string;
+  weightedUsed?: boolean;
   roomNo: string;
   judgeId: string;
   judgeName: string;
@@ -197,6 +217,9 @@ export interface AdminRoomCoverageItem {
   floor: string;
   capacity: number;
   department?: string;
+  semester?: number;
+  subjectCode?: string;
+  subject?: string;
   teamsCount: number;
   judgesCount: number;
   coverageStatus?:
@@ -206,7 +229,16 @@ export interface AdminRoomCoverageItem {
     | 'EMPTY_ROOM'
     | 'CONFLICT';
   coverageLabel?: string;
-  teams: Array<{ id: string; teamCode: string; teamName: string; projectTitle: string }>;
+  teams: Array<{
+    id: string;
+    teamCode: string;
+    teamName: string;
+    projectTitle: string;
+    department?: string;
+    semester?: number;
+    subjectCode?: string;
+    subject?: string;
+  }>;
   assignedJudges: Array<{
     id: string;
     fullName: string;
@@ -270,9 +302,18 @@ export function getAccountStatusDisplay(
 
 export interface OverviewPayload {
   config: ExpoConfig;
+  filterOptions?: {
+    departments: string[];
+    academicYears: number[];
+    semesters: number[];
+    subjects: string[];
+    sections: string[];
+  };
   stats: {
     totalTeams: number;
     totalStudents: number;
+    uniqueStudents?: number;
+    multiSubjectStudents?: number;
     presentStudents: number;
     absentStudents: number;
     totalRooms: number;
@@ -294,6 +335,20 @@ export interface OverviewPayload {
     certificatesApproved: number;
   };
   departments: Array<{ department: string; teams: number; students: number; present: number }>;
+  semestersBreakdown?: Array<{
+    semester: number;
+    academicYear: number;
+    teams: number;
+    students: number;
+    present: number;
+  }>;
+  subjectsBreakdown?: Array<{
+    subjectCode: string;
+    subject: string;
+    teams: number;
+    students: number;
+    present: number;
+  }>;
   roomStats: Array<{ roomNo: string; assigned: number; capacity: number }>;
 }
 
@@ -431,45 +486,79 @@ export function attachOfficialRanks(rows: EvalRow[]): RankedEvalRow[] {
   const isRankEligible = (r: EvalRow) =>
     r.evalCount > 0 && (r.status === undefined || r.status === 'COMPLETED');
 
-  const sorted = [...rows].sort((a, b) => {
-    const aElig = isRankEligible(a);
-    const bElig = isRankEligible(b);
-    if (bElig && !aElig) return 1;
-    if (aElig && !bElig) return -1;
-    if (!aElig && !bElig) {
-      return b.evalCount - a.evalCount || a.teamCode.localeCompare(b.teamCode);
-    }
-    const scoreA = a.finalScore ?? a.avgScore;
-    const scoreB = b.finalScore ?? b.avgScore;
-    const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? (scoreA / a.maxTotal) * 100 : 0);
-    const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? (scoreB / b.maxTotal) * 100 : 0);
-    if (Math.abs(pctB - pctA) > 0.0001) return pctB - pctA;
-    if (Math.abs(scoreB - scoreA) > 0.0001) return scoreB - scoreA;
-    if (b.evalCount !== a.evalCount) return b.evalCount - a.evalCount;
-    return a.teamCode.localeCompare(b.teamCode);
-  });
+  const cohortKeyOf = (r: EvalRow) => {
+    if (r.rankingGroupKey) return r.rankingGroupKey;
+    const dept = (r.department || 'GENERAL').trim().toUpperCase();
+    const sem = typeof r.semester === 'number' && r.semester > 0 ? `S${r.semester}` : 'S0';
+    const subj = (r.subjectCode || r.subject || 'GENERAL').trim().toUpperCase();
+    return `${dept}::${sem}::${subj}`;
+  };
 
-  let position = 0;
-  let lastScoreKey: string | null = null;
-  let lastRank = 0;
+  const rankByTeamId = new Map<string, number | null>();
+  const cohorts = new Map<string, EvalRow[]>();
 
-  return sorted.map((row) => {
+  for (const row of rows) {
     if (!isRankEligible(row)) {
-      return { ...row, officialRank: null };
+      rankByTeamId.set(row.teamId, null);
+      continue;
     }
-    position += 1;
-    const scoreVal = row.finalScore ?? row.avgScore;
-    const pct =
-      row.avgPercentage ??
-      (row.maxTotal > 0 ? Math.round((scoreVal / row.maxTotal) * 10000) / 100 : 0);
-    const scoreKey = `${pct.toFixed(2)}:${scoreVal.toFixed(4)}`;
-    if (lastScoreKey === scoreKey) {
-      return { ...row, officialRank: lastRank };
+    const key = cohortKeyOf(row);
+    const list = cohorts.get(key) ?? [];
+    list.push(row);
+    cohorts.set(key, list);
+  }
+
+  for (const groupRows of cohorts.values()) {
+    groupRows.sort((a, b) => {
+      const scoreA = a.finalScore ?? a.avgScore;
+      const scoreB = b.finalScore ?? b.avgScore;
+      const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? (scoreA / a.maxTotal) * 100 : 0);
+      const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? (scoreB / b.maxTotal) * 100 : 0);
+      if (Math.abs(pctB - pctA) > 0.0001) return pctB - pctA;
+      if (Math.abs(scoreB - scoreA) > 0.0001) return scoreB - scoreA;
+      if (b.evalCount !== a.evalCount) return b.evalCount - a.evalCount;
+      return a.teamCode.localeCompare(b.teamCode);
+    });
+
+    let position = 0;
+    let lastScoreKey: string | null = null;
+    let lastRank = 0;
+    for (const row of groupRows) {
+      position += 1;
+      const scoreVal = row.finalScore ?? row.avgScore;
+      const pct =
+        row.avgPercentage ??
+        (row.maxTotal > 0 ? Math.round((scoreVal / row.maxTotal) * 10000) / 100 : 0);
+      const scoreKey = `${pct.toFixed(2)}:${scoreVal.toFixed(4)}`;
+      if (lastScoreKey === scoreKey) {
+        rankByTeamId.set(row.teamId, lastRank);
+      } else {
+        lastScoreKey = scoreKey;
+        lastRank = position;
+        rankByTeamId.set(row.teamId, lastRank);
+      }
     }
-    lastScoreKey = scoreKey;
-    lastRank = position;
-    return { ...row, officialRank: lastRank };
-  });
+  }
+
+  return [...rows]
+    .sort((a, b) => {
+      const rA = rankByTeamId.get(a.teamId) ?? null;
+      const rB = rankByTeamId.get(b.teamId) ?? null;
+      if (rA !== null && rB !== null) {
+        if (rA !== rB) return rA - rB;
+        const pctA = a.avgPercentage ?? (a.maxTotal > 0 ? ((a.finalScore ?? a.avgScore) / a.maxTotal) * 100 : 0);
+        const pctB = b.avgPercentage ?? (b.maxTotal > 0 ? ((b.finalScore ?? b.avgScore) / b.maxTotal) * 100 : 0);
+        if (Math.abs(pctB - pctA) > 0.0001) return pctB - pctA;
+        return a.teamCode.localeCompare(b.teamCode);
+      }
+      if (rA !== null) return -1;
+      if (rB !== null) return 1;
+      return b.evalCount - a.evalCount || a.teamCode.localeCompare(b.teamCode);
+    })
+    .map((row) => ({
+      ...row,
+      officialRank: rankByTeamId.get(row.teamId) ?? null,
+    }));
 }
 
 export interface TeamDraftValidation {
@@ -485,8 +574,11 @@ export function validateAdminTeamDraft(
     projectTitle: string;
     projectDescription: string;
     department: string;
+    academicYear?: number;
+    semester?: number;
     section: string;
     subject: string;
+    subjectCode?: string;
     className: string;
   },
   members: MemberDraft[],
@@ -496,6 +588,7 @@ export function validateAdminTeamDraft(
   const cleanDept = team.department.trim();
   const cleanSec = team.section.trim();
   const cleanSubj = team.subject.trim();
+  const cleanSubjCode = (team.subjectCode ?? '').trim();
   const cleanCls = team.className.trim();
 
   let step1Error: string | undefined;
@@ -504,13 +597,21 @@ export function validateAdminTeamDraft(
   } else if (cleanTitle.length < 2 || cleanTitle.length > 200) {
     step1Error = 'Project title must be between 2 and 200 characters.';
   } else if (cleanDept.length < 2 || cleanDept.length > 40) {
-    step1Error = 'Department must be between 2 and 40 characters.';
+    step1Error = 'Select a valid Department.';
+  } else if (team.academicYear !== undefined && (!Number.isInteger(team.academicYear) || team.academicYear <= 0)) {
+    step1Error = 'Select an Academic Year for the selected department.';
+  } else if (team.semester !== undefined && (!Number.isInteger(team.semester) || team.semester <= 0)) {
+    step1Error = 'Select a Semester for the selected academic year.';
+  } else if (
+    (team.subjectCode !== undefined && cleanSubjCode.length < 2) ||
+    cleanSubj.length < 2 ||
+    cleanSubj.length > 100
+  ) {
+    step1Error = 'Select a Subject matching the chosen department and semester.';
   } else if (cleanSec.length < 1 || cleanSec.length > 20) {
-    step1Error = 'Section is required (max 20 characters).';
-  } else if (cleanSubj.length < 2 || cleanSubj.length > 100) {
-    step1Error = 'Subject must be between 2 and 100 characters.';
+    step1Error = 'Section is required (e.g. A, B, C).';
   } else if (cleanCls.length < 2 || cleanCls.length > 60) {
-    step1Error = 'Class must be between 2 and 60 characters.';
+    step1Error = 'Class could not be generated; verify department, semester, and section.';
   } else if (team.projectDescription.trim().length > 1200) {
     step1Error = 'Project description must be 1,200 characters or fewer.';
   }

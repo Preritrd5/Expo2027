@@ -1,7 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getPool } from './db.ts';
+import {
+  normalizeAcademicConfig,
+  resolveAcademicSelection,
+  semesterToAcademicYear,
+} from '../src/shared/academicConfig.ts';
 import { normalizeAssignedRooms, resolveCanonicalRoomNo } from '../src/shared/evaluationUtils.ts';
 import type {
+  AcademicConfigState,
   ActivationToken,
   Evaluation,
   EvaluationConfig,
@@ -92,11 +98,60 @@ export function ensureDbShape(db: ExpoDatabase): ExpoDatabase {
       j.isActive = true;
     }
     j.assignedRooms = normalizeAssignedRooms(j.assignedRooms ?? [], db.rooms);
+    if (!Array.isArray(j.subjectExpertise)) {
+      j.subjectExpertise = [];
+    }
+    if (!Array.isArray(j.eligibleSemesters)) {
+      j.eligibleSemesters = [];
+    }
   }
 
+  db.academicConfig = normalizeAcademicConfig(db.academicConfig);
+  if (!db.subjectCriteria || typeof db.subjectCriteria !== 'object') {
+    db.subjectCriteria = {};
+  }
+
+  const teamById = new Map<string, Team>();
   for (const t of db.teams) {
     if (t.roomNo) {
       t.roomNo = resolveCanonicalRoomNo(t.roomNo, db.rooms);
+    }
+    if (t.academicYear === undefined && typeof t.semester === 'number') {
+      t.academicYear = semesterToAcademicYear(t.semester) ?? undefined;
+    }
+    if (t.academicConfigRequired === undefined || (!t.subjectCode && t.academicConfigRequired !== true)) {
+      const resolved = resolveAcademicSelection(db.academicConfig, {
+        department: t.department,
+        academicYear: t.academicYear,
+        semester: t.semester,
+        subject: t.subject,
+        subjectCode: t.subjectCode,
+        requireActive: false,
+      });
+      if (resolved.valid) {
+        t.academicYear = resolved.academicYear;
+        t.subjectCode = resolved.subjectCode;
+        t.academicOfferingId = resolved.offering?.id;
+        t.academicConfigRequired = false;
+      } else {
+        t.academicConfigRequired = true;
+      }
+    }
+    teamById.set(t.id, t);
+  }
+
+  for (const m of db.members) {
+    const parentTeam = teamById.get(m.teamId);
+    if (parentTeam) {
+      if (m.semester === undefined && typeof parentTeam.semester === 'number') {
+        m.semester = parentTeam.semester;
+      }
+      if (m.academicYear === undefined && typeof parentTeam.academicYear === 'number') {
+        m.academicYear = parentTeam.academicYear;
+      }
+      if (!m.subjectCode && parentTeam.subjectCode) {
+        m.subjectCode = parentTeam.subjectCode;
+      }
     }
   }
 
@@ -268,9 +323,15 @@ interface PgSnapshotPayload {
   volunteers: PgRow[];
   judges: PgRow[];
   criteria: PgRow[];
+  subject_criteria: PgRow[];
   evaluations: PgRow[];
   activation_tokens: PgRow[];
   verification_challenges: PgRow[];
+  academic_departments?: PgRow[];
+  academic_subjects?: PgRow[];
+  academic_offerings?: PgRow[];
+  has_academic_tables?: boolean;
+  has_subj_criteria_table?: boolean;
 }
 
 async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
@@ -281,6 +342,7 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
 
   try {
     // Single round-trip JSON snapshot avoids 11x serial network latency against remote Supabase.
+    // Extended hierarchy tables are checked via to_regclass booleans first so pre-migration schemas never hit 42P01 at parse time.
     const snapshotRes = await client.query<{ snapshot: PgSnapshotPayload }>(
       `SELECT json_build_object(
         'settings', (
@@ -300,7 +362,9 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
         'criteria', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.evaluation_criteria ORDER BY sort_order ASC) t), '[]'::json),
         'evaluations', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.evaluations ORDER BY updated_at DESC) t), '[]'::json),
         'activation_tokens', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.activation_tokens ORDER BY created_at ASC) t), '[]'::json),
-        'verification_challenges', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.verification_challenges ORDER BY created_at ASC) t), '[]'::json)
+        'verification_challenges', COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.verification_challenges ORDER BY created_at ASC) t), '[]'::json),
+        'has_academic_tables', (to_regclass('public.academic_departments') IS NOT NULL AND to_regclass('public.academic_subjects') IS NOT NULL AND to_regclass('public.academic_offerings') IS NOT NULL),
+        'has_subj_criteria_table', (to_regclass('public.subject_evaluation_criteria') IS NOT NULL)
       ) AS snapshot`,
       ['default'],
     );
@@ -313,6 +377,29 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
       const seeded = ensureDbShape(createSeedDatabase());
       await persistDatabaseToPostgres(seeded);
       return seeded;
+    }
+
+    if (snapshot.has_academic_tables) {
+      const acRes = await client.query<{
+        academic_departments: PgRow[];
+        academic_subjects: PgRow[];
+        academic_offerings: PgRow[];
+      }>(
+        `SELECT
+           COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.academic_departments ORDER BY code ASC) t), '[]'::json) AS academic_departments,
+           COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.academic_subjects ORDER BY code ASC) t), '[]'::json) AS academic_subjects,
+           COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.academic_offerings ORDER BY department_code ASC, semester ASC, subject_code ASC) t), '[]'::json) AS academic_offerings`,
+      );
+      snapshot.academic_departments = acRes.rows[0]?.academic_departments ?? [];
+      snapshot.academic_subjects = acRes.rows[0]?.academic_subjects ?? [];
+      snapshot.academic_offerings = acRes.rows[0]?.academic_offerings ?? [];
+    }
+
+    if (snapshot.has_subj_criteria_table) {
+      const scRes = await client.query<{ subject_criteria: PgRow[] }>(
+        `SELECT COALESCE((SELECT json_agg(t) FROM (SELECT * FROM public.subject_evaluation_criteria ORDER BY subject_code ASC, sort_order ASC) t), '[]'::json) AS subject_criteria`,
+      );
+      snapshot.subject_criteria = scRes.rows[0]?.subject_criteria ?? [];
     }
   } finally {
     if (!released) {
@@ -374,9 +461,14 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     projectTitle: r.project_title,
     projectDescription: r.project_description ?? '',
     department: r.department,
+    academicYear: typeof r.academic_year === 'number' ? r.academic_year : undefined,
     semester: typeof r.semester === 'number' ? r.semester : undefined,
     section: r.section,
     subject: r.subject,
+    subjectCode: r.subject_code ?? undefined,
+    academicOfferingId: r.academic_offering_id ?? undefined,
+    academicConfigRequired:
+      typeof r.academic_config_required === 'boolean' ? r.academic_config_required : undefined,
     className: r.class_name,
     roomNo: r.room_no ?? '',
     leaderId: r.leader_id ?? '',
@@ -398,8 +490,11 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     email: r.email,
     phone: r.phone ?? '',
     department: r.department,
+    academicYear: typeof r.academic_year === 'number' ? r.academic_year : undefined,
+    semester: typeof r.semester === 'number' ? r.semester : undefined,
     section: r.section,
     subject: r.subject,
+    subjectCode: r.subject_code ?? undefined,
     className: r.class_name,
     isLeader: Boolean(r.is_leader),
     qrToken: r.qr_token,
@@ -416,6 +511,7 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     email: r.email,
     phone: r.phone ?? '',
     department: r.department,
+    academicYear: typeof r.academic_year === 'number' ? r.academic_year : undefined,
     semester: typeof r.semester === 'number' ? r.semester : undefined,
     section: r.section,
     className: r.class_name,
@@ -435,6 +531,10 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     department: r.department ?? undefined,
     expertise: r.expertise ?? undefined,
     specialization: r.specialization,
+    subjectExpertise: Array.isArray(r.subject_expertise) ? r.subject_expertise : [],
+    eligibleSemesters: Array.isArray(r.eligible_semesters)
+      ? r.eligible_semesters.map((s: unknown) => Number(s)).filter((n: number) => Number.isInteger(n))
+      : [],
     assignedRooms: Array.isArray(r.assigned_rooms) ? r.assigned_rooms : [],
     assignedTeamIds: Array.isArray(r.assigned_team_ids) ? r.assigned_team_ids : [],
     isActive: r.is_active !== false,
@@ -448,15 +548,36 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     name: r.name,
     description: r.description,
     maxMarks: Number(r.max_marks),
+    weightage: r.weightage !== undefined && r.weightage !== null ? Number(r.weightage) : 1,
     sortOrder: Number(r.sort_order),
     isActive: r.is_active !== false,
     configVersion: Number(r.config_version || 1),
   }));
 
+  const subjectCriteria: Record<string, EvaluationCriterion[]> = {};
+  for (const r of snapshot.subject_criteria ?? []) {
+    const subj = String(r.subject_code ?? '').trim().toUpperCase();
+    if (!subj) continue;
+    const item: EvaluationCriterion = {
+      id: r.id,
+      subjectCode: subj,
+      name: r.name,
+      description: r.description ?? '',
+      maxMarks: Number(r.max_marks),
+      weightage: r.weightage !== undefined && r.weightage !== null ? Number(r.weightage) : 1,
+      sortOrder: Number(r.sort_order),
+      isActive: r.is_active !== false,
+      configVersion: Number(r.config_version || 1),
+    };
+    if (!subjectCriteria[subj]) subjectCriteria[subj] = [];
+    subjectCriteria[subj].push(item);
+  }
+
   const evaluations: Evaluation[] = evaluationsRes.rows.map((r) => ({
     id: r.id,
     teamId: r.team_id,
     judgeId: r.judge_id,
+    subjectCode: r.subject_code ?? undefined,
     evaluationRound: r.evaluation_round ?? 'Final Evaluation Round',
     criteriaVersion: Number(r.criteria_version || 1),
     criteriaSnapshot: Array.isArray(r.criteria_snapshot) ? r.criteria_snapshot : undefined,
@@ -470,6 +591,7 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
         : Number(r.max_total) > 0
           ? Number(((Number(r.total_score) / Number(r.max_total)) * 100).toFixed(2))
           : 0,
+    weightedUsed: Boolean(r.weighted_used),
     comments: r.comments ?? '',
     suggestions: r.suggestions ?? '',
     createdAt: toIso(r.created_at ?? r.updated_at),
@@ -513,8 +635,39 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     createdAt: toIso(r.created_at),
   }));
 
+  const academicConfig: AcademicConfigState | undefined =
+    (snapshot.academic_departments?.length ?? 0) > 0
+      ? normalizeAcademicConfig({
+          departments: (snapshot.academic_departments ?? []).map((d) => ({
+            code: d.code,
+            name: d.name,
+            isActive: d.is_active !== false,
+            createdAt: toOptIso(d.created_at),
+            updatedAt: toOptIso(d.updated_at),
+          })),
+          subjects: (snapshot.academic_subjects ?? []).map((s) => ({
+            code: s.code,
+            name: s.name,
+            isActive: s.is_active !== false,
+            createdAt: toOptIso(s.created_at),
+            updatedAt: toOptIso(s.updated_at),
+          })),
+          offerings: (snapshot.academic_offerings ?? []).map((o) => ({
+            id: o.id,
+            departmentCode: o.department_code,
+            academicYear: Number(o.academic_year),
+            semester: Number(o.semester),
+            subjectCode: o.subject_code,
+            isActive: o.is_active !== false,
+            createdAt: toOptIso(o.created_at),
+            updatedAt: toOptIso(o.updated_at),
+          })),
+        })
+      : undefined;
+
   return ensureDbShape({
     config: settings.config,
+    academicConfig,
     users,
     volunteers,
     accountClaims: [],
@@ -525,6 +678,7 @@ async function fetchDatabaseFromPostgres(): Promise<ExpoDatabase> {
     rooms,
     judges,
     criteria,
+    subjectCriteria,
     evaluations,
     certificateSettings: settings.certificate_settings,
     meta: {
@@ -692,60 +846,215 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
       );
     }
 
-    if (db.teams.length > 0) {
+    const schemaCheckRes = await client.query<{
+      has_academic_tables: boolean;
+      has_team_academic_cols: boolean;
+      has_subj_criteria_table: boolean;
+    }>(
+      `SELECT
+         (to_regclass('public.academic_offerings') IS NOT NULL) AS has_academic_tables,
+         EXISTS (
+           SELECT 1 FROM information_schema.columns
+           WHERE table_schema = 'public' AND table_name = 'teams' AND column_name = 'academic_offering_id'
+         ) AS has_team_academic_cols,
+         (to_regclass('public.subject_evaluation_criteria') IS NOT NULL) AS has_subj_criteria_table`,
+    );
+    const hasAcademicTables = Boolean(schemaCheckRes.rows[0]?.has_academic_tables);
+    const hasTeamAcademicCols = Boolean(schemaCheckRes.rows[0]?.has_team_academic_cols);
+    const hasSubjCriteriaTable = Boolean(schemaCheckRes.rows[0]?.has_subj_criteria_table);
+
+    if (hasAcademicTables && db.academicConfig) {
+      const depts = db.academicConfig.departments;
+      const subjs = db.academicConfig.subjects;
+      const offs = db.academicConfig.offerings;
+      const offIds = offs.map((o) => o.id);
       await client.query(
-        `INSERT INTO public.teams (
-           id, team_code, external_team_id, team_name, project_title, project_description,
-           department, semester, section, subject, class_name, room_no, leader_id, qr_token,
-           certificate_approved, certificate_approved_at, student_access_disabled, is_active, is_sample_data, created_at
-         )
-         SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-           $7::text[], $8::integer[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
-           $15::boolean[], $16::timestamptz[], $17::boolean[], $18::boolean[], $19::boolean[], $20::timestamptz[]
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           team_code = EXCLUDED.team_code,
-           external_team_id = EXCLUDED.external_team_id,
-           team_name = EXCLUDED.team_name,
-           project_title = EXCLUDED.project_title,
-           project_description = EXCLUDED.project_description,
-           department = EXCLUDED.department,
-           semester = EXCLUDED.semester,
-           section = EXCLUDED.section,
-           subject = EXCLUDED.subject,
-           class_name = EXCLUDED.class_name,
-           room_no = EXCLUDED.room_no,
-           leader_id = EXCLUDED.leader_id,
-           qr_token = EXCLUDED.qr_token,
-           certificate_approved = EXCLUDED.certificate_approved,
-           certificate_approved_at = EXCLUDED.certificate_approved_at,
-           student_access_disabled = EXCLUDED.student_access_disabled,
-           is_active = EXCLUDED.is_active,
-           is_sample_data = EXCLUDED.is_sample_data`,
-        [
-          db.teams.map((t) => t.id),
-          db.teams.map((t) => t.teamCode),
-          db.teams.map((t) => t.externalTeamId ?? null),
-          db.teams.map((t) => t.teamName),
-          db.teams.map((t) => t.projectTitle),
-          db.teams.map((t) => t.projectDescription ?? ''),
-          db.teams.map((t) => t.department),
-          db.teams.map((t) => (typeof t.semester === 'number' ? t.semester : null)),
-          db.teams.map((t) => t.section),
-          db.teams.map((t) => t.subject),
-          db.teams.map((t) => t.className),
-          db.teams.map((t) => t.roomNo ?? ''),
-          db.teams.map((t) => t.leaderId ?? ''),
-          db.teams.map((t) => t.qrToken),
-          db.teams.map((t) => Boolean(t.certificateApproved)),
-          db.teams.map((t) => t.certificateApprovedAt ?? null),
-          db.teams.map((t) => Boolean(t.studentAccessDisabled)),
-          db.teams.map((t) => t.isActive !== false),
-          db.teams.map((t) => Boolean(t.isSampleData)),
-          db.teams.map((t) => t.createdAt || new Date().toISOString()),
-        ],
+        'DELETE FROM public.academic_offerings WHERE NOT (id = ANY($1::text[]))',
+        [offIds],
       );
+      if (depts.length > 0) {
+        await client.query(
+          `INSERT INTO public.academic_departments (code, name, is_active, created_at, updated_at)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[], $4::timestamptz[], $5::timestamptz[])
+           ON CONFLICT (code) DO UPDATE SET
+             name = EXCLUDED.name,
+             is_active = EXCLUDED.is_active,
+             updated_at = now()`,
+          [
+            depts.map((d) => d.code),
+            depts.map((d) => d.name),
+            depts.map((d) => d.isActive !== false),
+            depts.map((d) => d.createdAt || new Date().toISOString()),
+            depts.map((d) => d.updatedAt || d.createdAt || new Date().toISOString()),
+          ],
+        );
+      }
+      if (subjs.length > 0) {
+        await client.query(
+          `INSERT INTO public.academic_subjects (code, name, is_active, created_at, updated_at)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[], $4::timestamptz[], $5::timestamptz[])
+           ON CONFLICT (code) DO UPDATE SET
+             name = EXCLUDED.name,
+             is_active = EXCLUDED.is_active,
+             updated_at = now()`,
+          [
+            subjs.map((s) => s.code),
+            subjs.map((s) => s.name),
+            subjs.map((s) => s.isActive !== false),
+            subjs.map((s) => s.createdAt || new Date().toISOString()),
+            subjs.map((s) => s.updatedAt || s.createdAt || new Date().toISOString()),
+          ],
+        );
+      }
+      if (offs.length > 0) {
+        await client.query(
+          `INSERT INTO public.academic_offerings (
+             id, department_code, academic_year, semester, subject_code, is_active, created_at, updated_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::integer[], $4::integer[], $5::text[], $6::boolean[], $7::timestamptz[], $8::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             department_code = EXCLUDED.department_code,
+             academic_year = EXCLUDED.academic_year,
+             semester = EXCLUDED.semester,
+             subject_code = EXCLUDED.subject_code,
+             is_active = EXCLUDED.is_active,
+             updated_at = now()`,
+          [
+            offs.map((o) => o.id),
+            offs.map((o) => o.departmentCode),
+            offs.map((o) => o.academicYear),
+            offs.map((o) => o.semester),
+            offs.map((o) => o.subjectCode),
+            offs.map((o) => o.isActive !== false),
+            offs.map((o) => o.createdAt || new Date().toISOString()),
+            offs.map((o) => o.updatedAt || o.createdAt || new Date().toISOString()),
+          ],
+        );
+      }
+    }
+
+    if (db.teams.length > 0) {
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.teams (
+             id, team_code, external_team_id, team_name, project_title, project_description,
+             department, academic_year, semester, section, subject, subject_code, academic_offering_id, academic_config_required,
+             class_name, room_no, leader_id, qr_token,
+             certificate_approved, certificate_approved_at, student_access_disabled, is_active, is_sample_data, created_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+             $7::text[], $8::integer[], $9::integer[], $10::text[], $11::text[], $12::text[], $13::text[], $14::boolean[],
+             $15::text[], $16::text[], $17::text[], $18::text[],
+             $19::boolean[], $20::timestamptz[], $21::boolean[], $22::boolean[], $23::boolean[], $24::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_code = EXCLUDED.team_code,
+             external_team_id = EXCLUDED.external_team_id,
+             team_name = EXCLUDED.team_name,
+             project_title = EXCLUDED.project_title,
+             project_description = EXCLUDED.project_description,
+             department = EXCLUDED.department,
+             academic_year = EXCLUDED.academic_year,
+             semester = EXCLUDED.semester,
+             section = EXCLUDED.section,
+             subject = EXCLUDED.subject,
+             subject_code = EXCLUDED.subject_code,
+             academic_offering_id = EXCLUDED.academic_offering_id,
+             academic_config_required = EXCLUDED.academic_config_required,
+             class_name = EXCLUDED.class_name,
+             room_no = EXCLUDED.room_no,
+             leader_id = EXCLUDED.leader_id,
+             qr_token = EXCLUDED.qr_token,
+             certificate_approved = EXCLUDED.certificate_approved,
+             certificate_approved_at = EXCLUDED.certificate_approved_at,
+             student_access_disabled = EXCLUDED.student_access_disabled,
+             is_active = EXCLUDED.is_active,
+             is_sample_data = EXCLUDED.is_sample_data`,
+          [
+            db.teams.map((t) => t.id),
+            db.teams.map((t) => t.teamCode),
+            db.teams.map((t) => t.externalTeamId ?? null),
+            db.teams.map((t) => t.teamName),
+            db.teams.map((t) => t.projectTitle),
+            db.teams.map((t) => t.projectDescription ?? ''),
+            db.teams.map((t) => t.department),
+            db.teams.map((t) => (typeof t.academicYear === 'number' ? t.academicYear : null)),
+            db.teams.map((t) => (typeof t.semester === 'number' ? t.semester : null)),
+            db.teams.map((t) => t.section),
+            db.teams.map((t) => t.subject),
+            db.teams.map((t) => t.subjectCode ?? null),
+            db.teams.map((t) => t.academicOfferingId ?? null),
+            db.teams.map((t) => Boolean(t.academicConfigRequired)),
+            db.teams.map((t) => t.className),
+            db.teams.map((t) => t.roomNo ?? ''),
+            db.teams.map((t) => t.leaderId ?? ''),
+            db.teams.map((t) => t.qrToken),
+            db.teams.map((t) => Boolean(t.certificateApproved)),
+            db.teams.map((t) => t.certificateApprovedAt ?? null),
+            db.teams.map((t) => Boolean(t.studentAccessDisabled)),
+            db.teams.map((t) => t.isActive !== false),
+            db.teams.map((t) => Boolean(t.isSampleData)),
+            db.teams.map((t) => t.createdAt || new Date().toISOString()),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.teams (
+             id, team_code, external_team_id, team_name, project_title, project_description,
+             department, semester, section, subject, class_name, room_no, leader_id, qr_token,
+             certificate_approved, certificate_approved_at, student_access_disabled, is_active, is_sample_data, created_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+             $7::text[], $8::integer[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[], $14::text[],
+             $15::boolean[], $16::timestamptz[], $17::boolean[], $18::boolean[], $19::boolean[], $20::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_code = EXCLUDED.team_code,
+             external_team_id = EXCLUDED.external_team_id,
+             team_name = EXCLUDED.team_name,
+             project_title = EXCLUDED.project_title,
+             project_description = EXCLUDED.project_description,
+             department = EXCLUDED.department,
+             semester = EXCLUDED.semester,
+             section = EXCLUDED.section,
+             subject = EXCLUDED.subject,
+             class_name = EXCLUDED.class_name,
+             room_no = EXCLUDED.room_no,
+             leader_id = EXCLUDED.leader_id,
+             qr_token = EXCLUDED.qr_token,
+             certificate_approved = EXCLUDED.certificate_approved,
+             certificate_approved_at = EXCLUDED.certificate_approved_at,
+             student_access_disabled = EXCLUDED.student_access_disabled,
+             is_active = EXCLUDED.is_active,
+             is_sample_data = EXCLUDED.is_sample_data`,
+          [
+            db.teams.map((t) => t.id),
+            db.teams.map((t) => t.teamCode),
+            db.teams.map((t) => t.externalTeamId ?? null),
+            db.teams.map((t) => t.teamName),
+            db.teams.map((t) => t.projectTitle),
+            db.teams.map((t) => t.projectDescription ?? ''),
+            db.teams.map((t) => t.department),
+            db.teams.map((t) => (typeof t.semester === 'number' ? t.semester : null)),
+            db.teams.map((t) => t.section),
+            db.teams.map((t) => t.subject),
+            db.teams.map((t) => t.className),
+            db.teams.map((t) => t.roomNo ?? ''),
+            db.teams.map((t) => t.leaderId ?? ''),
+            db.teams.map((t) => t.qrToken),
+            db.teams.map((t) => Boolean(t.certificateApproved)),
+            db.teams.map((t) => t.certificateApprovedAt ?? null),
+            db.teams.map((t) => Boolean(t.studentAccessDisabled)),
+            db.teams.map((t) => t.isActive !== false),
+            db.teams.map((t) => Boolean(t.isSampleData)),
+            db.teams.map((t) => t.createdAt || new Date().toISOString()),
+          ],
+        );
+      }
     }
 
     if (db.members.length > 0) {
@@ -754,228 +1063,511 @@ async function persistDatabaseToPostgres(db: ExpoDatabase): Promise<void> {
       await client.query(
         'UPDATE public.team_members SET is_leader = false WHERE is_leader = true',
       );
-      await client.query(
-        `INSERT INTO public.team_members (
-           id, team_id, student_code, user_id, full_name, email, phone,
-           department, section, subject, class_name, is_leader, qr_token, present, marked_at, marked_by
-         )
-         SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-           $8::text[], $9::text[], $10::text[], $11::text[], $12::boolean[], $13::text[], $14::boolean[], $15::timestamptz[], $16::text[]
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           team_id = EXCLUDED.team_id,
-           student_code = EXCLUDED.student_code,
-           user_id = EXCLUDED.user_id,
-           full_name = EXCLUDED.full_name,
-           email = EXCLUDED.email,
-           phone = EXCLUDED.phone,
-           department = EXCLUDED.department,
-           section = EXCLUDED.section,
-           subject = EXCLUDED.subject,
-           class_name = EXCLUDED.class_name,
-           is_leader = EXCLUDED.is_leader,
-           qr_token = EXCLUDED.qr_token,
-           present = EXCLUDED.present,
-           marked_at = EXCLUDED.marked_at,
-           marked_by = EXCLUDED.marked_by`,
-        [
-          db.members.map((m) => m.id),
-          db.members.map((m) => m.teamId),
-          db.members.map((m) => m.studentCode),
-          db.members.map((m) => m.userId ?? null),
-          db.members.map((m) => m.fullName),
-          db.members.map((m) => m.email),
-          db.members.map((m) => m.phone ?? ''),
-          db.members.map((m) => m.department),
-          db.members.map((m) => m.section),
-          db.members.map((m) => m.subject),
-          db.members.map((m) => m.className),
-          db.members.map((m) => Boolean(m.isLeader)),
-          db.members.map((m) => m.qrToken),
-          db.members.map((m) => Boolean(m.present)),
-          db.members.map((m) => m.markedAt ?? null),
-          db.members.map((m) => m.markedBy ?? null),
-        ],
-      );
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.team_members (
+             id, team_id, student_code, user_id, full_name, email, phone,
+             department, academic_year, semester, section, subject, subject_code, class_name, is_leader, qr_token, present, marked_at, marked_by
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+             $8::text[], $9::integer[], $10::integer[], $11::text[], $12::text[], $13::text[], $14::text[], $15::boolean[], $16::text[], $17::boolean[], $18::timestamptz[], $19::text[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_id = EXCLUDED.team_id,
+             student_code = EXCLUDED.student_code,
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             department = EXCLUDED.department,
+             academic_year = EXCLUDED.academic_year,
+             semester = EXCLUDED.semester,
+             section = EXCLUDED.section,
+             subject = EXCLUDED.subject,
+             subject_code = EXCLUDED.subject_code,
+             class_name = EXCLUDED.class_name,
+             is_leader = EXCLUDED.is_leader,
+             qr_token = EXCLUDED.qr_token,
+             present = EXCLUDED.present,
+             marked_at = EXCLUDED.marked_at,
+             marked_by = EXCLUDED.marked_by`,
+          [
+            db.members.map((m) => m.id),
+            db.members.map((m) => m.teamId),
+            db.members.map((m) => m.studentCode),
+            db.members.map((m) => m.userId ?? null),
+            db.members.map((m) => m.fullName),
+            db.members.map((m) => m.email),
+            db.members.map((m) => m.phone ?? ''),
+            db.members.map((m) => m.department),
+            db.members.map((m) => (typeof m.academicYear === 'number' ? m.academicYear : null)),
+            db.members.map((m) => (typeof m.semester === 'number' ? m.semester : null)),
+            db.members.map((m) => m.section),
+            db.members.map((m) => m.subject),
+            db.members.map((m) => m.subjectCode ?? null),
+            db.members.map((m) => m.className),
+            db.members.map((m) => Boolean(m.isLeader)),
+            db.members.map((m) => m.qrToken),
+            db.members.map((m) => Boolean(m.present)),
+            db.members.map((m) => m.markedAt ?? null),
+            db.members.map((m) => m.markedBy ?? null),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.team_members (
+             id, team_id, student_code, user_id, full_name, email, phone,
+             department, section, subject, class_name, is_leader, qr_token, present, marked_at, marked_by
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+             $8::text[], $9::text[], $10::text[], $11::text[], $12::boolean[], $13::text[], $14::boolean[], $15::timestamptz[], $16::text[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_id = EXCLUDED.team_id,
+             student_code = EXCLUDED.student_code,
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             department = EXCLUDED.department,
+             section = EXCLUDED.section,
+             subject = EXCLUDED.subject,
+             class_name = EXCLUDED.class_name,
+             is_leader = EXCLUDED.is_leader,
+             qr_token = EXCLUDED.qr_token,
+             present = EXCLUDED.present,
+             marked_at = EXCLUDED.marked_at,
+             marked_by = EXCLUDED.marked_by`,
+          [
+            db.members.map((m) => m.id),
+            db.members.map((m) => m.teamId),
+            db.members.map((m) => m.studentCode),
+            db.members.map((m) => m.userId ?? null),
+            db.members.map((m) => m.fullName),
+            db.members.map((m) => m.email),
+            db.members.map((m) => m.phone ?? ''),
+            db.members.map((m) => m.department),
+            db.members.map((m) => m.section),
+            db.members.map((m) => m.subject),
+            db.members.map((m) => m.className),
+            db.members.map((m) => Boolean(m.isLeader)),
+            db.members.map((m) => m.qrToken),
+            db.members.map((m) => Boolean(m.present)),
+            db.members.map((m) => m.markedAt ?? null),
+            db.members.map((m) => m.markedBy ?? null),
+          ],
+        );
+      }
     }
 
     if ((db.volunteers ?? []).length > 0) {
       const vols = db.volunteers!;
-      await client.query(
-        `INSERT INTO public.volunteers (
-           id, user_id, full_name, student_code, email, phone,
-           department, semester, section, class_name, is_active, created_at, updated_at
-         )
-         SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-           $7::text[], $8::integer[], $9::text[], $10::text[], $11::boolean[], $12::timestamptz[], $13::timestamptz[]
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           user_id = EXCLUDED.user_id,
-           full_name = EXCLUDED.full_name,
-           student_code = EXCLUDED.student_code,
-           email = EXCLUDED.email,
-           phone = EXCLUDED.phone,
-           department = EXCLUDED.department,
-           semester = EXCLUDED.semester,
-           section = EXCLUDED.section,
-           class_name = EXCLUDED.class_name,
-           is_active = EXCLUDED.is_active,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          vols.map((v) => v.id),
-          vols.map((v) => v.userId ?? null),
-          vols.map((v) => v.fullName),
-          vols.map((v) => v.studentCode),
-          vols.map((v) => v.email),
-          vols.map((v) => v.phone ?? ''),
-          vols.map((v) => v.department),
-          vols.map((v) => (typeof v.semester === 'number' ? v.semester : null)),
-          vols.map((v) => v.section),
-          vols.map((v) => v.className),
-          vols.map((v) => Boolean(v.isActive)),
-          vols.map((v) => v.createdAt || new Date().toISOString()),
-          vols.map((v) => v.updatedAt ?? null),
-        ],
-      );
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.volunteers (
+             id, user_id, full_name, student_code, email, phone,
+             department, academic_year, semester, section, class_name, is_active, created_at, updated_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+             $7::text[], $8::integer[], $9::integer[], $10::text[], $11::text[], $12::boolean[], $13::timestamptz[], $14::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             student_code = EXCLUDED.student_code,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             department = EXCLUDED.department,
+             academic_year = EXCLUDED.academic_year,
+             semester = EXCLUDED.semester,
+             section = EXCLUDED.section,
+             class_name = EXCLUDED.class_name,
+             is_active = EXCLUDED.is_active,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            vols.map((v) => v.id),
+            vols.map((v) => v.userId ?? null),
+            vols.map((v) => v.fullName),
+            vols.map((v) => v.studentCode),
+            vols.map((v) => v.email),
+            vols.map((v) => v.phone ?? ''),
+            vols.map((v) => v.department),
+            vols.map((v) => (typeof v.academicYear === 'number' ? v.academicYear : null)),
+            vols.map((v) => (typeof v.semester === 'number' ? v.semester : null)),
+            vols.map((v) => v.section),
+            vols.map((v) => v.className),
+            vols.map((v) => Boolean(v.isActive)),
+            vols.map((v) => v.createdAt || new Date().toISOString()),
+            vols.map((v) => v.updatedAt ?? null),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.volunteers (
+             id, user_id, full_name, student_code, email, phone,
+             department, semester, section, class_name, is_active, created_at, updated_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+             $7::text[], $8::integer[], $9::text[], $10::text[], $11::boolean[], $12::timestamptz[], $13::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             student_code = EXCLUDED.student_code,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             department = EXCLUDED.department,
+             semester = EXCLUDED.semester,
+             section = EXCLUDED.section,
+             class_name = EXCLUDED.class_name,
+             is_active = EXCLUDED.is_active,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            vols.map((v) => v.id),
+            vols.map((v) => v.userId ?? null),
+            vols.map((v) => v.fullName),
+            vols.map((v) => v.studentCode),
+            vols.map((v) => v.email),
+            vols.map((v) => v.phone ?? ''),
+            vols.map((v) => v.department),
+            vols.map((v) => (typeof v.semester === 'number' ? v.semester : null)),
+            vols.map((v) => v.section),
+            vols.map((v) => v.className),
+            vols.map((v) => Boolean(v.isActive)),
+            vols.map((v) => v.createdAt || new Date().toISOString()),
+            vols.map((v) => v.updatedAt ?? null),
+          ],
+        );
+      }
     }
 
     if (db.judges.length > 0) {
-      await client.query(
-        `INSERT INTO public.judges (
-           id, user_id, full_name, email, phone, designation, organization,
-           department, expertise, specialization, assigned_rooms, assigned_team_ids,
-           is_active, avatar_url, created_at, updated_at
-         )
-         SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
-           $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::jsonb[],
-           $13::boolean[], $14::text[], $15::timestamptz[], $16::timestamptz[]
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           user_id = EXCLUDED.user_id,
-           full_name = EXCLUDED.full_name,
-           email = EXCLUDED.email,
-           phone = EXCLUDED.phone,
-           designation = EXCLUDED.designation,
-           organization = EXCLUDED.organization,
-           department = EXCLUDED.department,
-           expertise = EXCLUDED.expertise,
-           specialization = EXCLUDED.specialization,
-           assigned_rooms = EXCLUDED.assigned_rooms,
-           assigned_team_ids = EXCLUDED.assigned_team_ids,
-           is_active = EXCLUDED.is_active,
-           avatar_url = EXCLUDED.avatar_url,
-           updated_at = EXCLUDED.updated_at`,
-        [
-          db.judges.map((j) => j.id),
-          db.judges.map((j) => j.userId ?? null),
-          db.judges.map((j) => j.fullName),
-          db.judges.map((j) => j.email),
-          db.judges.map((j) => j.phone ?? null),
-          db.judges.map((j) => j.designation ?? null),
-          db.judges.map((j) => j.organization),
-          db.judges.map((j) => j.department ?? null),
-          db.judges.map((j) => j.expertise ?? null),
-          db.judges.map((j) => j.specialization),
-          db.judges.map((j) => JSON.stringify(j.assignedRooms ?? [])),
-          db.judges.map((j) => JSON.stringify(j.assignedTeamIds ?? [])),
-          db.judges.map((j) => j.isActive !== false),
-          db.judges.map((j) => j.avatarUrl ?? null),
-          db.judges.map((j) => j.createdAt || new Date().toISOString()),
-          db.judges.map((j) => j.updatedAt ?? null),
-        ],
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.judges (
+             id, user_id, full_name, email, phone, designation, organization,
+             department, expertise, specialization, subject_expertise, eligible_semesters,
+             assigned_rooms, assigned_team_ids, is_active, avatar_url, created_at, updated_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+             $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::jsonb[],
+             $13::jsonb[], $14::jsonb[], $15::boolean[], $16::text[], $17::timestamptz[], $18::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             designation = EXCLUDED.designation,
+             organization = EXCLUDED.organization,
+             department = EXCLUDED.department,
+             expertise = EXCLUDED.expertise,
+             specialization = EXCLUDED.specialization,
+             subject_expertise = EXCLUDED.subject_expertise,
+             eligible_semesters = EXCLUDED.eligible_semesters,
+             assigned_rooms = EXCLUDED.assigned_rooms,
+             assigned_team_ids = EXCLUDED.assigned_team_ids,
+             is_active = EXCLUDED.is_active,
+             avatar_url = EXCLUDED.avatar_url,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            db.judges.map((j) => j.id),
+            db.judges.map((j) => j.userId ?? null),
+            db.judges.map((j) => j.fullName),
+            db.judges.map((j) => j.email),
+            db.judges.map((j) => j.phone ?? null),
+            db.judges.map((j) => j.designation ?? null),
+            db.judges.map((j) => j.organization),
+            db.judges.map((j) => j.department ?? null),
+            db.judges.map((j) => j.expertise ?? null),
+            db.judges.map((j) => j.specialization),
+            db.judges.map((j) => JSON.stringify(j.subjectExpertise ?? [])),
+            db.judges.map((j) => JSON.stringify(j.eligibleSemesters ?? [])),
+            db.judges.map((j) => JSON.stringify(j.assignedRooms ?? [])),
+            db.judges.map((j) => JSON.stringify(j.assignedTeamIds ?? [])),
+            db.judges.map((j) => j.isActive !== false),
+            db.judges.map((j) => j.avatarUrl ?? null),
+            db.judges.map((j) => j.createdAt || new Date().toISOString()),
+            db.judges.map((j) => j.updatedAt ?? null),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.judges (
+             id, user_id, full_name, email, phone, designation, organization,
+             department, expertise, specialization, assigned_rooms, assigned_team_ids,
+             is_active, avatar_url, created_at, updated_at
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[],
+             $8::text[], $9::text[], $10::text[], $11::jsonb[], $12::jsonb[],
+             $13::boolean[], $14::text[], $15::timestamptz[], $16::timestamptz[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
+             full_name = EXCLUDED.full_name,
+             email = EXCLUDED.email,
+             phone = EXCLUDED.phone,
+             designation = EXCLUDED.designation,
+             organization = EXCLUDED.organization,
+             department = EXCLUDED.department,
+             expertise = EXCLUDED.expertise,
+             specialization = EXCLUDED.specialization,
+             assigned_rooms = EXCLUDED.assigned_rooms,
+             assigned_team_ids = EXCLUDED.assigned_team_ids,
+             is_active = EXCLUDED.is_active,
+             avatar_url = EXCLUDED.avatar_url,
+             updated_at = EXCLUDED.updated_at`,
+          [
+            db.judges.map((j) => j.id),
+            db.judges.map((j) => j.userId ?? null),
+            db.judges.map((j) => j.fullName),
+            db.judges.map((j) => j.email),
+            db.judges.map((j) => j.phone ?? null),
+            db.judges.map((j) => j.designation ?? null),
+            db.judges.map((j) => j.organization),
+            db.judges.map((j) => j.department ?? null),
+            db.judges.map((j) => j.expertise ?? null),
+            db.judges.map((j) => j.specialization),
+            db.judges.map((j) => JSON.stringify(j.assignedRooms ?? [])),
+            db.judges.map((j) => JSON.stringify(j.assignedTeamIds ?? [])),
+            db.judges.map((j) => j.isActive !== false),
+            db.judges.map((j) => j.avatarUrl ?? null),
+            db.judges.map((j) => j.createdAt || new Date().toISOString()),
+            db.judges.map((j) => j.updatedAt ?? null),
+          ],
+        );
+      }
+    }
+
+    if (hasSubjCriteriaTable) {
+      const flatSubjCriteria = Object.entries(db.subjectCriteria ?? {}).flatMap(
+        ([subjectCode, list]) =>
+          list.map((c) => ({ ...c, subjectCode: subjectCode.trim().toUpperCase() })),
       );
+      const validIds = flatSubjCriteria.map((c) => c.id);
+      await client.query(
+        'DELETE FROM public.subject_evaluation_criteria WHERE NOT (id = ANY($1::text[]))',
+        [validIds],
+      );
+      if (flatSubjCriteria.length > 0) {
+        await client.query(
+          `INSERT INTO public.subject_evaluation_criteria (
+             id, subject_code, name, description, max_marks, weightage, sort_order, is_active, config_version
+           )
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[], $6::numeric[], $7::integer[], $8::boolean[], $9::integer[])
+           ON CONFLICT (id) DO UPDATE SET
+             subject_code = EXCLUDED.subject_code,
+             name = EXCLUDED.name,
+             description = EXCLUDED.description,
+             max_marks = EXCLUDED.max_marks,
+             weightage = EXCLUDED.weightage,
+             sort_order = EXCLUDED.sort_order,
+             is_active = EXCLUDED.is_active,
+             config_version = EXCLUDED.config_version,
+             updated_at = now()`,
+          [
+            flatSubjCriteria.map((c) => c.id),
+            flatSubjCriteria.map((c) => c.subjectCode!),
+            flatSubjCriteria.map((c) => c.name),
+            flatSubjCriteria.map((c) => c.description ?? ''),
+            flatSubjCriteria.map((c) => c.maxMarks),
+            flatSubjCriteria.map((c) => Number(c.weightage ?? 1)),
+            flatSubjCriteria.map((c) => c.sortOrder),
+            flatSubjCriteria.map((c) => c.isActive !== false),
+            flatSubjCriteria.map((c) => Number(c.configVersion || 1)),
+          ],
+        );
+      }
     }
 
     if (db.criteria.length > 0) {
-      await client.query(
-        `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, sort_order, is_active, config_version)
-         SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[], $6::boolean[], $7::integer[])
-         ON CONFLICT (id) DO UPDATE SET
-           name = EXCLUDED.name,
-           description = EXCLUDED.description,
-           max_marks = EXCLUDED.max_marks,
-           sort_order = EXCLUDED.sort_order,
-           is_active = EXCLUDED.is_active,
-           config_version = EXCLUDED.config_version`,
-        [
-          db.criteria.map((c) => c.id),
-          db.criteria.map((c) => c.name),
-          db.criteria.map((c) => c.description),
-          db.criteria.map((c) => c.maxMarks),
-          db.criteria.map((c) => c.sortOrder),
-          db.criteria.map((c) => c.isActive !== false),
-          db.criteria.map((c) => Number(c.configVersion || 1)),
-        ],
-      );
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, weightage, sort_order, is_active, config_version)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::numeric[], $6::integer[], $7::boolean[], $8::integer[])
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             description = EXCLUDED.description,
+             max_marks = EXCLUDED.max_marks,
+             weightage = EXCLUDED.weightage,
+             sort_order = EXCLUDED.sort_order,
+             is_active = EXCLUDED.is_active,
+             config_version = EXCLUDED.config_version`,
+          [
+            db.criteria.map((c) => c.id),
+            db.criteria.map((c) => c.name),
+            db.criteria.map((c) => c.description),
+            db.criteria.map((c) => c.maxMarks),
+            db.criteria.map((c) => Number(c.weightage ?? 1)),
+            db.criteria.map((c) => c.sortOrder),
+            db.criteria.map((c) => c.isActive !== false),
+            db.criteria.map((c) => Number(c.configVersion || 1)),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.evaluation_criteria (id, name, description, max_marks, sort_order, is_active, config_version)
+           SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::integer[], $5::integer[], $6::boolean[], $7::integer[])
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             description = EXCLUDED.description,
+             max_marks = EXCLUDED.max_marks,
+             sort_order = EXCLUDED.sort_order,
+             is_active = EXCLUDED.is_active,
+             config_version = EXCLUDED.config_version`,
+          [
+            db.criteria.map((c) => c.id),
+            db.criteria.map((c) => c.name),
+            db.criteria.map((c) => c.description),
+            db.criteria.map((c) => c.maxMarks),
+            db.criteria.map((c) => c.sortOrder),
+            db.criteria.map((c) => c.isActive !== false),
+            db.criteria.map((c) => Number(c.configVersion || 1)),
+          ],
+        );
+      }
     }
 
     if (db.evaluations.length > 0) {
-      await client.query(
-        `INSERT INTO public.evaluations (
-           id, team_id, judge_id, evaluation_round, criteria_version, criteria_snapshot,
-           status, scores, total_score, max_total, percentage, comments, suggestions,
-           created_at, updated_at, submitted_at, reopened_at, reopened_by, reopened_reason,
-           revision_count, history
-         )
-         SELECT * FROM unnest(
-           $1::text[], $2::text[], $3::text[], $4::text[], $5::integer[], $6::jsonb[],
-           $7::text[], $8::jsonb[], $9::numeric[], $10::numeric[], $11::numeric[], $12::text[], $13::text[],
-           $14::timestamptz[], $15::timestamptz[], $16::timestamptz[], $17::timestamptz[], $18::text[], $19::text[],
-           $20::integer[], $21::jsonb[]
-         )
-         ON CONFLICT (id) DO UPDATE SET
-           team_id = EXCLUDED.team_id,
-           judge_id = EXCLUDED.judge_id,
-           evaluation_round = EXCLUDED.evaluation_round,
-           criteria_version = EXCLUDED.criteria_version,
-           criteria_snapshot = EXCLUDED.criteria_snapshot,
-           status = EXCLUDED.status,
-           scores = EXCLUDED.scores,
-           total_score = EXCLUDED.total_score,
-           max_total = EXCLUDED.max_total,
-           percentage = EXCLUDED.percentage,
-           comments = EXCLUDED.comments,
-           suggestions = EXCLUDED.suggestions,
-           updated_at = EXCLUDED.updated_at,
-           submitted_at = EXCLUDED.submitted_at,
-           reopened_at = EXCLUDED.reopened_at,
-           reopened_by = EXCLUDED.reopened_by,
-           reopened_reason = EXCLUDED.reopened_reason,
-           revision_count = EXCLUDED.revision_count,
-           history = EXCLUDED.history`,
-        [
-          db.evaluations.map((e) => e.id),
-          db.evaluations.map((e) => e.teamId),
-          db.evaluations.map((e) => e.judgeId),
-          db.evaluations.map((e) => e.evaluationRound ?? 'Final Evaluation Round'),
-          db.evaluations.map((e) => Number(e.criteriaVersion || 1)),
-          db.evaluations.map((e) => JSON.stringify(e.criteriaSnapshot ?? [])),
-          db.evaluations.map((e) => e.status ?? 'submitted'),
-          db.evaluations.map((e) => JSON.stringify(e.scores ?? {})),
-          db.evaluations.map((e) => e.totalScore),
-          db.evaluations.map((e) => e.maxTotal),
-          db.evaluations.map((e) =>
-            typeof e.percentage === 'number'
-              ? e.percentage
-              : e.maxTotal > 0
-                ? Number(((e.totalScore / e.maxTotal) * 100).toFixed(2))
-                : 0,
-          ),
-          db.evaluations.map((e) => e.comments ?? ''),
-          db.evaluations.map((e) => e.suggestions ?? ''),
-          db.evaluations.map((e) => e.createdAt || e.updatedAt || new Date().toISOString()),
-          db.evaluations.map((e) => e.updatedAt || new Date().toISOString()),
-          db.evaluations.map((e) => e.submittedAt ?? null),
-          db.evaluations.map((e) => e.reopenedAt ?? null),
-          db.evaluations.map((e) => e.reopenedBy ?? null),
-          db.evaluations.map((e) => e.reopenedReason ?? null),
-          db.evaluations.map((e) => Number(e.revisionCount || 1)),
-          db.evaluations.map((e) => JSON.stringify(e.history ?? [])),
-        ],
-      );
+      if (hasTeamAcademicCols) {
+        await client.query(
+          `INSERT INTO public.evaluations (
+             id, team_id, judge_id, subject_code, evaluation_round, criteria_version, criteria_snapshot,
+             status, scores, total_score, max_total, percentage, weighted_used, comments, suggestions,
+             created_at, updated_at, submitted_at, reopened_at, reopened_by, reopened_reason,
+             revision_count, history
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::integer[], $7::jsonb[],
+             $8::text[], $9::jsonb[], $10::numeric[], $11::numeric[], $12::numeric[], $13::boolean[], $14::text[], $15::text[],
+             $16::timestamptz[], $17::timestamptz[], $18::timestamptz[], $19::timestamptz[], $20::text[], $21::text[],
+             $22::integer[], $23::jsonb[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_id = EXCLUDED.team_id,
+             judge_id = EXCLUDED.judge_id,
+             subject_code = EXCLUDED.subject_code,
+             evaluation_round = EXCLUDED.evaluation_round,
+             criteria_version = EXCLUDED.criteria_version,
+             criteria_snapshot = EXCLUDED.criteria_snapshot,
+             status = EXCLUDED.status,
+             scores = EXCLUDED.scores,
+             total_score = EXCLUDED.total_score,
+             max_total = EXCLUDED.max_total,
+             percentage = EXCLUDED.percentage,
+             weighted_used = EXCLUDED.weighted_used,
+             comments = EXCLUDED.comments,
+             suggestions = EXCLUDED.suggestions,
+             updated_at = EXCLUDED.updated_at,
+             submitted_at = EXCLUDED.submitted_at,
+             reopened_at = EXCLUDED.reopened_at,
+             reopened_by = EXCLUDED.reopened_by,
+             reopened_reason = EXCLUDED.reopened_reason,
+             revision_count = EXCLUDED.revision_count,
+             history = EXCLUDED.history`,
+          [
+            db.evaluations.map((e) => e.id),
+            db.evaluations.map((e) => e.teamId),
+            db.evaluations.map((e) => e.judgeId),
+            db.evaluations.map((e) => e.subjectCode ?? null),
+            db.evaluations.map((e) => e.evaluationRound ?? 'Final Evaluation Round'),
+            db.evaluations.map((e) => Number(e.criteriaVersion || 1)),
+            db.evaluations.map((e) => JSON.stringify(e.criteriaSnapshot ?? [])),
+            db.evaluations.map((e) => e.status ?? 'submitted'),
+            db.evaluations.map((e) => JSON.stringify(e.scores ?? {})),
+            db.evaluations.map((e) => e.totalScore),
+            db.evaluations.map((e) => e.maxTotal),
+            db.evaluations.map((e) =>
+              typeof e.percentage === 'number'
+                ? e.percentage
+                : e.maxTotal > 0
+                  ? Number(((e.totalScore / e.maxTotal) * 100).toFixed(2))
+                  : 0,
+            ),
+            db.evaluations.map((e) => Boolean(e.weightedUsed)),
+            db.evaluations.map((e) => e.comments ?? ''),
+            db.evaluations.map((e) => e.suggestions ?? ''),
+            db.evaluations.map((e) => e.createdAt || e.updatedAt || new Date().toISOString()),
+            db.evaluations.map((e) => e.updatedAt || new Date().toISOString()),
+            db.evaluations.map((e) => e.submittedAt ?? null),
+            db.evaluations.map((e) => e.reopenedAt ?? null),
+            db.evaluations.map((e) => e.reopenedBy ?? null),
+            db.evaluations.map((e) => e.reopenedReason ?? null),
+            db.evaluations.map((e) => Number(e.revisionCount || 1)),
+            db.evaluations.map((e) => JSON.stringify(e.history ?? [])),
+          ],
+        );
+      } else {
+        await client.query(
+          `INSERT INTO public.evaluations (
+             id, team_id, judge_id, evaluation_round, criteria_version, criteria_snapshot,
+             status, scores, total_score, max_total, percentage, comments, suggestions,
+             created_at, updated_at, submitted_at, reopened_at, reopened_by, reopened_reason,
+             revision_count, history
+           )
+           SELECT * FROM unnest(
+             $1::text[], $2::text[], $3::text[], $4::text[], $5::integer[], $6::jsonb[],
+             $7::text[], $8::jsonb[], $9::numeric[], $10::numeric[], $11::numeric[], $12::text[], $13::text[],
+             $14::timestamptz[], $15::timestamptz[], $16::timestamptz[], $17::timestamptz[], $18::text[], $19::text[],
+             $20::integer[], $21::jsonb[]
+           )
+           ON CONFLICT (id) DO UPDATE SET
+             team_id = EXCLUDED.team_id,
+             judge_id = EXCLUDED.judge_id,
+             evaluation_round = EXCLUDED.evaluation_round,
+             criteria_version = EXCLUDED.criteria_version,
+             criteria_snapshot = EXCLUDED.criteria_snapshot,
+             status = EXCLUDED.status,
+             scores = EXCLUDED.scores,
+             total_score = EXCLUDED.total_score,
+             max_total = EXCLUDED.max_total,
+             percentage = EXCLUDED.percentage,
+             comments = EXCLUDED.comments,
+             suggestions = EXCLUDED.suggestions,
+             updated_at = EXCLUDED.updated_at,
+             submitted_at = EXCLUDED.submitted_at,
+             reopened_at = EXCLUDED.reopened_at,
+             reopened_by = EXCLUDED.reopened_by,
+             reopened_reason = EXCLUDED.reopened_reason,
+             revision_count = EXCLUDED.revision_count,
+             history = EXCLUDED.history`,
+          [
+            db.evaluations.map((e) => e.id),
+            db.evaluations.map((e) => e.teamId),
+            db.evaluations.map((e) => e.judgeId),
+            db.evaluations.map((e) => e.evaluationRound ?? 'Final Evaluation Round'),
+            db.evaluations.map((e) => Number(e.criteriaVersion || 1)),
+            db.evaluations.map((e) => JSON.stringify(e.criteriaSnapshot ?? [])),
+            db.evaluations.map((e) => e.status ?? 'submitted'),
+            db.evaluations.map((e) => JSON.stringify(e.scores ?? {})),
+            db.evaluations.map((e) => e.totalScore),
+            db.evaluations.map((e) => e.maxTotal),
+            db.evaluations.map((e) =>
+              typeof e.percentage === 'number'
+                ? e.percentage
+                : e.maxTotal > 0
+                  ? Number(((e.totalScore / e.maxTotal) * 100).toFixed(2))
+                  : 0,
+            ),
+            db.evaluations.map((e) => e.comments ?? ''),
+            db.evaluations.map((e) => e.suggestions ?? ''),
+            db.evaluations.map((e) => e.createdAt || e.updatedAt || new Date().toISOString()),
+            db.evaluations.map((e) => e.updatedAt || new Date().toISOString()),
+            db.evaluations.map((e) => e.submittedAt ?? null),
+            db.evaluations.map((e) => e.reopenedAt ?? null),
+            db.evaluations.map((e) => e.reopenedBy ?? null),
+            db.evaluations.map((e) => e.reopenedReason ?? null),
+            db.evaluations.map((e) => Number(e.revisionCount || 1)),
+            db.evaluations.map((e) => JSON.stringify(e.history ?? [])),
+          ],
+        );
+      }
     }
 
     if ((db.activationTokens ?? []).length > 0) {

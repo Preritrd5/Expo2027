@@ -140,23 +140,31 @@ export function checkDirectSignupEligibility(
     if (nameMatched.length === 0) {
       return { eligible: false, reason: 'not_found' };
     }
-    const leaderRecord = nameMatched.find((m) => m.isLeader);
-    if (!leaderRecord) {
+    const leaderMatches = nameMatched.filter((m) => m.isLeader);
+    if (leaderMatches.length === 0) {
       return { eligible: false, reason: 'regular_member' };
     }
-    const team = db.teams.find((t) => t.id === leaderRecord.teamId);
-    if (!team || team.isActive === false) {
-      return { eligible: false, reason: 'not_found' };
+    const activeEnabledLeader = leaderMatches.find((m) => {
+      const t = db.teams.find((x) => x.id === m.teamId);
+      return t && t.isActive !== false && !t.studentAccessDisabled;
+    });
+    if (!activeEnabledLeader) {
+      const anyActiveDisabled = leaderMatches.some((m) => {
+        const t = db.teams.find((x) => x.id === m.teamId);
+        return t && t.isActive !== false && Boolean(t.studentAccessDisabled);
+      });
+      return {
+        eligible: false,
+        reason: anyActiveDisabled ? 'disabled' : 'not_found',
+      };
     }
-    if (team.studentAccessDisabled) {
-      return { eligible: false, reason: 'disabled' };
-    }
+    const team = db.teams.find((t) => t.id === activeEnabledLeader.teamId)!;
     return {
       eligible: true,
-      registrationId: leaderRecord.id,
+      registrationId: activeEnabledLeader.id,
       teamId: team.id,
-      fullName: leaderRecord.fullName,
-      phone: leaderRecord.phone,
+      fullName: activeEnabledLeader.fullName,
+      phone: activeEnabledLeader.phone,
       existingUser,
     };
   }
@@ -406,8 +414,17 @@ export async function createDirectAccount(
     }
 
     if (params.role === 'student') {
-      const member = db.members.find((m) => m.id === eligibility.registrationId && m.isLeader);
-      if (member) member.userId = targetUser.id;
+      for (const m of db.members) {
+        if (
+          m.isLeader &&
+          (m.id === eligibility.registrationId || m.email.toLowerCase() === email)
+        ) {
+          const team = db.teams.find((t) => t.id === m.teamId);
+          if (team && team.isActive !== false && !team.studentAccessDisabled) {
+            m.userId = targetUser.id;
+          }
+        }
+      }
     } else if (params.role === 'volunteer') {
       const vol = (db.volunteers ?? []).find((v) => v.id === eligibility.registrationId);
       if (vol) vol.userId = targetUser.id;

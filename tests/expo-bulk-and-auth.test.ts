@@ -408,9 +408,9 @@ test('End-to-end backend: single-page direct Sign Up, database persistence/count
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
       body: JSON.stringify({
         rows: [
-          makeRawRow(2, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', SRN: 'SRN001', 'Full Name': 'Prerit', Email: 'prerit@example.com', Role: 'Leader' }),
-          makeRawRow(3, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', SRN: 'SRN002', 'Full Name': 'Prem', Email: 'prem@example.com', Role: 'Member' }),
-          makeRawRow(4, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', SRN: 'SRN003', 'Full Name': 'Prasad', Email: 'prasad@example.com', Role: 'Member' }),
+          makeRawRow(2, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', Department: 'CSE', Semester: '3', Subject: 'DBMS', SRN: 'SRN001', 'Full Name': 'Prerit', Email: 'prerit@example.com', Role: 'Leader' }),
+          makeRawRow(3, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', Department: 'CSE', Semester: '3', Subject: 'DBMS', SRN: 'SRN002', 'Full Name': 'Prem', Email: 'prem@example.com', Role: 'Member' }),
+          makeRawRow(4, { 'Team ID': 'T001', 'Team Name': 'Quantum Spark', Department: 'CSE', Semester: '3', Subject: 'DBMS', SRN: 'SRN003', 'Full Name': 'Prasad', Email: 'prasad@example.com', Role: 'Member' }),
         ],
       }),
     });

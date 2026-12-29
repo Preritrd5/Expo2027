@@ -271,6 +271,8 @@ export interface ImportedJudge {
   organization: string;
   department: string;
   expertise: string;
+  subjectExpertise?: string[];
+  eligibleSemesters?: number[];
   sourceRow: number;
 }
 
@@ -367,6 +369,10 @@ export function validateJudgeRows(
     if (rowInvalid) {
       invalidCount += 1;
     } else {
+      const subjTokens = expertise
+        .split(/[,;/|]+/)
+        .map((x) => x.trim().toUpperCase())
+        .filter((x) => /^[A-Z0-9&-]{2,12}$/.test(x));
       judges.push({
         fullName,
         email,
@@ -375,6 +381,7 @@ export function validateJudgeRows(
         organization,
         department,
         expertise: expertise || 'Project Evaluation',
+        ...(subjTokens.length > 0 ? { subjectExpertise: Array.from(new Set(subjTokens)) } : {}),
         sourceRow: rowNumber,
       });
     }

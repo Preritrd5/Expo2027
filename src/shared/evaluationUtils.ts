@@ -4,6 +4,7 @@ export interface EvaluationCalculationResult {
   totalAwarded: number;
   totalMaximum: number;
   percentage: number;
+  weightedUsed: boolean;
   completedCriteria: number;
   remainingCriteria: number;
   isComplete: boolean;
@@ -18,6 +19,7 @@ export interface EvaluationCalculationResult {
  * - Accepts 0 as a valid awarded mark.
  * - Never converts empty inputs to 0.
  * - Rejects negative values, values > maxMarks, non-finite inputs, and decimals unless allowDecimals is true.
+ * - Applies criterion weightage automatically when custom weights (> 0, != 1) are configured.
  */
 export function calculateEvaluation(
   criteria: EvaluationCriterion[],
@@ -29,8 +31,13 @@ export function calculateEvaluation(
 
   const activeCriteria = criteria.filter((c) => c.isActive !== false);
   const totalMaximum = activeCriteria.reduce((sum, c) => sum + Number(c.maxMarks), 0);
+  const weightedUsed = activeCriteria.some(
+    (c) => typeof c.weightage === 'number' && Number.isFinite(c.weightage) && c.weightage > 0 && c.weightage !== 1,
+  );
 
   let totalAwarded = 0;
+  let weightedPctNumer = 0;
+  let totalWeight = 0;
   let completedCriteria = 0;
   let hasErrors = false;
   const criterionErrors: Record<string, string | null> = {};
@@ -39,6 +46,11 @@ export function calculateEvaluation(
   for (const criterion of activeCriteria) {
     const raw = scores[criterion.id];
     const str = raw === undefined || raw === null ? '' : String(raw).trim();
+    const w =
+      typeof criterion.weightage === 'number' && Number.isFinite(criterion.weightage) && criterion.weightage > 0
+        ? criterion.weightage
+        : 1;
+    totalWeight += w;
 
     if (str === '') {
       criterionErrors[criterion.id] = requireComplete
@@ -73,18 +85,27 @@ export function calculateEvaluation(
     const normalized = Math.round(marks * 100) / 100;
     cleanScores[criterion.id] = normalized;
     totalAwarded += normalized;
+    if (criterion.maxMarks > 0) {
+      weightedPctNumer += (normalized / criterion.maxMarks) * w;
+    }
     completedCriteria += 1;
     criterionErrors[criterion.id] = null;
   }
 
   totalAwarded = Math.round(totalAwarded * 100) / 100;
-  const percentage =
-    totalMaximum > 0 ? Number(((totalAwarded / totalMaximum) * 100).toFixed(2)) : 0;
+  const percentage = weightedUsed
+    ? totalWeight > 0
+      ? Number(((weightedPctNumer / totalWeight) * 100).toFixed(2))
+      : 0
+    : totalMaximum > 0
+      ? Number(((totalAwarded / totalMaximum) * 100).toFixed(2))
+      : 0;
 
   return {
     totalAwarded,
     totalMaximum,
     percentage,
+    weightedUsed,
     completedCriteria,
     remainingCriteria: Math.max(0, activeCriteria.length - completedCriteria),
     isComplete: activeCriteria.length > 0 && completedCriteria === activeCriteria.length,

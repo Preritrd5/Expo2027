@@ -58,10 +58,13 @@ export const BrandMark: React.FC<{
    BUTTON SYSTEM & SHARED CLASS TOKENS
    ========================================================================== */
 export const inputClass =
-  'w-full min-w-0 min-h-[50px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-4 py-2.5 text-base text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-4 py-2.5 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+
+export const readOnlyInputClass =
+  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] px-4 py-2.5 text-[15px] font-medium text-[var(--text-secondary)] placeholder:text-[var(--text-placeholder)] focus:outline-none cursor-default select-text transition-[background-color,border-color] duration-150';
 
 export const selectClass =
-  'min-h-[50px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+  'w-full min-w-0 min-h-[48px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const selectCompactClass =
   'min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
@@ -858,15 +861,23 @@ export const EmptyState: React.FC<{
 
 export const Field: React.FC<{
   label: string;
+  required?: boolean;
   hint?: string;
   error?: string;
   children: React.ReactNode;
-}> = ({ label, hint, error, children }) => (
-  <label className="block space-y-1.5 min-w-0">
+}> = ({ label, required = false, hint, error, children }) => (
+  <label className="block w-full space-y-1.5 min-w-0">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 min-h-[22px]">
-      <span className="type-label leading-snug">{label}</span>
+      <span className="type-label leading-snug inline-flex items-center">
+        <span>{label}</span>
+        {required && (
+          <span className="ml-1 text-[#FFD447] font-bold" aria-hidden="true">
+            *
+          </span>
+        )}
+      </span>
       {hint && (
-        <span className="text-[13px] text-[var(--text-muted)] text-right">{hint}</span>
+        <span className="text-[12.5px] text-[var(--text-muted)] text-right leading-snug">{hint}</span>
       )}
     </div>
     {children}

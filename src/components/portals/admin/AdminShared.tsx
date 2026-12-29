@@ -129,7 +129,7 @@ export const AdminFilterBar: React.FC<{
         className="flex-1 min-w-[min(100%,260px)] max-w-full lg:max-w-md"
       />
       {filters && (
-        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 max-w-full [&>select]:flex-1 sm:[&>select]:flex-initial [&>select]:min-w-[min(100%,150px)]">
+        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 max-w-full [&>select]:flex-1 sm:[&>select]:flex-initial sm:[&>select]:w-auto [&>select]:min-w-[min(100%,150px)]">
           {filters}
         </div>
       )}
