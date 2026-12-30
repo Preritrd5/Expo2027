@@ -379,7 +379,7 @@ export const LandingPage: React.FC = () => {
               aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-drawer"
-              className="inx-liquid-btn lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full border border-[#5E677C] bg-[#4E5668] text-white hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,transform] duration-150 cursor-pointer"
+              className="inx-liquid-btn lg:hidden min-w-11 min-h-11 flex items-center justify-center rounded-full border border-[#5E677C] bg-[#4E5668] text-white hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,transform] duration-150 cursor-pointer"
             >
               <LiquidRippleLayer ripples={mobileToggleRipple.ripples} variant="icon" />
               {mobileMenuOpen ? (
@@ -539,7 +539,7 @@ export const LandingPage: React.FC = () => {
                   to="/auth"
                   onPointerDown={heroPrimaryRipple.onPointerDown}
                   onKeyDown={heroPrimaryRipple.onKeyDown}
-                  className="inx-liquid-btn group w-full sm:w-auto inline-flex items-center justify-center gap-2.5 min-h-[48px] sm:min-h-[54px] px-6 sm:px-8 py-3 text-base sm:text-[17px] font-bold rounded-[var(--radius-button)] theme-accent-btn"
+                  className="inx-liquid-btn group w-full sm:w-auto inline-flex items-center justify-center gap-2.5 min-h-12 sm:min-h-13.5 px-6 sm:px-8 py-3 text-base sm:text-[17px] font-bold rounded-(--radius-button) theme-accent-btn"
                 >
                   <LiquidRippleLayer ripples={heroPrimaryRipple.ripples} variant="primary" />
                   <span>Get Started</span>
@@ -556,7 +556,7 @@ export const LandingPage: React.FC = () => {
                   }}
                   onPointerDown={heroSecondaryRipple.onPointerDown}
                   onKeyDown={heroSecondaryRipple.onKeyDown}
-                  className="inx-liquid-btn solid-button w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] sm:min-h-[54px] px-6 sm:px-8 py-3 text-base sm:text-[17px] font-semibold rounded-[var(--radius-button)]"
+                  className="inx-liquid-btn solid-button w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-12 sm:min-h-13.5 px-6 sm:px-8 py-3 text-base sm:text-[17px] font-semibold rounded-(--radius-button)"
                 >
                   <LiquidRippleLayer ripples={heroSecondaryRipple.ripples} variant="secondary" />
                   About the Expo
@@ -569,7 +569,7 @@ export const LandingPage: React.FC = () => {
               variants={scaleIn}
               initial={reducedMotion ? false : 'hidden'}
               animate="visible"
-              className="hero-visual min-h-[250px] sm:min-h-[380px] lg:min-h-[480px]"
+              className="hero-visual min-h-62.5 sm:min-h-95 lg:min-h-120"
             >
               <div
                 aria-hidden="true"
@@ -587,7 +587,7 @@ export const LandingPage: React.FC = () => {
                     'radial-gradient(ellipse at center, rgba(16, 36, 66, 0.20) 0%, rgba(16, 36, 66, 0.06) 55%, transparent 80%)',
                 }}
               />
-              <div className="relative z-10 w-full max-w-[300px] sm:max-w-[420px] lg:max-w-[460px] h-[250px] sm:h-[380px] lg:h-[480px] flex items-center justify-center">
+              <div className="relative z-10 w-full max-w-75 sm:max-w-105 lg:max-w-115 h-62.5 sm:h-95 lg:h-120 flex items-center justify-center">
                 <ErrorBoundary
                   fallback={
                     <div className="w-40 h-40 rounded-3xl navy-card flex flex-col items-center justify-center gap-2 text-center p-4">

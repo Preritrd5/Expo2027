@@ -55,7 +55,7 @@ test('Global CSS, Primitives, Shell & Auth enforce >=44px touch targets, 16px mo
   assert.match(robotSrc, /isMobileViewport/);
   assert.match(robotSrc, /saveData/);
   assert.match(robotSrc, /liveRef\.current\.pinned\s*=\s*!liveRef\.current\.pinned/);
-  assert.match(landingSrc, /min-w-\[44px\] min-h-\[44px\]/);
+  assert.match(landingSrc, /min-w-11 min-h-11|min-w-\[44px\] min-h-\[44px\]/);
 });
 
 test('Student, Judge, Volunteer, and Admin portals implement dedicated mobile UX & request deduplication', async () => {
