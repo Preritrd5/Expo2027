@@ -293,7 +293,7 @@ export const AdminOverview: React.FC<{
       {filterOptions && (
         <Card padding="sm">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 [&>select]:flex-1 sm:[&>select]:flex-initial sm:[&>select]:w-auto">
+            <div className="w-full sm:w-auto grid grid-cols-1 min-[420px]:grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 [&>select]:w-full sm:[&>select]:w-auto">
               <select
                 aria-label="Filter overview by department"
                 value={deptFilter}

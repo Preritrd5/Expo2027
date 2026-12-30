@@ -1112,11 +1112,15 @@ type SceneProps = Omit<RobotProps, 'screenSettings'> & {
   screenSettings: ScreenSettingsType
 }
 
-const Scene = ({ running, ledColor, ...robot }: SceneProps) => (
+const Scene = ({ running, ledColor, isMobileViewport, ...robot }: SceneProps & { isMobileViewport: boolean }) => (
   <Canvas
     frameloop={running ? 'always' : 'demand'}
-    dpr={[1, MAX_PIXEL_RATIO]}
-    gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
+    dpr={isMobileViewport ? [1, 1.35] : [1, MAX_PIXEL_RATIO]}
+    gl={{
+      alpha: true,
+      antialias: !isMobileViewport,
+      powerPreference: isMobileViewport ? 'low-power' : 'high-performance',
+    }}
     camera={{ position: [0, CAM_Y, CAM_Z], fov: FOV, near: 0.1, far: 40 }}
     onCreated={({ camera }) => camera.lookAt(0, 0.2, 0)}
   >
@@ -1128,7 +1132,7 @@ const Scene = ({ running, ledColor, ...robot }: SceneProps) => (
 
     {/* A studio built from light panels instead of a downloaded HDRI: no request, rendered once per LED colour */}
     <Suspense fallback={null}>
-      <Environment key={ledColor} resolution={256} frames={1}>
+      <Environment key={ledColor} resolution={isMobileViewport ? 128 : 256} frames={1}>
         <Lightformer form='rect' intensity={2.4} position={[0, 6, 3]} scale={[12, 4, 1]} rotation-x={Math.PI / 2} />
         <Lightformer form='rect' intensity={1.6} position={[-6, 1, 2]} scale={[4, 10, 1]} rotation-y={Math.PI / 2} />
         <Lightformer form='rect' intensity={1.2} position={[6, 1, 2]} scale={[4, 10, 1]} rotation-y={-Math.PI / 2} />
@@ -1201,6 +1205,18 @@ function CompanionRobotBase({
 
   // Hooks
   const reduce = useSyncExternalStore(reducedMotionStore.subscribe, reducedMotionStore.get, getFalse)
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth < 768,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mq = window.matchMedia('(max-width: 767px)')
+    const sync = () => setIsMobileViewport(mq.matches)
+    sync()
+    mq.addEventListener?.('change', sync)
+    return () => mq.removeEventListener?.('change', sync)
+  }, [])
 
   const tabVisible = useSyncExternalStore(
     subscribeVisibility,
@@ -1226,7 +1242,10 @@ function CompanionRobotBase({
   )
 
   // Vars
-  const running = onScreen && tabVisible && !reduce
+  const saveData =
+    typeof navigator !== 'undefined' &&
+    Boolean((navigator as { connection?: { saveData?: boolean } }).connection?.saveData)
+  const running = onScreen && tabVisible && !reduce && !saveData
 
   // The live settings the frame loop reads
   useEffect(() => {
@@ -1334,7 +1353,12 @@ function CompanionRobotBase({
       aria-label='A white 3D companion robot on two wheels'
       {...props}
       ref={rootRef}
-      className={cn('relative mx-auto aspect-[4/5]', className)}
+      onClick={() => {
+        if (openOn === 'hover') {
+          liveRef.current.pinned = !liveRef.current.pinned
+        }
+      }}
+      className={cn('relative mx-auto aspect-[4/5] touch-manipulation cursor-pointer', className)}
       style={{ width: '100%', height: '100%', maxWidth: size, ...style }}
     >
       {seen && (
@@ -1348,6 +1372,7 @@ function CompanionRobotBase({
             <SceneBoundary>
               <Scene
                 running={running}
+                isMobileViewport={isMobileViewport}
                 liveRef={liveRef}
                 shellColor={shellColor}
                 metalColor={metalColor}

@@ -58,16 +58,16 @@ export const BrandMark: React.FC<{
    BUTTON SYSTEM & SHARED CLASS TOKENS
    ========================================================================== */
 export const inputClass =
-  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-4 py-2.5 text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 sm:px-4 py-2.5 text-base md:text-[15px] text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const readOnlyInputClass =
-  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] px-4 py-2.5 text-[15px] font-medium text-[var(--text-secondary)] placeholder:text-[var(--text-placeholder)] focus:outline-none cursor-default select-text transition-[background-color,border-color] duration-150';
+  'w-full min-w-0 min-h-[48px] rounded-[var(--radius-input)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] px-3.5 sm:px-4 py-2.5 text-base md:text-[15px] font-medium text-[var(--text-secondary)] placeholder:text-[var(--text-placeholder)] focus:outline-none cursor-default select-text transition-[background-color,border-color] duration-150';
 
 export const selectClass =
-  'w-full min-w-0 min-h-[48px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+  'w-full min-w-0 min-h-[48px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3.5 py-2 text-base md:text-[15px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-55 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const selectCompactClass =
-  'min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
+  'min-h-[44px] sm:min-h-[38px] max-w-full rounded-[var(--radius-input)] bg-[var(--bg-input)] border border-[var(--border-default)] hover:border-[var(--border-strong)] px-3 py-1.5 text-base md:text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--focus-outline)] focus:ring-2 focus:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed transition-[background-color,border-color,box-shadow] duration-150';
 
 export const buttonPrimary =
   'btn-primary inline-flex items-center justify-center gap-2 min-h-[50px] px-5 py-2.5 text-base font-semibold rounded-[var(--radius-button)] disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap shrink-0 cursor-pointer';
@@ -109,9 +109,9 @@ const VARIANT_MAP: Record<ButtonVariant, string> = {
 };
 
 const SIZE_MAP: Record<ButtonSize, string> = {
-  sm: 'min-h-[42px] px-4 py-2 text-[14px] gap-2',
-  md: 'min-h-[50px] px-5 py-2.5 text-[15px] sm:text-base gap-2',
-  lg: 'min-h-[54px] px-6 py-3 text-base sm:text-[17px] gap-2.5',
+  sm: 'min-h-[44px] sm:min-h-[42px] px-3.5 sm:px-4 py-2 text-[14px] gap-2',
+  md: 'min-h-[48px] sm:min-h-[50px] px-4 sm:px-5 py-2.5 text-[15px] sm:text-base gap-2',
+  lg: 'min-h-[52px] sm:min-h-[54px] px-5 sm:px-6 py-3 text-base sm:text-[17px] gap-2.5',
   icon: 'min-h-[44px] min-w-[44px] p-2.5 text-base',
 };
 
@@ -549,6 +549,7 @@ export const QRImage: React.FC<{ value: string; size?: number; alt?: string; cla
       width={size}
       height={size}
       alt={alt}
+      style={{ imageRendering: 'pixelated' }}
       className={`max-w-full h-auto aspect-square rounded-[var(--radius-sm)] bg-white p-1.5 border border-[var(--border-subtle)] ${className}`}
     />
   );
@@ -639,10 +640,9 @@ export const Modal: React.FC<{
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
           style={{
             zIndex: 'var(--z-modal)',
-            paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
             paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
           }}
         >
@@ -668,11 +668,11 @@ export const Modal: React.FC<{
             initial="hidden"
             animate="visible"
             exit="exit"
-            className={`relative z-10 w-full ${maxWidth} max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] flex flex-col rounded-[var(--radius-modal)] dark-surface theme-elevated overflow-hidden my-auto focus:outline-none`}
+            className={`relative z-10 w-full ${maxWidth} max-h-[92dvh] sm:max-h-[calc(100dvh-2.5rem)] flex flex-col rounded-t-[24px] rounded-b-none sm:rounded-[var(--radius-modal)] dark-surface theme-elevated overflow-hidden sm:my-auto focus:outline-none`}
             style={{ boxShadow: 'var(--shadow-lg)' }}
           >
             {!hideHeader && (
-              <div className="shrink-0 flex items-start justify-between gap-3 sm:gap-4 px-5 sm:px-7 py-4 sm:py-5 border-b border-[#32466A]">
+              <div className="shrink-0 flex items-start justify-between gap-3 sm:gap-4 px-4 sm:px-7 py-3.5 sm:py-5 border-b border-[#32466A]">
                 <div className="min-w-0 flex-1">
                   {headerContent ? (
                     <div className="space-y-2.5">
@@ -705,13 +705,20 @@ export const Modal: React.FC<{
                   type="button"
                   onClick={onClose}
                   aria-label="Close dialog"
-                  className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] transition-colors cursor-pointer shrink-0"
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] transition-colors cursor-pointer shrink-0"
                 >
                   <X className="w-5 h-5" aria-hidden="true" />
                 </button>
               </div>
             )}
-            <div className={`flex-1 min-h-0 overflow-y-auto ${noBodyPadding ? '' : 'p-5 sm:p-7'}`}>
+            <div
+              className={`flex-1 min-h-0 overflow-y-auto overscroll-contain ${noBodyPadding ? '' : 'p-4 sm:p-7'}`}
+              style={
+                noBodyPadding
+                  ? undefined
+                  : { paddingBottom: 'max(1.125rem, env(safe-area-inset-bottom))' }
+              }
+            >
               {children}
             </div>
           </motion.div>

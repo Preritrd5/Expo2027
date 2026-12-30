@@ -146,7 +146,7 @@ export const SearchableSectionSelect: React.FC<{
                   onChange(sec);
                   setOpen(false);
                 }}
-                className={`w-full flex items-center justify-between px-3 py-2 rounded-[var(--radius-sm)] text-sm text-left transition-colors cursor-pointer ${
+                className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2 rounded-[var(--radius-sm)] text-sm text-left transition-colors cursor-pointer ${
                   active
                     ? 'bg-[#2563EB] text-white font-semibold'
                     : 'text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)]'
@@ -303,12 +303,12 @@ export const SearchableRoomSelect: React.FC<{
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search room, block, or cohort..."
                 aria-label="Filter compatible rooms"
-                className="w-full rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-default)] pl-9 pr-3 py-2 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)]"
+                className="w-full min-h-[44px] rounded-[var(--radius-sm)] bg-[var(--bg-input)] border border-[var(--border-default)] pl-9 pr-3 py-2 text-base sm:text-sm text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] focus:outline-none focus:border-[var(--focus-outline)]"
               />
             </div>
           </div>
 
-          <div className="max-h-60 overflow-y-auto p-1.5 space-y-1">
+          <div className="max-h-60 overflow-y-auto overscroll-contain p-1.5 space-y-1">
             <button
               type="button"
               role="option"
@@ -317,7 +317,7 @@ export const SearchableRoomSelect: React.FC<{
                 onChange('');
                 setOpen(false);
               }}
-              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-[var(--radius-sm)] text-sm text-left cursor-pointer ${
+              className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-[var(--radius-sm)] text-sm text-left cursor-pointer ${
                 !value.trim()
                   ? 'bg-[#2563EB] text-white font-semibold'
                   : 'text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)]'
@@ -344,13 +344,13 @@ export const SearchableRoomSelect: React.FC<{
                         onChange(c.room.roomNo);
                         setOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-sm)] text-sm text-left cursor-pointer ${
+                      className={`w-full min-h-[44px] flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-sm)] text-sm text-left cursor-pointer ${
                         selected
                           ? 'bg-[#2563EB] text-white font-semibold'
                           : 'text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)]'
                       }`}
                     >
-                      <span className="truncate font-mono text-[13.5px]">{c.displayLabel}</span>
+                      <span className="break-words sm:truncate font-mono text-[13px] sm:text-[13.5px]">{c.displayLabel}</span>
                       {selected && <Check className="w-4 h-4 shrink-0" aria-hidden="true" />}
                     </button>
                   );
@@ -370,13 +370,13 @@ export const SearchableRoomSelect: React.FC<{
                     role="option"
                     aria-disabled="true"
                     disabled
-                    className="w-full flex flex-col px-3 py-2 rounded-[var(--radius-sm)] text-left opacity-50 cursor-not-allowed"
+                    className="w-full min-h-[44px] flex flex-col px-3 py-2 rounded-[var(--radius-sm)] text-left opacity-50 cursor-not-allowed"
                   >
-                    <span className="truncate font-mono text-[13px] text-[var(--text-secondary)]">
+                    <span className="break-words sm:truncate font-mono text-[12.5px] sm:text-[13px] text-[var(--text-secondary)]">
                       {c.displayLabel}
                     </span>
                     {c.unavailableReason && (
-                      <span className="text-[11.5px] text-[var(--text-muted)]">
+                      <span className="text-[11.5px] text-[var(--text-muted)] break-words">
                         {c.unavailableReason}
                       </span>
                     )}

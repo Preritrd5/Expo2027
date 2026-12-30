@@ -5,6 +5,9 @@ import {
   CameraOff,
   CheckCircle2,
   Clock,
+  Flashlight,
+  FlashlightOff,
+  RefreshCw,
   Search,
   Upload,
   Users,
@@ -96,6 +99,15 @@ export const VolunteerPortal: React.FC<{
   const [listError, setListError] = useState<string | null>(null);
 
   const [scannerState, setScannerState] = useState<ScannerState>('idle');
+  const [availableCameras, setAvailableCameras] = useState<Array<{ id: string; label: string }>>([]);
+  const [activeCameraIndex, setActiveCameraIndex] = useState(0);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
+  const [scanFeedback, setScanFeedback] = useState<{
+    variant: 'success' | 'warning' | 'error';
+    title: string;
+    detail: string;
+  } | null>(null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [marking, setMarking] = useState(false);
   const [markingTargetId, setMarkingTargetId] = useState<string | null>(null);
@@ -103,6 +115,7 @@ export const VolunteerPortal: React.FC<{
 
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const cameraSessionRef = useRef(0);
+  const lastDecodedRef = useRef<{ token: string; at: number } | null>(null);
   const lookupEpochRef = useRef(0);
   const listControllerRef = useRef<AbortController | null>(null);
   const fileScannerId = 'inx-photo-scanner-tmp';
@@ -150,6 +163,8 @@ export const VolunteerPortal: React.FC<{
 
   const stopCamera = useCallback(async (nextState: ScannerState = 'idle') => {
     cameraSessionRef.current += 1;
+    setTorchOn(false);
+    setTorchSupported(false);
     const instance = scannerRef.current;
     scannerRef.current = null;
     if (instance) {
@@ -207,6 +222,7 @@ export const VolunteerPortal: React.FC<{
     const epoch = ++lookupEpochRef.current;
     setLookupBusy(true);
     setLookupError(null);
+    setScanFeedback(null);
     try {
       const res = await apiFetch<LoadedTeam>('/api/volunteer/lookup-team', {
         method: 'POST',
@@ -214,13 +230,30 @@ export const VolunteerPortal: React.FC<{
       });
       if (epoch !== lookupEpochRef.current) return;
       setLoaded(res);
-      if (res.matchedBy === 'student' && res.matchedStudentId) {
-        const matchedMember = res.members.find((m) => m.id === res.matchedStudentId);
-        setSelectedIds(
-          matchedMember && !matchedMember.present ? new Set([matchedMember.id]) : new Set(),
-        );
+      const matchedMember =
+        res.matchedBy === 'student' && res.matchedStudentId
+          ? res.members.find((m) => m.id === res.matchedStudentId) ?? null
+          : null;
+      const allPresent = res.members.length > 0 && res.members.every((m) => m.present);
+
+      if (matchedMember) {
+        setSelectedIds(!matchedMember.present ? new Set([matchedMember.id]) : new Set());
+        if (matchedMember.present) {
+          setScanFeedback({
+            variant: 'warning',
+            title: 'Already Checked In',
+            detail: `${matchedMember.fullName} (${matchedMember.studentCode}) is already marked present for ${res.team.teamName}.`,
+          });
+        }
       } else {
         setSelectedIds(new Set(res.members.filter((m) => !m.present).map((m) => m.id)));
+        if (allPresent) {
+          setScanFeedback({
+            variant: 'warning',
+            title: 'Already Checked In',
+            detail: `All ${res.members.length} member(s) in ${res.team.teamName} are already marked present.`,
+          });
+        }
       }
       if (fromCamera) {
         setScannerState('idle');
@@ -230,6 +263,17 @@ export const VolunteerPortal: React.FC<{
       if (epoch !== lookupEpochRef.current) return;
       const msg = err instanceof Error ? err.message : 'No team matched this QR code or ID.';
       setLookupError(msg);
+      const status = (err as { status?: number })?.status;
+      setScanFeedback({
+        variant: 'error',
+        title:
+          status === 403
+            ? 'Unauthorized QR'
+            : status === 0 || status === 408
+              ? 'Network Failure'
+              : 'Invalid QR / ID',
+        detail: msg,
+      });
       if (fromCamera) {
         setScannerState('unrecognized');
       }
@@ -241,10 +285,14 @@ export const VolunteerPortal: React.FC<{
     }
   };
 
-  const startCamera = async () => {
-    if (cameraOpen) return;
+  const startCamera = async (forcedCameraIndex?: number) => {
+    if (cameraOpen && forcedCameraIndex === undefined) return;
+    if (cameraOpen && forcedCameraIndex !== undefined) {
+      await stopCamera('idle');
+    }
     const session = ++cameraSessionRef.current;
     setLookupError(null);
+    setScanFeedback(null);
     setScannerState('requesting');
 
     // Wait a tick for #inx-vol-camera mount
@@ -253,8 +301,32 @@ export const VolunteerPortal: React.FC<{
 
     setScannerState('initializing');
     try {
-      const { Html5Qrcode: Html5QrcodeCtor } = await import('html5-qrcode');
+      const html5QrModule = await import('html5-qrcode');
+      const Html5QrcodeCtor = html5QrModule.Html5Qrcode;
       if (session !== cameraSessionRef.current) return;
+
+      let cameraConfig: string | { facingMode: string } = { facingMode: 'environment' };
+      try {
+        const cams = await Html5QrcodeCtor.getCameras();
+        if (cams.length > 0 && session === cameraSessionRef.current) {
+          // Prioritize rear/back camera on initial open
+          const rearIdx = cams.findIndex((c) => /back|rear|environment/i.test(c.label));
+          const sorted =
+            rearIdx > 0
+              ? [cams[rearIdx], ...cams.filter((_, idx) => idx !== rearIdx)]
+              : cams;
+          setAvailableCameras(sorted.map((c) => ({ id: c.id, label: c.label })));
+          const chosenIdx =
+            forcedCameraIndex !== undefined
+              ? forcedCameraIndex % sorted.length
+              : 0;
+          setActiveCameraIndex(chosenIdx);
+          cameraConfig = sorted[chosenIdx].id;
+        }
+      } catch {
+        // fallback cleanly to facingMode: environment
+      }
+
       const instance = new Html5QrcodeCtor('inx-vol-camera');
       if (session !== cameraSessionRef.current) {
         instance.clear();
@@ -263,10 +335,29 @@ export const VolunteerPortal: React.FC<{
       scannerRef.current = instance;
 
       await instance.start(
-        { facingMode: 'environment' },
-        { fps: 10, qrbox: { width: 220, height: 220 } },
+        cameraConfig,
+        {
+          fps: 10,
+          aspectRatio: 1,
+          qrbox: (viewfinderWidth, viewfinderHeight) => {
+            const edge = Math.max(
+              160,
+              Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.72),
+            );
+            return { width: edge, height: edge };
+          },
+        },
         async (decoded) => {
           if (session !== cameraSessionRef.current) return;
+          const now = Date.now();
+          if (
+            lastDecodedRef.current &&
+            lastDecodedRef.current.token === decoded.trim() &&
+            now - lastDecodedRef.current.at < 5000
+          ) {
+            return;
+          }
+          lastDecodedRef.current = { token: decoded.trim(), at: now };
           setScannerState('detected');
           await stopCamera('detected');
           await lookupTeam(decoded, true);
@@ -277,6 +368,19 @@ export const VolunteerPortal: React.FC<{
       if (session !== cameraSessionRef.current) {
         await stopCamera('idle');
         return;
+      }
+      try {
+        const caps = (
+          instance as unknown as {
+            getRunningTrackCameraCapabilities?: () => {
+              torchFeature?: () => { isSupported?: () => boolean };
+            };
+          }
+        ).getRunningTrackCameraCapabilities?.();
+        const hasTorch = Boolean(caps?.torchFeature?.()?.isSupported?.());
+        setTorchSupported(hasTorch);
+      } catch {
+        setTorchSupported(false);
       }
       setScannerState('active');
     } catch (err) {
@@ -293,6 +397,23 @@ export const VolunteerPortal: React.FC<{
         setScannerState('error');
         onToast('error', 'Camera unavailable. Use Upload QR Image or enter Team ID.');
       }
+    }
+  };
+
+  const toggleTorch = async () => {
+    const instance = scannerRef.current as unknown as {
+      applyVideoConstraints?: (c: MediaTrackConstraints) => Promise<void>;
+    } | null;
+    if (!instance?.applyVideoConstraints || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      await instance.applyVideoConstraints({
+        advanced: [{ torch: next } as MediaTrackConstraintSet],
+      });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+      onToast('error', 'Flashlight control is unavailable on this device.');
     }
   };
 
@@ -343,6 +464,16 @@ export const VolunteerPortal: React.FC<{
         method: 'POST',
         body: JSON.stringify({ studentIds, present }),
       });
+      if (present && loaded) {
+        const markedNames = loaded.members
+          .filter((m) => studentIds.includes(m.id))
+          .map((m) => `${m.fullName} (${m.studentCode})`);
+        setScanFeedback({
+          variant: 'success',
+          title: 'Successful Check-In',
+          detail: `${markedNames.join(', ')} · ${loaded.team.teamName} · Room ${loaded.team.roomNo || 'Pending'}`,
+        });
+      }
       onToast(
         'success',
         present
@@ -359,7 +490,13 @@ export const VolunteerPortal: React.FC<{
       }
       await loadList();
     } catch (err) {
-      onToast('error', err instanceof Error ? err.message : 'Could not update attendance.');
+      const msg = err instanceof Error ? err.message : 'Could not update attendance.';
+      setScanFeedback({
+        variant: 'error',
+        title: 'Attendance Recording Failed',
+        detail: msg,
+      });
+      onToast('error', msg);
     } finally {
       setMarking(false);
       setMarkingTargetId(null);
@@ -461,12 +598,12 @@ export const VolunteerPortal: React.FC<{
           </div>
 
           {/* Primary Camera + Image Scan Actions */}
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:flex sm:flex-wrap gap-2">
             <Button
               size="sm"
               variant={cameraOpen ? 'danger' : 'primary'}
               onClick={() => (cameraOpen ? void stopCamera('idle') : void startCamera())}
-              className="min-h-[40px]"
+              className="min-[380px]:col-span-2 sm:col-span-1"
             >
               {cameraOpen ? (
                 <CameraOff className="w-4 h-4" aria-hidden="true" />
@@ -476,8 +613,34 @@ export const VolunteerPortal: React.FC<{
               {cameraOpen ? 'Stop Camera' : 'Open Camera'}
             </Button>
 
-            <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
-              <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+            {cameraOpen && availableCameras.length > 1 && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => void startCamera(activeCameraIndex + 1)}
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                Switch Camera
+              </Button>
+            )}
+
+            {cameraOpen && torchSupported && (
+              <Button
+                size="sm"
+                variant={torchOn ? 'gold' : 'secondary'}
+                onClick={() => void toggleTorch()}
+              >
+                {torchOn ? (
+                  <FlashlightOff className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Flashlight className="w-4 h-4" aria-hidden="true" />
+                )}
+                {torchOn ? 'Light Off' : 'Flashlight'}
+              </Button>
+            )}
+
+            <label className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[42px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
+              <Camera className="w-4 h-4" aria-hidden="true" />
               Take Photo
               <input
                 type="file"
@@ -493,8 +656,8 @@ export const VolunteerPortal: React.FC<{
               />
             </label>
 
-            <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+            <label className="inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[42px] px-3 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--bg-interactive)] text-[var(--text-primary)] hover:bg-[var(--bg-interactive-hover)] border border-[var(--border-subtle)] hover:border-[var(--border-default)] transition-colors cursor-pointer whitespace-nowrap">
+              <Upload className="w-4 h-4" aria-hidden="true" />
               {photoBusy ? 'Scanning…' : 'Upload QR Image'}
               <input
                 type="file"
@@ -510,11 +673,18 @@ export const VolunteerPortal: React.FC<{
             </label>
           </div>
 
+          {scanFeedback && (
+            <Alert variant={scanFeedback.variant}>
+              <strong className="block font-semibold">{scanFeedback.title}</strong>
+              <span className="text-sm">{scanFeedback.detail}</span>
+            </Alert>
+          )}
+
           {/* Camera Viewfinder */}
           {cameraOpen && (
             <div className="space-y-2">
-              <div className="relative rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-input)] border border-[var(--border-default)] min-h-[220px]">
-                <div id="inx-vol-camera" className="w-full" />
+              <div className="relative rounded-[var(--radius-md)] overflow-hidden bg-[var(--bg-input)] border border-[var(--border-default)] aspect-square sm:aspect-[4/3] max-h-[340px] w-full">
+                <div id="inx-vol-camera" className="w-full h-full" />
                 {(scannerState === 'requesting' || scannerState === 'initializing') && (
                   <div className="absolute inset-0 z-20 flex items-center justify-center bg-[var(--bg-input)]/95">
                     <RippleLoader
@@ -689,18 +859,35 @@ export const VolunteerPortal: React.FC<{
                   )}
                 </div>
 
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setLoaded(null);
-                    setSelectedIds(new Set());
-                    setLookupError(null);
-                  }}
-                >
-                  <X className="w-3.5 h-3.5" aria-hidden="true" />
-                  Clear Team
-                </Button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setLoaded(null);
+                      setSelectedIds(new Set());
+                      setLookupError(null);
+                      setScanFeedback(null);
+                      void startCamera();
+                    }}
+                  >
+                    <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                    Scan Next
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setLoaded(null);
+                      setSelectedIds(new Set());
+                      setLookupError(null);
+                      setScanFeedback(null);
+                    }}
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    Clear
+                  </Button>
+                </div>
               </div>
 
               {/* Bulk Selection Toolbar */}

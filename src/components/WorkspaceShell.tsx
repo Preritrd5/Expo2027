@@ -445,7 +445,7 @@ export const WorkspaceShell: React.FC = () => {
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label="Close navigation menu"
-            className="lg:hidden min-w-[42px] min-h-[42px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] cursor-pointer shrink-0"
+            className="lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-[var(--radius-sm)] text-[#B0BDD1] hover:text-[#FFFFFF] hover:bg-[#2F466E] cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
@@ -606,7 +606,7 @@ export const WorkspaceShell: React.FC = () => {
                 onPointerDown={mobileMenuRipple.onPointerDown}
                 onKeyDown={mobileMenuRipple.onKeyDown}
                 aria-label="Open navigation menu"
-                className="inx-liquid-btn lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full bg-[#4E5668] border border-[#5E677C] text-white hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,border-color,transform] duration-150 cursor-pointer shrink-0"
+                className="inx-liquid-btn lg:hidden min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full bg-[#4E5668] border border-[#5E677C] text-white hover:bg-[#5A6378] active:scale-[0.97] transition-[background-color,border-color,transform] duration-150 cursor-pointer shrink-0"
               >
                 <LiquidRippleLayer ripples={mobileMenuRipple.ripples} variant="icon" />
                 <Menu className="w-5 h-5" aria-hidden="true" />
@@ -657,7 +657,7 @@ export const WorkspaceShell: React.FC = () => {
                   aria-expanded={accountOpen}
                   aria-haspopup="menu"
                   aria-label={`Account menu for ${user.fullName}`}
-                  className="inx-liquid-btn h-[40px] sm:h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-[#5E677C] bg-[#4E5668] hover:bg-[#5A6378] hover:border-[#FFD447] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 cursor-pointer"
+                  className="inx-liquid-btn h-[44px] inline-flex items-center gap-2 pl-1.5 pr-2.5 sm:pr-3 py-1 rounded-full border border-[#5E677C] bg-[#4E5668] hover:bg-[#5A6378] hover:border-[#FFD447] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 cursor-pointer"
                 >
                   <LiquidRippleLayer ripples={accountTriggerRipple.ripples} variant="icon" />
                   <span

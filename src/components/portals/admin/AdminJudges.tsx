@@ -1399,49 +1399,94 @@ export const AdminJudges: React.FC<{
                 description="Register judges and assign them to rooms to monitor live scoring progress."
               />
             ) : (
-              <div className="table-shell overflow-x-auto">
-                <table className="w-full text-base text-left min-w-[760px]">
-                  <thead className="table-head">
-                    <tr>
-                      <th className="py-4 px-5 font-semibold">Judge</th>
-                      <th className="py-4 px-5 font-semibold">Assigned Rooms</th>
-                      <th className="py-4 px-5 font-semibold text-right">Teams</th>
-                      <th className="py-4 px-5 font-semibold text-right">Submitted</th>
-                      <th className="py-4 px-5 font-semibold text-right">Drafts</th>
-                      <th className="py-4 px-5 font-semibold text-right">Pending</th>
-                      <th className="py-4 px-5 font-semibold text-right">Completion</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {judgeProgress.map((jp) => (
-                      <tr key={jp.judgeId} className="table-row">
-                        <td className="py-4 px-5">
-                          <p className="text-base font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
-                          <p className="text-sm text-[var(--text-muted)] mt-0.5">{jp.organization}</p>
-                        </td>
-                        <td className="py-4 px-5 font-mono text-[15px] text-[var(--text-secondary)]">
-                          {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
-                          {jp.assignedTeams}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-success-text)]">
-                          {jp.completedEvaluations}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-warning-text)]">
-                          {jp.draftEvaluations}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
-                          {jp.pendingEvaluations}
-                        </td>
-                        <td className="py-4 px-5 text-right font-mono text-base font-bold tabular-nums theme-accent-text">
-                          {jp.progressPct}%
-                        </td>
+              <>
+                <div className="hidden md:block table-shell overflow-x-auto">
+                  <table className="w-full text-base text-left min-w-[760px]">
+                    <thead className="table-head">
+                      <tr>
+                        <th className="py-4 px-5 font-semibold">Judge</th>
+                        <th className="py-4 px-5 font-semibold">Assigned Rooms</th>
+                        <th className="py-4 px-5 font-semibold text-right">Teams</th>
+                        <th className="py-4 px-5 font-semibold text-right">Submitted</th>
+                        <th className="py-4 px-5 font-semibold text-right">Drafts</th>
+                        <th className="py-4 px-5 font-semibold text-right">Pending</th>
+                        <th className="py-4 px-5 font-semibold text-right">Completion</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {judgeProgress.map((jp) => (
+                        <tr key={jp.judgeId} className="table-row">
+                          <td className="py-4 px-5">
+                            <p className="text-base font-semibold text-[var(--text-heading)]">{jp.judgeName}</p>
+                            <p className="text-sm text-[var(--text-muted)] mt-0.5">{jp.organization}</p>
+                          </td>
+                          <td className="py-4 px-5 font-mono text-[15px] text-[var(--text-secondary)]">
+                            {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
+                          </td>
+                          <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
+                            {jp.assignedTeams}
+                          </td>
+                          <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-success-text)]">
+                            {jp.completedEvaluations}
+                          </td>
+                          <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums text-[var(--status-warning-text)]">
+                            {jp.draftEvaluations}
+                          </td>
+                          <td className="py-4 px-5 text-right font-mono text-base font-semibold tabular-nums">
+                            {jp.pendingEvaluations}
+                          </td>
+                          <td className="py-4 px-5 text-right font-mono text-base font-bold tabular-nums theme-accent-text">
+                            {jp.progressPct}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Mobile Per-Judge Progress Cards */}
+                <div className="grid grid-cols-1 gap-3 md:hidden">
+                  {judgeProgress.map((jp) => (
+                    <div
+                      key={jp.judgeId}
+                      className="p-4 rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] space-y-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                            {jp.judgeName}
+                          </p>
+                          <p className="text-xs text-[var(--text-muted)] truncate">{jp.organization}</p>
+                        </div>
+                        <span className="font-mono text-sm font-bold theme-accent-text shrink-0">
+                          {jp.progressPct}%
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-[var(--text-secondary)]">
+                        Rooms: {jp.assignedRooms.length > 0 ? jp.assignedRooms.join(', ') : 'None'}
+                      </p>
+                      <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-[var(--border-subtle)] text-center text-[11px] font-mono">
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Teams</span>
+                          <strong className="text-xs text-[var(--text-heading)]">{jp.assignedTeams}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Done</span>
+                          <strong className="text-xs text-[var(--status-success-text)]">{jp.completedEvaluations}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Draft</span>
+                          <strong className="text-xs text-[var(--status-warning-text)]">{jp.draftEvaluations}</strong>
+                        </div>
+                        <div>
+                          <span className="text-[var(--text-muted)] block">Pending</span>
+                          <strong className="text-xs text-[var(--text-heading)]">{jp.pendingEvaluations}</strong>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </Card>
         </div>

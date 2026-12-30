@@ -78,10 +78,11 @@
 .auth-back-link {
   display: inline-flex;
   align-items: center;
+  min-height: 44px;
   gap: 8px;
-  padding: 6px 10px 6px 4px;
+  padding: 6px 12px 6px 6px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 10px;
   background: transparent;
   color: var(--auth-secondary);
   font-family: inherit;
@@ -477,7 +478,10 @@
 
 /* LINKS */
 .auth-link {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 2px;
   border: none;
   background: transparent;
   font-family: inherit;
@@ -1113,12 +1117,25 @@
   }
 
   .auth-form-panel {
-    padding: 36px 28px;
-    border-right: none;
+    padding:
+      max(24px, env(safe-area-inset-top))
+      20px
+      max(32px, env(safe-area-inset-bottom));
+    align-items: flex-start;
+    scroll-padding-bottom: 120px;
   }
 
   .auth-form-container {
+    width: 100%;
     max-width: 480px;
+    margin: 0 auto;
+    gap: 18px;
+  }
+
+  .auth-brand-logo {
+    width: 60px;
+    height: 60px;
+    margin-bottom: 8px;
   }
 
   .auth-form-wide {
@@ -1135,14 +1152,15 @@
 
 @media (max-width: 540px) {
   .auth-form-panel {
+    border-right: none;
     padding:
-      max(28px, env(safe-area-inset-top))
-      20px
+      max(20px, env(safe-area-inset-top))
+      16px
       max(28px, env(safe-area-inset-bottom));
   }
 
   .auth-form-container {
-    gap: 24px;
+    gap: 18px;
   }
 
   .auth-form-columns {
@@ -1150,11 +1168,11 @@
   }
 
   .auth-role-list {
-    gap: 14px;
+    gap: 12px;
   }
 
   .auth-role-card {
-    min-height: 90px;
+    min-height: 84px;
     gap: 14px;
     padding: 16px;
   }
@@ -1174,8 +1192,8 @@
   }
 
   .auth-brand-logo {
-    width: 72px;
-    height: 72px;
+    width: 58px;
+    height: 58px;
   }
 
   .auth-brand-name {

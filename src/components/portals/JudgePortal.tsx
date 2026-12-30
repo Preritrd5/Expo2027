@@ -872,7 +872,7 @@ export const JudgePortal: React.FC<{
             />
           ) : (
             <Card padding="none">
-              <div className="overflow-x-auto">
+              <div className="hidden md:block overflow-x-auto">
                 <table className="w-full text-base min-w-[780px]">
                   <thead className="table-head">
                     <tr className="text-left">
@@ -931,6 +931,58 @@ export const JudgePortal: React.FC<{
                   </tbody>
                 </table>
               </div>
+
+              {/* Mobile Completed Cards */}
+              <div className="md:hidden divide-y divide-[var(--border-subtle)]">
+                {pagedCompleted.map((t) => {
+                  const ev = t.evaluation!;
+                  const pct =
+                    ev.maxTotal > 0 ? Math.round((ev.totalScore / ev.maxTotal) * 100) : 0;
+                  return (
+                    <div key={t.id} className="p-4 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs font-semibold theme-accent-text">
+                              {t.teamCode}
+                            </span>
+                            <Badge variant="neutral" className="font-mono">
+                              Room {t.roomNo || 'Unassigned'}
+                            </Badge>
+                          </div>
+                          <p className="text-sm font-semibold text-[var(--text-heading)] mt-1 break-words">
+                            {t.teamName}
+                          </p>
+                          <p className="text-xs text-[var(--text-secondary)] break-words">
+                            {t.projectTitle}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-mono text-base font-bold text-[#FFD447] tabular-nums">
+                            {ev.totalScore}/{ev.maxTotal}
+                          </p>
+                          <p className="text-xs font-mono text-[var(--text-muted)]">{pct}%</p>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <span className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)]">
+                          <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+                          {formatDateTime(ev.submittedAt || ev.updatedAt)}
+                        </span>
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setViewingTeam(t)}
+                        >
+                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                          View Evaluation
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
               {totalCompletedPages > 1 && (
                 <div className="flex items-center justify-between px-4 py-3 border-t border-[var(--border-default)] text-xs text-[var(--text-secondary)]">
                   <span>

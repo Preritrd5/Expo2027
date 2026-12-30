@@ -1314,7 +1314,7 @@ export const AdminTeams: React.FC<{
                     type="button"
                     disabled={togglingCertId === t.id}
                     onClick={() => void handleToggleCert(t)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 py-1 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] cursor-pointer"
                   >
                     {t.certificateApproved ? (
                       <CheckSquare className="w-3.5 h-3.5 theme-accent-text" aria-hidden="true" />
@@ -1326,7 +1326,7 @@ export const AdminTeams: React.FC<{
                 </div>
 
                 <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Button size="sm" variant="secondary" onClick={() => setDetailsTeam(t)}>
                       Details
                     </Button>
@@ -1341,7 +1341,7 @@ export const AdminTeams: React.FC<{
                     type="button"
                     onClick={() => setDeleteTarget(t)}
                     aria-label={`Delete ${t.teamName}`}
-                    className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-[var(--radius-sm)] text-[var(--status-danger-text)] hover:bg-[var(--status-danger-bg)] cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>

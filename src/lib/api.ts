@@ -67,10 +67,27 @@ function isAuthLifecyclePath(path: string): boolean {
   );
 }
 
+const inflightGets = new Map<string, Promise<unknown>>();
+
 export async function apiFetch<T = unknown>(
   path: string,
   options: ApiFetchOptions = {},
 ): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (method === 'GET' && !options.signal) {
+    const key = `${activeAuthEpoch}:${activeRole ?? ''}:${authToken ?? ''}:${path}`;
+    const existing = inflightGets.get(key);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+    const pending = executeApiFetch<T>(path, options, false).finally(() => {
+      if (inflightGets.get(key) === pending) {
+        inflightGets.delete(key);
+      }
+    });
+    inflightGets.set(key, pending);
+    return pending;
+  }
   return executeApiFetch<T>(path, options, false);
 }
 

@@ -1,6 +1,45 @@
-import React from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
-import { AnimatedNumber, Button, SearchInput, selectCompactClass } from '../../ui/Primitives.tsx';
+import React, { useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
+import { AnimatedNumber, Badge, Button, Modal, SearchInput, selectCompactClass } from '../../ui/Primitives.tsx';
+
+function collectActiveSelectFilters(
+  node: React.ReactNode,
+  out: Array<{ label: string; value: string; valueLabel: string }>,
+): void {
+  React.Children.forEach(node, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === 'select') {
+      const props = child.props as {
+        value?: string;
+        'aria-label'?: string;
+        children?: React.ReactNode;
+      };
+      const val = typeof props.value === 'string' ? props.value : '';
+      if (val && val !== 'ALL' && val !== 'none' && val !== 'default') {
+        let valueLabel = val;
+        React.Children.forEach(props.children, (opt) => {
+          if (React.isValidElement(opt) && opt.type === 'option') {
+            const optProps = opt.props as { value?: string; children?: React.ReactNode };
+            if (String(optProps.value ?? '') === val && optProps.children) {
+              valueLabel = React.Children.toArray(optProps.children).join('');
+            }
+          }
+        });
+        const aria = (props['aria-label'] || 'Filter')
+          .replace(/^Filter\s+(by\s+)?/i, '')
+          .replace(/^Select\s+/i, '');
+        out.push({
+          label: aria.charAt(0).toUpperCase() + aria.slice(1),
+          value: val,
+          valueLabel,
+        });
+      }
+      return;
+    }
+    const children = (child.props as { children?: React.ReactNode })?.children;
+    if (children) collectActiveSelectFilters(children, out);
+  });
+}
 
 export const AdminPageHeader: React.FC<{
   title: string;
@@ -118,35 +157,150 @@ export const AdminFilterBar: React.FC<{
   hasActiveFilters,
   onResetFilters,
   filters,
-}) => (
-  <div className="navy-card rounded-[var(--radius-card)] p-4 sm:p-5 space-y-3">
-    <div className="flex flex-wrap items-center gap-2.5">
-      <SearchInput
-        value={search}
-        onChange={onSearchChange}
-        placeholder={searchPlaceholder}
-        ariaLabel={searchAriaLabel}
-        className="flex-1 min-w-[min(100%,260px)] max-w-full lg:max-w-md"
-      />
-      {filters && (
-        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2 max-w-full [&>select]:flex-1 sm:[&>select]:flex-initial sm:[&>select]:w-auto [&>select]:min-w-[min(100%,150px)]">
-          {filters}
+}) => {
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+
+  const activeSelectFilters = useMemo(() => {
+    const out: Array<{ label: string; value: string; valueLabel: string }> = [];
+    if (filters) collectActiveSelectFilters(filters, out);
+    return out;
+  }, [filters]);
+
+  const activeFilterCount = activeSelectFilters.length;
+
+  return (
+    <div className="navy-card rounded-[var(--radius-card)] p-4 sm:p-5 space-y-3">
+      <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-2.5">
+        <SearchInput
+          value={search}
+          onChange={onSearchChange}
+          placeholder={searchPlaceholder}
+          ariaLabel={searchAriaLabel}
+          className="w-full md:flex-1 md:min-w-[min(100%,260px)] md:max-w-md"
+        />
+
+        {/* Desktop inline filters */}
+        {filters && (
+          <div className="hidden md:flex md:w-auto flex-wrap items-center gap-2 max-w-full [&>select]:flex-initial sm:[&>select]:w-auto [&>select]:min-w-[min(100%,150px)]">
+            {filters}
+          </div>
+        )}
+
+        {/* Mobile Filters drawer trigger + quick Clear */}
+        {(filters || hasActiveFilters) && (
+          <div className="flex md:hidden items-center gap-2 w-full">
+            {filters && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => setMobileFiltersOpen(true)}
+                aria-label="Open filters drawer"
+                className="flex-1 justify-center"
+              >
+                <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+                <span>Filters</span>
+                {activeFilterCount > 0 && (
+                  <Badge variant="accent" className="ml-1 font-mono !px-2 !py-0.5 text-[11px]">
+                    {activeFilterCount}
+                  </Badge>
+                )}
+              </Button>
+            )}
+            {hasActiveFilters && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={onResetFilters}
+                aria-label="Clear all filters"
+                className="shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                Clear
+              </Button>
+            )}
+          </div>
+        )}
+
+        {/* Desktop Reset */}
+        {hasActiveFilters && (
+          <Button size="sm" variant="ghost" onClick={onResetFilters} className="hidden md:inline-flex">
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            Reset
+          </Button>
+        )}
+      </div>
+
+      {/* Mobile active filter indicator pills */}
+      {(activeFilterCount > 0 || search.trim() !== '') && (
+        <div className="flex md:hidden flex-wrap items-center gap-1.5">
+          {search.trim() !== '' && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs bg-[#1E3254] border border-[#3A5685] text-[#FFD447] cursor-pointer"
+            >
+              <span>Search: &ldquo;{search.trim()}&rdquo;</span>
+              <X className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+          {activeSelectFilters.map((f, idx) => (
+            <span
+              key={`${f.label}-${idx}`}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs bg-[#1F304D] border border-[#364C72] text-[#E2EAF4]"
+            >
+              <span className="text-[#B0BDD1]">{f.label}:</span>
+              <strong className="font-semibold text-[#FFFFFF]">{f.valueLabel}</strong>
+            </span>
+          ))}
         </div>
       )}
-      {hasActiveFilters && (
-        <Button size="sm" variant="ghost" onClick={onResetFilters}>
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          Reset
-        </Button>
+
+      <p className="text-sm text-[var(--text-muted)] tabular-nums">
+        Showing <span className="font-semibold text-[var(--text-heading)]">{resultCount}</span> of{' '}
+        <span className="font-semibold text-[var(--text-heading)]">{totalCount}</span> {unitLabel}
+        {hasActiveFilters ? ' (filtered)' : ''}
+      </p>
+
+      {/* Mobile Filter Bottom Sheet */}
+      {filters && (
+        <Modal
+          open={mobileFiltersOpen}
+          onClose={() => setMobileFiltersOpen(false)}
+          title="Filter Records"
+          subtitle={`Narrow down ${totalCount} ${unitLabel} by criteria below.`}
+          maxWidth="max-w-lg"
+        >
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 [&>select]:w-full">
+              {filters}
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!hasActiveFilters}
+                onClick={() => {
+                  onResetFilters();
+                  setMobileFiltersOpen(false);
+                }}
+              >
+                <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                Clear Filters
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setMobileFiltersOpen(false)}
+              >
+                Apply Filters ({resultCount})
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
     </div>
-    <p className="text-sm text-[var(--text-muted)] tabular-nums">
-      Showing <span className="font-semibold text-[var(--text-heading)]">{resultCount}</span> of{' '}
-      <span className="font-semibold text-[var(--text-heading)]">{totalCount}</span> {unitLabel}
-      {hasActiveFilters ? ' (filtered)' : ''}
-    </p>
-  </div>
-);
+  );
+};
 
 export const AdminPagination: React.FC<{
   page: number;

@@ -29,6 +29,7 @@ import {
   SearchInput,
   TabGroup,
   inputClass,
+  selectClass,
 } from '../../ui/Primitives.tsx';
 import { CubeLoader } from '../../ui/loaders/index.ts';
 import { computeLiveEvaluationSummary, formatDateTime } from '../portalUtils.ts';
@@ -117,6 +118,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
   const [statusFilter, setStatusFilter] = useState<EvaluateFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [mobileQueueOpen, setMobileQueueOpen] = useState(false);
 
   // Selected team ID
   const [selectedTeamId, setSelectedTeamId] = useState<string>('');
@@ -668,35 +670,57 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
               </div>
             )}
             {roomsList.length > 1 && (
-            <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter by assigned room">
-              <button
-                type="button"
-                onClick={() => requestRoomSwitch('ALL')}
-                className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
-                  selectedRoom === 'ALL'
-                    ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
-                    : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
-                }`}
-              >
-                All Rooms ({teams.filter((t) => getTeamEvalState(t) === 'completed').length}/{teams.length})
-              </button>
-              {roomsList.map((roomNo) => {
-                const counts = roomCounts.get(roomNo) ?? { total: 0, done: 0 };
-                return (
-                  <button
-                    key={roomNo}
-                    type="button"
-                    onClick={() => requestRoomSwitch(roomNo)}
-                    className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
-                      selectedRoom === roomNo
-                        ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
-                        : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
-                    }`}
-                  >
-                    Room {roomNo} ({counts.done}/{counts.total})
-                  </button>
-                );
-              })}
+            <div className="w-full sm:w-auto">
+              <div className="sm:hidden">
+                <select
+                  aria-label="Filter by assigned room"
+                  value={selectedRoom}
+                  onChange={(e) => requestRoomSwitch(e.target.value)}
+                  className={selectClass}
+                >
+                  <option value="ALL">
+                    All Rooms ({teams.filter((t) => getTeamEvalState(t) === 'completed').length}/{teams.length})
+                  </option>
+                  {roomsList.map((roomNo) => {
+                    const counts = roomCounts.get(roomNo) ?? { total: 0, done: 0 };
+                    return (
+                      <option key={roomNo} value={roomNo}>
+                        Room {roomNo} ({counts.done}/{counts.total})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              <div className="hidden sm:flex flex-wrap items-center gap-2" role="group" aria-label="Filter by assigned room">
+                <button
+                  type="button"
+                  onClick={() => requestRoomSwitch('ALL')}
+                  className={`px-3 py-1.5 min-h-[38px] rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
+                    selectedRoom === 'ALL'
+                      ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
+                      : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                  }`}
+                >
+                  All Rooms ({teams.filter((t) => getTeamEvalState(t) === 'completed').length}/{teams.length})
+                </button>
+                {roomsList.map((roomNo) => {
+                  const counts = roomCounts.get(roomNo) ?? { total: 0, done: 0 };
+                  return (
+                    <button
+                      key={roomNo}
+                      type="button"
+                      onClick={() => requestRoomSwitch(roomNo)}
+                      className={`px-3 py-1.5 min-h-[38px] rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
+                        selectedRoom === roomNo
+                          ? 'bg-gradient-to-br from-[#307BFF] to-[#1854E8] text-[#FFFFFF] border-[rgba(165,211,255,0.65)] shadow-[0_4px_14px_rgba(37,99,235,0.28)]'
+                          : 'theme-canvas-subtle text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
+                      }`}
+                    >
+                      Room {roomNo} ({counts.done}/{counts.total})
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
           </div>
@@ -871,8 +895,28 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                 ]}
               />
 
+              {/* Mobile Toggle for Full Team Queue (collapsed by default so Marks Form appears immediately above fold) */}
+              <button
+                type="button"
+                onClick={() => setMobileQueueOpen((prev) => !prev)}
+                aria-expanded={mobileQueueOpen}
+                className="xl:hidden w-full min-h-[44px] px-3.5 py-2 rounded-[var(--radius-sm)] theme-canvas-subtle border border-[var(--border-default)] flex items-center justify-between text-xs font-semibold text-[var(--text-heading)] cursor-pointer"
+              >
+                <span>
+                  {mobileQueueOpen
+                    ? `Hide Team List (${filteredTeams.length})`
+                    : `Browse All Teams (${filteredTeams.length})`}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-[var(--text-muted)] transition-transform ${
+                    mobileQueueOpen ? 'rotate-180' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+
               {/* Scrollable Queue List */}
-              <div className="space-y-2 max-h-[460px] overflow-y-auto pr-0.5">
+              <div className={`${mobileQueueOpen ? 'block' : 'hidden'} xl:block space-y-2 max-h-[340px] xl:max-h-[460px] overflow-y-auto pr-0.5`}>
                 {filteredTeams.length === 0 ? (
                   <p className="text-xs text-[var(--text-muted)] py-6 text-center">
                     No teams match your active filters.
@@ -1147,7 +1191,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                                 )}
                               </div>
 
-                              <div className="flex items-center gap-2.5 shrink-0">
+                              <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-1 sm:pt-0">
                                 <input
                                   id={`crit-input-${c.id}`}
                                   type="text"
@@ -1162,11 +1206,11 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                                     setDraftScores((prev) => ({ ...prev, [c.id]: next }));
                                   }}
                                   aria-invalid={showError || undefined}
-                                  className={`${inputClass} !w-28 text-right font-mono font-semibold ${
+                                  className={`${inputClass} !w-32 sm:!w-28 text-right font-mono font-semibold ${
                                     showError ? '!border-[var(--auth-error)]' : ''
                                   } ${isLockedSubmitted ? 'opacity-75 cursor-not-allowed' : ''}`}
                                 />
-                                <span className="font-mono text-xs text-[var(--text-muted)] w-12">
+                                <span className="font-mono text-sm sm:text-xs text-[var(--text-muted)] w-12">
                                   / {c.maxMarks}
                                 </span>
                               </div>
@@ -1232,8 +1276,14 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
 
                 {submitError && <Alert variant="error">{submitError}</Alert>}
 
-                {/* Action Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                {/* Action Footer (sticky on mobile/tablet so Save Draft & Submit remain effortless while scrolling criteria) */}
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-3 pt-1 ${
+                    !isLockedSubmitted
+                      ? 'sticky bottom-0 z-20 lg:static p-3 lg:p-0 rounded-[var(--radius-md)] lg:rounded-none bg-[#1B2B47] lg:bg-transparent border border-[#38517D] lg:border-0 shadow-[0_-8px_24px_rgba(10,22,44,0.42)] lg:shadow-none'
+                      : ''
+                  }`}
+                >
                   {isLockedSubmitted ? (
                     <>
                       <p className="text-xs text-[var(--text-secondary)]">
@@ -1244,6 +1294,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                         <Button
                           variant="primary"
                           size="md"
+                          className="w-full sm:w-auto"
                           onClick={() => executeTeamSwitch(nextActionableTeam.id)}
                         >
                           Evaluate Next Pending Team ({nextActionableTeam.teamCode})
@@ -1253,22 +1304,32 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                     </>
                   ) : (
                     <>
-                      <Button
-                        variant="secondary"
-                        size="md"
-                        disabled={submitting || draftSyncState === 'saving'}
-                        onClick={() => void handleSaveDraft({ silent: false })}
-                      >
-                        <Save className="w-4 h-4" aria-hidden="true" />
-                        Save Draft
-                      </Button>
+                      <div className="flex items-center justify-between w-full sm:w-auto gap-3">
+                        <span className="lg:hidden text-xs font-mono text-[#B0BDD1]">
+                          Total:{' '}
+                          <strong className="text-[#FFD447] text-sm">
+                            {summary.totalScore}/{summary.maxTotal}
+                          </strong>
+                        </span>
+                        <Button
+                          variant="secondary"
+                          size="md"
+                          disabled={submitting || draftSyncState === 'saving'}
+                          onClick={() => void handleSaveDraft({ silent: false })}
+                          className="flex-1 sm:flex-initial"
+                        >
+                          <Save className="w-4 h-4" aria-hidden="true" />
+                          Save Draft
+                        </Button>
+                      </div>
 
-                      <div className="flex flex-wrap items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
                         {nextActionableTeam && (
                           <Button
                             variant="ghost"
                             size="md"
                             onClick={() => requestTeamSwitch(nextActionableTeam.id)}
+                            className="hidden sm:inline-flex"
                           >
                             Skip to Next Team
                           </Button>
@@ -1278,6 +1339,7 @@ export const JudgeEvaluateWorkspace: React.FC<JudgeEvaluateWorkspaceProps> = ({
                           variant="primary"
                           size="md"
                           disabled={submitting || activeTeamCriteria.length === 0}
+                          className="w-full sm:w-auto"
                         >
                           <Send className="w-4 h-4" aria-hidden="true" />
                           Submit Evaluation

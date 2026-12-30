@@ -38,6 +38,7 @@ import {
   ProgressBar,
   QRImage,
   inputClass,
+  selectClass,
 } from '../ui/Primitives.tsx';
 import {
   BatchProgressPanel,
@@ -548,25 +549,55 @@ export const StudentPortal: React.FC<{
     certificateAccessEnabled && team.certificateApproved && certificateSettings,
   );
 
+  const leaderMember = members.find((m) => m.isLeader) ?? student;
+
   return (
-    <div className="space-y-7">
+    <div className="space-y-6 sm:space-y-7">
       {/* 01. Workspace Introduction */}
       <div
         id="stu-overview"
-        className="scroll-mt-24 flex flex-wrap items-start justify-between gap-4"
+        className="scroll-mt-24 flex flex-col md:flex-row md:items-start justify-between gap-4"
       >
-        <div className="flex-1 min-w-[min(100%,300px)]">
+        <div className="flex-1 min-w-0">
           <h1 className="type-page-title">Welcome back, {firstName}</h1>
           <p className="type-body-sm mt-1">
             Designated Team Leader · Manage your project, team roster, QR passes, attendance, and certificates.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 max-w-full">
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2.5 w-full md:w-auto max-w-full">
+          <Button
+            variant="primary"
+            size="sm"
+            className="col-span-2 sm:col-span-1 w-full sm:w-auto"
+            onClick={() =>
+              setQrView({
+                title: leaderMember.fullName,
+                subtitle: `${leaderMember.studentCode} · ${team.teamName}`,
+                badgeLabel: leaderMember.isLeader ? 'Leader Pass' : leaderMember.studentCode,
+                roomLabel: team.roomNo ? `Room ${team.roomNo}` : 'Room Pending',
+                token: leaderMember.qrToken,
+                filename: `${team.teamCode}_${leaderMember.studentCode}_${leaderMember.fullName.replace(/\W+/g, '_')}_QR`,
+              })
+            }
+          >
+            <QrCode className="w-4 h-4" aria-hidden="true" />
+            View QR Pass
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="w-full sm:w-auto"
+            onClick={() => void load()}
+          >
             <RefreshCw className="w-4 h-4" aria-hidden="true" />
             Refresh
           </Button>
-          <Button variant="primary" size="sm" onClick={openEditModal}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="w-full sm:w-auto"
+            onClick={openEditModal}
+          >
             <Edit2 className="w-4 h-4" aria-hidden="true" />
             Edit Project
           </Button>
@@ -584,7 +615,25 @@ export const StudentPortal: React.FC<{
               Switch subject project to view its dedicated room, QR passes, and certificates
             </span>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="md:hidden">
+            <select
+              aria-label="Switch active subject project"
+              value={team.id}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setSelectedTeamId(nextId);
+                void load({ teamId: nextId });
+              }}
+              className={selectClass}
+            >
+              {registrations.map((reg) => (
+                <option key={reg.teamId} value={reg.teamId}>
+                  {reg.subjectCode || reg.subject} · {reg.teamName} ({reg.roomNo ? `Rm ${reg.roomNo}` : 'Room Pending'})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="hidden md:flex flex-wrap gap-2">
             {registrations.map((reg) => {
               const isSelected = reg.teamId === team.id;
               return (
@@ -595,7 +644,7 @@ export const StudentPortal: React.FC<{
                     setSelectedTeamId(reg.teamId);
                     void load({ teamId: reg.teamId });
                   }}
-                  className={`px-3.5 py-2 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer text-left ${
+                  className={`px-3.5 py-2 min-h-[42px] rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer text-left ${
                     isSelected
                       ? 'bg-[#2563EB] text-[#FFFFFF] border-[#60A5FA] shadow-sm'
                       : 'theme-canvas-subtle text-[var(--text-primary)] border-[var(--border-default)] hover:border-[var(--border-strong)]'
@@ -896,13 +945,13 @@ export const StudentPortal: React.FC<{
                 </div>
 
                 {/* High-contrast white QR canvas inside solid navy card */}
-                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] p-4 gap-2">
-                  <div className="p-2 rounded-[var(--radius-xs)] bg-white">
+                <div className="flex flex-col items-center justify-center rounded-[var(--radius-sm)] bg-[var(--bg-canvas-subtle)] border border-[var(--border-subtle)] p-4 gap-2.5">
+                  <div className="p-3 rounded-[var(--radius-sm)] bg-white shadow-xs">
                     <QRImage
                       value={m.qrToken}
-                      size={136}
+                      size={168}
                       alt={`QR pass for ${m.fullName} (${m.studentCode})`}
-                      className="border-0 p-0"
+                      className="border-0 p-0 w-[160px] h-[160px] sm:w-[144px] sm:h-[144px]"
                     />
                   </div>
                   <p className="text-xs font-mono text-[var(--text-secondary)] text-center truncate max-w-full">
@@ -1106,10 +1155,10 @@ export const StudentPortal: React.FC<{
                   return (
                     <div
                       key={m.id}
-                      className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex items-center justify-between gap-3"
+                      className="rounded-[var(--radius-md)] theme-canvas-subtle border border-[var(--border-default)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[var(--text-heading)] truncate">
+                        <p className="text-sm font-semibold text-[var(--text-heading)] break-words">
                           {m.fullName}
                         </p>
                         <p className="type-mono-id text-[var(--text-muted)]">
@@ -1123,9 +1172,10 @@ export const StudentPortal: React.FC<{
                         loadingIcon={<CubeLoader variant="compact" size={15} />}
                         disabled={Boolean(certBusyId) || certZipBusy}
                         onClick={() => void handleDownloadMemberCertificate(m)}
+                        className="w-full sm:w-auto shrink-0"
                       >
                         {!busyThis && <Download className="w-3.5 h-3.5" aria-hidden="true" />}
-                        {busyThis ? 'Generating certificate...' : 'PDF'}
+                        {busyThis ? 'Generating certificate...' : 'Download PDF'}
                       </Button>
                     </div>
                   );

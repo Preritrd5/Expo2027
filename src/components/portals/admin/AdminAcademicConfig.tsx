@@ -484,103 +484,170 @@ export const AdminAcademicConfig: React.FC<{
           />
         </Card>
       ) : (
-        <Card padding="none" className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#344B73] bg-[#1F304D] text-[11px] font-semibold uppercase tracking-wider text-[#B0BDD1]">
-                  <th className="py-3.5 px-4">Department</th>
-                  <th className="py-3.5 px-4">Year</th>
-                  <th className="py-3.5 px-4">Semester</th>
-                  <th className="py-3.5 px-4">Subject Code</th>
-                  <th className="py-3.5 px-4">Subject</th>
-                  <th className="py-3.5 px-4 text-center">Teams</th>
-                  <th className="py-3.5 px-4">Status</th>
-                  <th className="py-3.5 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#344B73]/60 text-sm">
-                {filteredOfferings.map((row) => {
-                  const subj = subjectByCode.get(row.subjectCode.toUpperCase());
-                  return (
-                    <tr
-                      key={row.id}
-                      className="hover:bg-[#2F446A]/50 transition-colors"
-                    >
-                      <td className="py-3.5 px-4">
-                        <div className="font-bold text-white">{row.departmentCode}</div>
-                        <div className="text-xs text-[#B0BDD1] truncate max-w-[180px]">
-                          {row.departmentName}
-                        </div>
-                      </td>
-                      <td className="py-3.5 px-4 text-[#D0DDEE]">
-                        {formatAcademicYearLabel(row.academicYear)}
-                      </td>
-                      <td className="py-3.5 px-4 text-[#D0DDEE] font-medium">
-                        Semester {row.semester}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#1F304D] border border-[#3C5682] font-mono text-xs font-bold text-[#FFD447]">
+        <>
+          <Card padding="none" className="hidden md:block overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-[#344B73] bg-[#1F304D] text-[11px] font-semibold uppercase tracking-wider text-[#B0BDD1]">
+                    <th className="py-3.5 px-4">Department</th>
+                    <th className="py-3.5 px-4">Year</th>
+                    <th className="py-3.5 px-4">Semester</th>
+                    <th className="py-3.5 px-4">Subject Code</th>
+                    <th className="py-3.5 px-4">Subject</th>
+                    <th className="py-3.5 px-4 text-center">Teams</th>
+                    <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#344B73]/60 text-sm">
+                  {filteredOfferings.map((row) => {
+                    const subj = subjectByCode.get(row.subjectCode.toUpperCase());
+                    return (
+                      <tr
+                        key={row.id}
+                        className="hover:bg-[#2F446A]/50 transition-colors"
+                      >
+                        <td className="py-3.5 px-4">
+                          <div className="font-bold text-white">{row.departmentCode}</div>
+                          <div className="text-xs text-[#B0BDD1] truncate max-w-[180px]">
+                            {row.departmentName}
+                          </div>
+                        </td>
+                        <td className="py-3.5 px-4 text-[#D0DDEE]">
+                          {formatAcademicYearLabel(row.academicYear)}
+                        </td>
+                        <td className="py-3.5 px-4 text-[#D0DDEE] font-medium">
+                          Semester {row.semester}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-[#1F304D] border border-[#3C5682] font-mono text-xs font-bold text-[#FFD447]">
+                            {row.subjectCode}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-white font-medium">
+                          {row.subjectName || row.subjectCode}
+                        </td>
+                        <td className="py-3.5 px-4 text-center font-semibold text-white">
+                          {row.teamCount}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <Badge variant={row.isActive ? 'success' : 'neutral'}>
+                            {row.isActive ? 'Active' : 'Disabled'}
+                          </Badge>
+                        </td>
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title={`Edit ${row.subjectCode} subject name`}
+                              onClick={() => {
+                                if (subj) {
+                                  setEditSubjTarget(subj);
+                                  setEditSubjName(subj.name);
+                                }
+                              }}
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              Edit Name
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={togglingId === row.id}
+                              onClick={() => void handleToggleOffering(row)}
+                            >
+                              {row.isActive ? 'Disable' : 'Enable'}
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={row.teamCount > 0}
+                              title={
+                                row.teamCount > 0
+                                  ? `Referenced by ${row.teamCount} team(s) — disable instead`
+                                  : 'Remove combination'
+                              }
+                              onClick={() => setDeleteTarget(row)}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-300" />
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Mobile Responsive Cards */}
+          <div className="grid grid-cols-1 gap-3 md:hidden">
+            {filteredOfferings.map((row) => {
+              const subj = subjectByCode.get(row.subjectCode.toUpperCase());
+              return (
+                <Card key={row.id} padding="sm" className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-white text-sm">{row.departmentCode}</span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#1F304D] border border-[#3C5682] font-mono text-xs font-bold text-[#FFD447]">
                           {row.subjectCode}
                         </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-white font-medium">
-                        {row.subjectName || row.subjectCode}
-                      </td>
-                      <td className="py-3.5 px-4 text-center font-semibold text-white">
-                        {row.teamCount}
-                      </td>
-                      <td className="py-3.5 px-4">
                         <Badge variant={row.isActive ? 'success' : 'neutral'}>
                           {row.isActive ? 'Active' : 'Disabled'}
                         </Badge>
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <div className="inline-flex items-center gap-1.5">
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            title={`Edit ${row.subjectCode} subject name`}
-                            onClick={() => {
-                              if (subj) {
-                                setEditSubjTarget(subj);
-                                setEditSubjName(subj.name);
-                              }
-                            }}
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                            Edit Name
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            disabled={togglingId === row.id}
-                            onClick={() => void handleToggleOffering(row)}
-                          >
-                            {row.isActive ? 'Disable' : 'Enable'}
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={row.teamCount > 0}
-                            title={
-                              row.teamCount > 0
-                                ? `Referenced by ${row.teamCount} team(s) — disable instead`
-                                : 'Remove combination'
-                            }
-                            onClick={() => setDeleteTarget(row)}
-                          >
-                            <Trash2 className="w-3.5 h-3.5 text-rose-300" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                      <p className="text-sm font-medium text-white break-words">
+                        {row.subjectName || row.subjectCode}
+                      </p>
+                      <p className="text-xs text-[#B0BDD1]">
+                        {formatAcademicYearLabel(row.academicYear)} · Semester {row.semester} · {row.teamCount} team{row.teamCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#32466A]">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        if (subj) {
+                          setEditSubjTarget(subj);
+                          setEditSubjName(subj.name);
+                        }
+                      }}
+                    >
+                      <Edit2 className="w-3.5 h-3.5" />
+                      Edit Name
+                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={togglingId === row.id}
+                        onClick={() => void handleToggleOffering(row)}
+                      >
+                        {row.isActive ? 'Disable' : 'Enable'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={row.teamCount > 0}
+                        aria-label={`Remove ${row.id}`}
+                        onClick={() => setDeleteTarget(row)}
+                      >
+                        <Trash2 className="w-4 h-4 text-rose-300" />
+                      </Button>
+                    </div>
+                  </div>
+                </Card>
+              );
+            })}
           </div>
-        </Card>
+        </>
       )}
 
       {/* Add Department Modal */}
