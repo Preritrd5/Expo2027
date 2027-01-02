@@ -2,6 +2,8 @@ import {
   normalizeAcademicConfig,
 } from '../../src/shared/academicConfig.ts';
 import {
+  classifyFacultyDepartment,
+  isExplicitDataScienceDepartment,
   normalizeAssignedRooms,
   normalizeDepartmentName,
   resolveCanonicalRoomNo,
@@ -222,6 +224,13 @@ export function planJudgeAutoAllocation(
     );
 
   const activeJudgeById = new Map<string, Judge>(activeJudges.map((j) => [j.id, j]));
+  const hasCseFaculty = activeJudges.some(
+    (j) => classifyFacultyDepartment(j.department) === 'CSE',
+  );
+  const hasExplicitDsFaculty = activeJudges.some((j) =>
+    isExplicitDataScienceDepartment(j.department),
+  );
+  const mandatoryCseDsPairing = hasCseFaculty && hasExplicitDsFaculty;
   const evalCountByJudgeId = new Map<string, number>();
   for (const ev of db.evaluations) {
     if ((ev.status ?? 'submitted') !== 'submitted') continue;
@@ -388,7 +397,16 @@ export function planJudgeAutoAllocation(
     );
 
     const existingJudges = existingJudgesByRoom.get(roomNo) ?? [];
-    const isConflictExisting = roomTeams.length > 0 && existingJudges.length > 2;
+    const existingCseCount = existingJudges.filter(
+      (j) => classifyFacultyDepartment(j.department) === 'CSE',
+    ).length;
+    const existingDsCount = existingJudges.filter(
+      (j) => classifyFacultyDepartment(j.department) === 'DS',
+    ).length;
+    const isConflictExisting =
+      roomTeams.length > 0 &&
+      (existingJudges.length > 2 ||
+        (mandatoryCseDsPairing && (existingCseCount > 1 || existingDsCount > 1)));
 
     let department = 'Unspecified';
     let semester: number | null = semSet.length === 1 ? semSet[0] : null;
@@ -430,9 +448,15 @@ export function planJudgeAutoAllocation(
     }
 
     if (isConflictExisting) {
-      notes.push(
-        `Assignment conflict: ${existingJudges.length} active judges already assigned (maximum allowed is 2). Review manually.`,
-      );
+      if (existingJudges.length > 2) {
+        notes.push(
+          `Assignment conflict: ${existingJudges.length} active judges already assigned (maximum allowed is 2). Review manually.`,
+        );
+      } else {
+        notes.push(
+          'Cross-department conflict: mandatory pairing requires 1 CSE judge and 1 Data Science (DS) judge per class. Review manually.',
+        );
+      }
     }
 
     const initialSlots = existingJudges.map((j) => ({
@@ -547,51 +571,145 @@ export function planJudgeAutoAllocation(
     return candidates[0] ?? null;
   };
 
-  // Phase A: Strict Same-Department allocation (only when room department is unambiguous and room has < 2 judges)
+  const pickBestJudgeByFacultyDept = (
+    rp: MutableRoomPlan,
+    targetDept: 'CSE' | 'DS',
+  ): Judge | null => {
+    const alreadyInRoom = new Set(rp.slots.map((s) => s.judge.id));
+    const candidates = activeJudges.filter((j) => {
+      if (alreadyInRoom.has(j.id)) return false;
+      return classifyFacultyDepartment(j.department) === targetDept;
+    });
+
+    if (candidates.length === 0) return null;
+
+    candidates.sort((a, b) => {
+      const sa = judgeState.get(a.id)!;
+      const sb = judgeState.get(b.id)!;
+      // 1. Prioritize judges with fewer assigned teams
+      if (sa.teamsCount !== sb.teamsCount) return sa.teamsCount - sb.teamsCount;
+      // 2. Followed by fewer assigned rooms
+      if (sa.roomsSet.size !== sb.roomsSet.size) {
+        return sa.roomsSet.size - sb.roomsSet.size;
+      }
+      // 3. Deterministic tie-break
+      return (
+        compareRoomNumbersNatural(a.fullName, b.fullName) ||
+        a.id.localeCompare(b.id)
+      );
+    });
+
+    return candidates[0] ?? null;
+  };
+
+  // Phase A: Mandatory Cross-Department (1 CSE + 1 DS) pairing OR Strict Same-Department allocation
   const deptNeedStats = new Map<
     string,
     { occupiedRooms: number; slotsNeeded: number; matchedCount: number }
   >();
 
-  for (const rp of roomPlans) {
-    if (rp.teamsCount === 0) continue;
-    if (!rp.ambiguousDepartment && !rp.isConflictExisting) {
-      const dStat = deptNeedStats.get(rp.department) ?? {
-        occupiedRooms: 0,
-        slotsNeeded: 0,
-        matchedCount: 0,
-      };
-      dStat.occupiedRooms += 1;
-      const needed = Math.max(0, 2 - rp.slots.length);
-      dStat.slotsNeeded += needed;
-      deptNeedStats.set(rp.department, dStat);
-    }
+  if (mandatoryCseDsPairing) {
+    for (const rp of roomPlans) {
+      if (rp.teamsCount === 0 || rp.isConflictExisting) continue;
+      if (overridesByRoom.has(rp.roomNo)) continue;
 
-    if (rp.isConflictExisting || rp.ambiguousDepartment) continue;
-    // Skip filling automatically if admin manually overrode this room's slots
-    if (overridesByRoom.has(rp.roomNo)) continue;
+      const hasCse = rp.slots.some(
+        (s) => classifyFacultyDepartment(s.judge.department) === 'CSE',
+      );
+      const hasDs = rp.slots.some(
+        (s) => classifyFacultyDepartment(s.judge.department) === 'DS',
+      );
 
-    while (rp.slots.length < 2) {
-      const candidate = pickBestJudge(rp, true);
-      if (!candidate) break;
-      const js = judgeState.get(candidate.id)!;
-      if (!js.roomsSet.has(rp.roomNo)) {
-        js.roomsSet.add(rp.roomNo);
-        js.teamsCount += rp.teamsCount;
+      if (!hasCse && rp.slots.length < 2) {
+        const cseJudge = pickBestJudgeByFacultyDept(rp, 'CSE');
+        if (cseJudge) {
+          const js = judgeState.get(cseJudge.id)!;
+          if (!js.roomsSet.has(rp.roomNo)) {
+            js.roomsSet.add(rp.roomNo);
+            js.teamsCount += rp.teamsCount;
+          }
+          rp.slots.push({
+            judge: cseJudge,
+            isExisting: false,
+            isCrossDepartment: true,
+            isManualOverride: false,
+          });
+        }
       }
-      rp.slots.push({
-        judge: candidate,
-        isExisting: false,
-        isCrossDepartment: false,
-        isManualOverride: false,
-      });
-      const dStat = deptNeedStats.get(rp.department);
-      if (dStat) dStat.matchedCount += 1;
+
+      if (!hasDs && rp.slots.length < 2) {
+        const dsJudge = pickBestJudgeByFacultyDept(rp, 'DS');
+        if (dsJudge) {
+          const js = judgeState.get(dsJudge.id)!;
+          if (!js.roomsSet.has(rp.roomNo)) {
+            js.roomsSet.add(rp.roomNo);
+            js.teamsCount += rp.teamsCount;
+          }
+          rp.slots.push({
+            judge: dsJudge,
+            isExisting: false,
+            isCrossDepartment: true,
+            isManualOverride: false,
+          });
+        }
+      }
+
+      const finalCse = rp.slots.some(
+        (s) => classifyFacultyDepartment(s.judge.department) === 'CSE',
+      );
+      const finalDs = rp.slots.some(
+        (s) => classifyFacultyDepartment(s.judge.department) === 'DS',
+      );
+      if (finalCse && finalDs) {
+        rp.notes.push('Mandatory cross-department panel: 1 CSE + 1 DS judge.');
+      } else {
+        const missing = !finalCse && !finalDs ? 'CSE and DS' : !finalCse ? 'CSE' : 'DS';
+        rp.notes.push(
+          `Mandatory cross-department pairing incomplete: missing eligible ${missing} judge.`,
+        );
+      }
+    }
+  } else {
+    for (const rp of roomPlans) {
+      if (rp.teamsCount === 0) continue;
+      if (!rp.ambiguousDepartment && !rp.isConflictExisting) {
+        const dStat = deptNeedStats.get(rp.department) ?? {
+          occupiedRooms: 0,
+          slotsNeeded: 0,
+          matchedCount: 0,
+        };
+        dStat.occupiedRooms += 1;
+        const needed = Math.max(0, 2 - rp.slots.length);
+        dStat.slotsNeeded += needed;
+        deptNeedStats.set(rp.department, dStat);
+      }
+
+      if (rp.isConflictExisting || rp.ambiguousDepartment) continue;
+      // Skip filling automatically if admin manually overrode this room's slots
+      if (overridesByRoom.has(rp.roomNo)) continue;
+
+      while (rp.slots.length < 2) {
+        const candidate = pickBestJudge(rp, true);
+        if (!candidate) break;
+        const js = judgeState.get(candidate.id)!;
+        if (!js.roomsSet.has(rp.roomNo)) {
+          js.roomsSet.add(rp.roomNo);
+          js.teamsCount += rp.teamsCount;
+        }
+        rp.slots.push({
+          judge: candidate,
+          isExisting: false,
+          isCrossDepartment: false,
+          isManualOverride: false,
+        });
+        const dStat = deptNeedStats.get(rp.department);
+        if (dStat) dStat.matchedCount += 1;
+      }
     }
   }
 
-  // Phase B: Explicit cross-department fallback if admin approved cross-department assignment
-  if (allowCrossDepartment) {
+  // Phase B: Explicit cross-department fallback if admin approved cross-department assignment (standard mode only)
+  if (allowCrossDepartment && !mandatoryCseDsPairing) {
     for (const rp of roomPlans) {
       if (
         rp.teamsCount === 0 ||
@@ -654,14 +772,16 @@ export function planJudgeAutoAllocation(
     }
   }
 
-  const ambiguousRooms = roomPlans
-    .filter((rp) => rp.teamsCount > 0 && rp.ambiguousDepartment)
-    .map((rp) => ({
-      roomNo: rp.roomNo,
-      teamsCount: rp.teamsCount,
-      departmentLabel: rp.department,
-      reason: rp.notes[0] ?? 'Department requires manual verification.',
-    }));
+  const ambiguousRooms = mandatoryCseDsPairing
+    ? []
+    : roomPlans
+        .filter((rp) => rp.teamsCount > 0 && rp.ambiguousDepartment)
+        .map((rp) => ({
+          roomNo: rp.roomNo,
+          teamsCount: rp.teamsCount,
+          departmentLabel: rp.department,
+          reason: rp.notes[0] ?? 'Department requires manual verification.',
+        }));
 
   if (ambiguousRooms.length > 0) {
     shortageWarnings.push(
@@ -823,6 +943,7 @@ export function planJudgeAutoAllocation(
   }
 
   const canCommitCrossDepartment =
+    !mandatoryCseDsPairing &&
     !allowCrossDepartment &&
     activeJudges.length >= 2 &&
     rows.some(

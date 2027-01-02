@@ -181,3 +181,49 @@ export function normalizeDepartmentName(
 
   return clean.replace(/\s+/g, ' ').trim();
 }
+
+/**
+ * Returns true when a raw department string explicitly identifies Data Science
+ * (e.g. "DS", "CSE-DS", "CSE (DS)", "CS-DS", "CSDS", "Data Science", "DS-A").
+ * Intentionally excludes bare "DSA" so existing academic-config "DSA" subject
+ * rubrics keep their dedicated behavior unless explicitly imported as DS.
+ */
+export function isExplicitDataScienceDepartment(raw?: string): boolean {
+  const clean = (raw ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!clean) return false;
+  if (/\bDATA\s*SCIENCE\b/.test(clean)) return true;
+  if (/\b(?:CSE|CS)\s*[-_/&(\s]*\s*(?:DS|DSA)\b/.test(clean)) return true;
+  if (/\bCSDS\b/.test(clean)) return true;
+  if (/(?:^|[\s\-_/(])DS(?:$|[\s\-_/&)])/.test(clean)) return true;
+  return false;
+}
+
+/**
+ * Classifies a faculty department label into 'CSE', 'DS', or '' (other/unknown).
+ * Checks Data Science patterns BEFORE CSE so compound labels like "CSE-DS",
+ * "CSE (DS)", or "CSE Data Science" always classify as 'DS'.
+ */
+export function classifyFacultyDepartment(raw?: string): 'CSE' | 'DS' | '' {
+  const clean = (raw ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  if (isExplicitDataScienceDepartment(clean)) return 'DS';
+  if (/\bDSA\b/.test(clean) || /^DSA[-_\s]/.test(clean)) return 'DS';
+  if (/\bCOMPUTER\s*SCIENCE\b/.test(clean)) return 'CSE';
+  if (/(?:^|[\s\-_/(])CSE(?:$|[\s\-_/&)])/.test(clean)) return 'CSE';
+  if (/(?:^|[\s\-_/(])CS(?:$|[\s\-_/&)])/.test(clean)) return 'CSE';
+  return '';
+}
+
+/**
+ * Canonicalizes imported judge department labels for CSE / Data Science while
+ * leaving unrelated department names (e.g. "ECE", "AIML", "DSA") intact.
+ */
+export function canonicalizeImportedJudgeDepartment(raw?: string): string {
+  const clean = (raw ?? '').trim().replace(/\s+/g, ' ');
+  if (!clean) return '';
+  if (isExplicitDataScienceDepartment(clean)) return 'DS';
+  const upper = clean.toUpperCase();
+  if (upper === 'DSA' || /^DSA[-_\s]/.test(upper)) return clean;
+  if (classifyFacultyDepartment(clean) === 'CSE') return 'CSE';
+  return clean;
+}

@@ -1,4 +1,8 @@
 import {
+  canonicalizeImportedJudgeDepartment,
+  classifyFacultyDepartment,
+} from '../shared/evaluationUtils.ts';
+import {
   createDefaultAcademicConfig,
   type AcademicConfigState,
 } from '../shared/academicConfig.ts';
@@ -1077,6 +1081,204 @@ export async function parseVolunteersExcel(
   return parseVolunteersExcelBuffer(buffer, onStage, existing);
 }
 
+const JUDGE_HEADER_ALIASES: Record<JudgeImportHeader, readonly string[]> = {
+  'Full Name': ['full name', 'faculty name', 'judge name', 'name', 'faculty', 'professor name'],
+  Email: ['email', 'email id', 'email address', 'official email', 'mail', 'e-mail'],
+  Phone: ['phone', 'phone number', 'mobile', 'mobile number', 'contact', 'contact number', 'ph no', 'cell'],
+  Designation: ['designation', 'role', 'title', 'position', 'post'],
+  Organization: ['organization', 'organisation', 'institution', 'college', 'university', 'affiliation', 'department / organization'],
+  Department: ['department', 'dept', 'dept.', 'branch', 'division', 'stream', 'faculty department'],
+  Expertise: ['expertise', 'specialization', 'specialisation', 'domain', 'area of expertise', 'subject', 'subjects', 'subject expertise'],
+};
+
+const OTHER_TEMPLATE_SHEET_NAMES = new Set([
+  TEAM_IMPORT_WORKSHEET_NAME.toLowerCase(),
+  VOLUNTEER_IMPORT_WORKSHEET_NAME.toLowerCase(),
+  ROOM_IMPORT_WORKSHEET_NAME.toLowerCase(),
+]);
+
+function normalizeHeaderKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/[\s_]+/g, ' ');
+}
+
+function matchJudgeHeaderAlias(raw: string): JudgeImportHeader | null {
+  const key = normalizeHeaderKey(raw);
+  for (const header of JUDGE_IMPORT_HEADERS) {
+    if (JUDGE_HEADER_ALIASES[header].includes(key)) {
+      return header;
+    }
+  }
+  return null;
+}
+
+async function readFlexibleJudgeSheetBuffer(
+  buffer: ArrayBuffer | Uint8Array,
+  onStage?: (stage: ExcelParseStage) => void,
+): Promise<{
+  fatalError: string | null;
+  rawRows: RawGenericSheetRow<JudgeImportHeader>[];
+}> {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength === 0) {
+    return { fatalError: 'The uploaded Excel file is empty.', rawRows: [] };
+  }
+  if (bytes.byteLength > MAX_IMPORT_FILE_BYTES) {
+    return { fatalError: 'Excel file exceeds the 10 MB maximum upload size.', rawRows: [] };
+  }
+
+  onStage?.('parsing');
+  await yieldPaint();
+
+  const XLSX = await import('xlsx');
+  let wb: ReturnType<typeof XLSX.read>;
+  try {
+    wb = XLSX.read(bytes, { type: 'array', cellFormula: true });
+  } catch {
+    return { fatalError: 'Unable to read Excel workbook. Ensure it is a valid .xlsx file.', rawRows: [] };
+  }
+
+  if (wb.SheetNames.length === 0) {
+    return { fatalError: 'Workbook contains no worksheets.', rawRows: [] };
+  }
+
+  // Reject other official Innovnexus templates cleanly to preserve cross-template safety.
+  if (
+    wb.SheetNames.length === 1 &&
+    OTHER_TEMPLATE_SHEET_NAMES.has(wb.SheetNames[0].trim().toLowerCase())
+  ) {
+    return {
+      fatalError: `Invalid worksheet name "${wb.SheetNames[0]}". Expected "${JUDGE_IMPORT_WORKSHEET_NAME}" (or a mixed CSE / Data Science faculty sheet).`,
+      rawRows: [],
+    };
+  }
+
+  const preferredSheetName =
+    wb.SheetNames.find(
+      (n) => n.trim().toLowerCase() === JUDGE_IMPORT_WORKSHEET_NAME.toLowerCase(),
+    ) ?? wb.SheetNames[0];
+  const sheet = wb.Sheets[preferredSheetName];
+  if (!sheet || !sheet['!ref']) {
+    return { fatalError: `Worksheet "${preferredSheetName}" is empty.`, rawRows: [] };
+  }
+  if (Array.isArray(sheet['!merges']) && sheet['!merges'].length > 0) {
+    return { fatalError: 'Merged cells are not supported in bulk registration workbooks.', rawRows: [] };
+  }
+
+  onStage?.('validating');
+  await yieldPaint();
+
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  const headerToCol = new Map<JudgeImportHeader, number>();
+  for (let c = range.s.c; c <= range.e.c; c += 1) {
+    const addr = XLSX.utils.encode_cell({ r: 0, c });
+    const headerVal = readCellText(sheet[addr] as { t?: string; v?: unknown; w?: string } | undefined);
+    if (!headerVal) continue;
+    const matched = matchJudgeHeaderAlias(headerVal);
+    if (matched && !headerToCol.has(matched)) {
+      headerToCol.set(matched, c);
+    }
+  }
+
+  const hasExactTemplateHeaders = JUDGE_IMPORT_HEADERS.every((h) => headerToCol.has(h));
+  const hasCoreFacultyHeaders =
+    headerToCol.has('Full Name') && headerToCol.has('Email') && headerToCol.has('Department');
+
+  if (!hasExactTemplateHeaders && !hasCoreFacultyHeaders) {
+    const missing = JUDGE_IMPORT_HEADERS.filter((h) => !headerToCol.has(h));
+    return {
+      fatalError: `Missing required column header(s): ${missing.join(', ')}. Ensure you use ${JUDGE_IMPORT_FILE_NAME} or a faculty sheet with Full Name, Email, and Department columns.`,
+      rawRows: [],
+    };
+  }
+
+  const rawRows: RawGenericSheetRow<JudgeImportHeader>[] = [];
+  for (let r = 1; r <= range.e.r; r += 1) {
+    const values = {} as Record<JudgeImportHeader, string>;
+    const formulaColumns: JudgeImportHeader[] = [];
+    let hasAnyValue = false;
+
+    for (const header of JUDGE_IMPORT_HEADERS) {
+      const colIdx = headerToCol.get(header);
+      if (colIdx === undefined) {
+        values[header] = '';
+        continue;
+      }
+      const addr = XLSX.utils.encode_cell({ r, c: colIdx });
+      const cell = sheet[addr] as { t?: string; v?: unknown; w?: string; f?: string } | undefined;
+      if (cell?.f) {
+        formulaColumns.push(header);
+        hasAnyValue = true;
+        values[header] = '';
+        continue;
+      }
+      const txt = readCellText(cell);
+      if (txt !== '') hasAnyValue = true;
+      values[header] = txt;
+    }
+
+    if (!hasAnyValue) continue;
+    if (rawRows.length >= MAX_IMPORT_ROWS) {
+      return {
+        fatalError: `Maximum row limit (${MAX_IMPORT_ROWS} judge per import) exceeded.`,
+        rawRows: [],
+      };
+    }
+
+    // Recover department from Organization/Designation/Expertise ONLY when Department is blank
+    // and the label explicitly identifies CSE or Data Science (e.g. "CSE-DS", "DS", "Data Science").
+    if (!values.Department) {
+      const inferred =
+        classifyFacultyDepartment(values.Organization) ||
+        classifyFacultyDepartment(values.Designation) ||
+        classifyFacultyDepartment(values.Expertise);
+      if (inferred) {
+        values.Department = inferred;
+      }
+    }
+
+    // Supply safe defaults for omitted optional columns in mixed faculty sheets
+    if (!values.Designation && !headerToCol.has('Designation')) {
+      values.Designation = 'Faculty';
+    }
+    if (!values.Organization && !headerToCol.has('Organization')) {
+      values.Organization =
+        classifyFacultyDepartment(values.Department) === 'DS'
+          ? 'Department of Data Science'
+          : classifyFacultyDepartment(values.Department) === 'CSE'
+            ? 'Department of CSE'
+            : 'Faculty';
+    }
+
+    rawRows.push({
+      rowNumber: r + 1,
+      values,
+      formulaColumns,
+    });
+  }
+
+  if (rawRows.length === 0) {
+    return {
+      fatalError: `No judge rows found in the "${preferredSheetName}" worksheet.`,
+      rawRows: [],
+    };
+  }
+
+  // Detect mixed CSE + Data Science import so labels like "CSE-DS", "DS", "DSA",
+  // "Data Science", and "CSE" normalize cleanly to "CSE" / "DS" before validation & commit.
+  const hasCse = rawRows.some((row) => classifyFacultyDepartment(row.values.Department) === 'CSE');
+  const hasDs = rawRows.some((row) => classifyFacultyDepartment(row.values.Department) === 'DS');
+  for (const row of rawRows) {
+    const cls = classifyFacultyDepartment(row.values.Department);
+    if (hasCse && hasDs && (cls === 'CSE' || cls === 'DS')) {
+      row.values.Department = cls;
+    } else {
+      row.values.Department = canonicalizeImportedJudgeDepartment(row.values.Department);
+    }
+  }
+
+  return { fatalError: null, rawRows };
+}
+
 export async function parseJudgesExcelBuffer(
   buffer: ArrayBuffer | Uint8Array,
   onStage?: (stage: ExcelParseStage) => void,
@@ -1090,11 +1292,29 @@ export async function parseJudgesExcelBuffer(
     'judge',
     onStage,
   );
-  if (res.fatalError) {
-    return { fatalError: res.fatalError, rawRows: [], analysis: null };
+  if (!res.fatalError) {
+    // Official Judges template succeeded — still normalize mixed CSE + DS labels cleanly.
+    const hasCse = res.rawRows.some((row) => classifyFacultyDepartment(row.values.Department) === 'CSE');
+    const hasDs = res.rawRows.some((row) => classifyFacultyDepartment(row.values.Department) === 'DS');
+    for (const row of res.rawRows) {
+      const cls = classifyFacultyDepartment(row.values.Department);
+      if (hasCse && hasDs && (cls === 'CSE' || cls === 'DS')) {
+        row.values.Department = cls;
+      } else {
+        row.values.Department = canonicalizeImportedJudgeDepartment(row.values.Department);
+      }
+    }
+    const analysis = validateJudgeRows(res.rawRows, existing);
+    return { fatalError: null, rawRows: res.rawRows, analysis };
   }
-  const analysis = validateJudgeRows(res.rawRows, existing);
-  return { fatalError: null, rawRows: res.rawRows, analysis };
+
+  // Fallback: accept mixed CSE / Data Science faculty workbooks with alternate sheet names or column aliases.
+  const flex = await readFlexibleJudgeSheetBuffer(buffer, onStage);
+  if (flex.fatalError) {
+    return { fatalError: flex.fatalError, rawRows: [], analysis: null };
+  }
+  const analysis = validateJudgeRows(flex.rawRows, existing);
+  return { fatalError: null, rawRows: flex.rawRows, analysis };
 }
 
 export async function parseJudgesExcel(

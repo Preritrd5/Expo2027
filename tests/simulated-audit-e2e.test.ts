@@ -279,7 +279,7 @@ test('Section 16 Simulated End-to-End Exhibition Audit: 62 Teams (25 DBMS, 15 OO
           body: JSON.stringify({ name: 'Architecture', description: 'Core design', maxMarks: 50 }),
         })
       ).json()
-    ).criteria.find((c: { name: string }) => c.name === 'Architecture')!;
+    ).criteria.find((c: { name: string; isActive?: boolean }) => c.isActive !== false && c.name === 'Architecture')!;
     const cGlobal2 = (
       await (
         await fetch(`${base}/admin/criteria`, {
@@ -288,7 +288,7 @@ test('Section 16 Simulated End-to-End Exhibition Audit: 62 Teams (25 DBMS, 15 OO
           body: JSON.stringify({ name: 'Implementation', description: 'Prototype quality', maxMarks: 50 }),
         })
       ).json()
-    ).criteria.find((c: { name: string }) => c.name === 'Implementation')!;
+    ).criteria.find((c: { name: string; isActive?: boolean }) => c.isActive !== false && c.name === 'Implementation')!;
 
     await fetch(`${base}/admin/criteria`, {
       method: 'POST',
@@ -361,7 +361,7 @@ test('Section 16 Simulated End-to-End Exhibition Audit: 62 Teams (25 DBMS, 15 OO
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tok}` },
         body: JSON.stringify({ teamId, scores, comments: 'Evaluated' }),
       });
-      assert.equal(r.status, expectStatus);
+      assert.equal(r.status, expectStatus, await r.clone().text());
       return await r.json();
     };
 

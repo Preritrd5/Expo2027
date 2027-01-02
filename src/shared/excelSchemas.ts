@@ -1,3 +1,4 @@
+import { canonicalizeImportedJudgeDepartment } from './evaluationUtils.ts';
 import {
   TEAM_IMPORT_FILE_NAME,
   TEAM_IMPORT_HEADERS,
@@ -328,7 +329,9 @@ export function validateJudgeRows(
     const phone = normalizePhone(raw.values.Phone ?? '');
     const designation = normalizeText(raw.values.Designation ?? '');
     const organization = normalizeText(raw.values.Organization ?? '');
-    const department = normalizeText(raw.values.Department ?? '');
+    const department = canonicalizeImportedJudgeDepartment(
+      normalizeText(raw.values.Department ?? ''),
+    );
     const expertise = normalizeText(raw.values.Expertise ?? '');
 
     if (fullName.length < 2 || fullName.length > 120) {
@@ -347,7 +350,7 @@ export function validateJudgeRows(
       pushIssue({ rowNumber, column: 'Email', message: `Email "${email}" is already registered as a judge.`, severity: 'error' });
     }
 
-    if (!isValidPhone(phone)) {
+    if (phone && !isValidPhone(phone)) {
       rowInvalid = true;
       pushIssue({ rowNumber, column: 'Phone', message: 'Invalid phone number (7–15 digits required).', severity: 'error' });
     }
